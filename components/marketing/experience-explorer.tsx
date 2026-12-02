@@ -23,8 +23,8 @@ const chapters = [
     title: "Get noticed beyond the usual scroll.",
     description: "Start with the Bengaluru areas, creative and budget that matter to your business. Our team verifies eligible inventory before a campaign is booked.",
     detail: "A clearer way to explore advertising.",
-    image: "/field/ooro-bengaluru-display-installation.webp",
-    imageAlt: "OORO display installation inside an auto in Bengaluru",
+    image: "/field/ooro-bengaluru-auto-02.webp",
+    imageAlt: "Bengaluru auto-rickshaw and OORO field team on a city street",
   },
   {
     id: "operations",
@@ -33,8 +33,8 @@ const chapters = [
     title: "Technology meets the street.",
     description: "Behind every campaign is real field work: preparing the screens, reviewing creative and coordinating the details of a real-world rollout.",
     detail: "Built by people, not presentation slides.",
-    image: "/field/ooro-bengaluru-field-team.webp",
-    imageAlt: "OORO team member meeting an auto-rickshaw driver in Bengaluru",
+    image: "/field/ooro-bengaluru-auto-01.webp",
+    imageAlt: "OORO team and auto-rickshaw driver beside their Bengaluru vehicle",
   },
 ] as const;
 
@@ -54,7 +54,7 @@ export function ExperienceExplorer() {
       <div className="calm-shell">
         <div className="ooro-explore-heading">
           <div>
-            <p className="calm-section-id">03 — EXPLORE OORO</p>
+            <p className="calm-section-id">04 — EXPLORE OORO</p>
             <h2 id="ooro-explore-title">One city.<br /><span>Different perspectives.</span></h2>
           </div>
           <p>Explore what OORO means for passengers, local businesses and the people making it happen.</p>
