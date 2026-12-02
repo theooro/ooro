@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { guides } from "../../content/guides";
 
-const indexable = ["/", "/about", "/careers", "/contact", "/advertise", "/for-brands", "/for-agencies", "/how-it-works", "/methodology", "/bengaluru", "/coverage", "/digital-advertising-bengaluru", "/auto-rickshaw-advertising-bangalore", "/outdoor-advertising-bengaluru", "/small-business-advertising-bangalore", "/auto-advertising-cost-bengaluru", "/guides", "/guides/advertise-business-bengaluru", "/guides/outdoor-advertising-bangalore", "/guides/auto-rickshaw-advertising", "/guides/set-local-advertising-budget", "/guides/dooh-creative-specifications", "/tools/ad-budget-planner", "/field-journal"];
+const indexable = ["/", "/about", "/careers", "/contact", "/advertise", "/for-brands", "/for-agencies", "/how-it-works", "/methodology", "/bengaluru", "/bengaluru-advertising-areas", "/coverage", "/digital-advertising-bengaluru", "/auto-rickshaw-advertising-bangalore", "/outdoor-advertising-bengaluru", "/small-business-advertising-bangalore", "/auto-advertising-cost-bengaluru", "/guides", "/guides/advertise-business-bengaluru", "/guides/outdoor-advertising-bangalore", "/guides/auto-rickshaw-advertising", "/guides/set-local-advertising-budget", "/guides/dooh-creative-specifications", "/guides/creative-marketing-bengaluru-screen-ad-guide", "/tools/ad-budget-planner", "/field-journal"];
 
 test("indexable landing pages have unique titles, descriptions, canonicals and a single H1", async ({ page }) => {
   const titles = new Set<string>();
@@ -24,6 +25,10 @@ test("sitemap contains only reachable public content and excludes unapproved leg
   expect(response.status()).toBe(200);
   const xml = await response.text();
   expect(xml).toContain("/guides/advertise-business-bengaluru");
+  expect(xml).toContain("/bengaluru-advertising-areas");
+  expect(xml).toContain("/guides/creative-marketing-bengaluru-screen-ad-guide");
+  for (const guide of guides.filter(item => !item.outline)) expect(xml).toContain(`/guides/${guide.slug}`);
+  for (const guide of guides.filter(item => item.outline)) expect(xml).not.toContain(`/guides/${guide.slug}`);
   expect(xml).toContain("/tools/ad-budget-planner");
   expect(xml).toContain("https://theooro.com/field/ooro-bengaluru-auto-02.webp");
   expect(xml).not.toContain("/privacy");
@@ -61,6 +66,7 @@ test("structured data parses and uses only organization, website, and article en
   const homeData = await page.locator('script[type="application/ld+json"]').allTextContents();
   const root = JSON.parse(homeData[0]);
   expect(root["@graph"].map((node: { [key: string]: unknown }) => node["@type"])).toEqual(["Organization", "WebSite"]);
+  expect(root["@graph"][0]).not.toHaveProperty("founder");
   await page.goto("/guides/auto-rickshaw-advertising");
   const articleData = await page.locator('script[type="application/ld+json"]').allTextContents();
   expect(articleData.map(raw => JSON.parse(raw)["@type"])).toContain("Article");
@@ -95,4 +101,13 @@ test("campaign navigation CTA is available on mobile widths and with reduced mot
   await page.goto("/");
   await expect(page.getByRole("link", { name: /plan a campaign/i }).first()).toBeVisible();
   expect(await page.locator("body").evaluate(el => el.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test("Bengaluru area page distinguishes requested neighborhoods from confirmed coverage", async ({ page }) => {
+  await page.goto("/bengaluru-advertising-areas");
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Bengaluru areas");
+  await expect(page.getByText("Koramangala", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("HSR Layout", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText(/not.*guarantee|not proof of current screen coverage/i).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: /plan an advertising campaign/i })).toBeVisible();
 });

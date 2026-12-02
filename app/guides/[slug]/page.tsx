@@ -3,11 +3,11 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { PublicPage } from "@/components/marketing/public-page";
-import { guides } from "@/content/guides";
+import { publishedGuides } from "@/content/guides";
 import { ContentFaq } from "@/components/marketing/content-faq";
 import { articleJsonLd, breadcrumbJsonLd, pageMetadata } from "@/lib/seo";
 
-const published = guides.filter(g => !g.outline);
+const published = publishedGuides;
 const relatedGuideMap: Record<string, string[]> = {
   "advertise-business-bengaluru": ["small-business-marketing-ideas-bengaluru", "dooh-campaign-brief-bengaluru", "set-local-advertising-budget"],
   "outdoor-advertising-bangalore": ["digital-vs-outdoor-advertising", "how-outdoor-advertising-works-bengaluru", "mobile-dooh-vs-digital-billboards"],
@@ -33,8 +33,8 @@ export default async function GuideArticle({ params }: { params: Promise<{ slug:
   const guide = published.find(g => g.slug === slug); if (!guide) notFound();
   const reviewedLabel = guide.dateModified
     ? new Date(`${guide.dateModified}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
-    : "11 November 2026";
-  const schema = articleJsonLd(guide.slug, guide.title, guide.description, guide.dateModified ?? "2026-11-11");
+    : null;
+  const schema = articleJsonLd(guide.slug, guide.title, guide.description, guide.dateModified);
   const breadcrumbs = breadcrumbJsonLd([{ name: "Home", path: "/" }, { name: "Guides", path: "/guides" }, { name: guide.title, path: `/guides/${guide.slug}` }]);
   const stopWords = new Set(["a", "and", "in", "for", "the", "what", "how", "to", "vs", "with", "bengaluru", "bangalore", "advertising", "ads", "ad"]);
   const relatedSlugs = relatedGuideMap[guide.slug] ?? published.filter(item => item.slug !== guide.slug).map(item => {
@@ -50,7 +50,7 @@ export default async function GuideArticle({ params }: { params: Promise<{ slug:
     <article className="container-ooro max-w-5xl py-14 sm:py-20">
       <nav aria-label="Breadcrumb" className="text-sm text-neutral-600"><ol className="flex gap-2"><li><Link href="/">Home</Link></li><li aria-hidden="true">/</li><li><Link href="/guides">Guides</Link></li><li aria-hidden="true">/</li><li aria-current="page" className="line-clamp-1">{guide.title}</li></ol></nav>
       {guide.slug === "auto-rickshaw-advertising" && <div className="relative mt-8 aspect-[16/8] overflow-hidden rounded-xl bg-neutral-200"><Image src="/field/ooro-bengaluru-auto-01.webp" alt="An OORO digital display installed inside an auto-rickshaw in Bengaluru" fill priority sizes="(max-width: 768px) calc(100vw - 40px), 960px" className="object-cover" /></div>}
-      <p className="mt-8 text-sm text-neutral-600">OORO Editorial <span aria-hidden="true">·</span> {readingMinutes} min read <span aria-hidden="true">·</span> Reviewed {reviewedLabel}</p>
+      <p className="mt-8 text-sm text-neutral-600">OORO Editorial <span aria-hidden="true">·</span> {readingMinutes} min read{reviewedLabel && <> <span aria-hidden="true">·</span> Reviewed {reviewedLabel}</>}</p>
       <nav aria-label="On this page" className="mt-8 border-y border-black/15 py-6"><h2 className="text-sm font-semibold">In this guide</h2><ul className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-sm text-neutral-700">{guide.sections.map(section => <li key={section.title}><a className="underline decoration-black/30 underline-offset-4 hover:decoration-black" href={`#${sectionId(section.title)}`}>{section.title}</a></li>)}</ul></nav>
       {guide.sections.map(section => <section id={sectionId(section.title)} key={section.title} className="scroll-mt-24 mt-12 border-t border-black/15 pt-7"><h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">{section.title}</h2><div className="mt-5 max-w-3xl space-y-5 text-base leading-8 text-neutral-700">{section.paragraphs.map((p, i) => <p key={i}>{paragraph(p)}</p>)}</div></section>)}
       {guide.faqs?.length ? <ContentFaq title="Common questions" items={guide.faqs} /> : null}

@@ -905,4 +905,40 @@ export const guides: Guide[] = [
     ],
     "dateModified": "2026-11-12"
   },
+  {
+    slug: "creative-marketing-bengaluru-screen-ad-guide",
+    title: "Creative Marketing in Bengaluru: A Practical Screen Ad Guide",
+    description: "Plan a clear Bengaluru screen advertising creative: choose one message, adapt it to the viewing moment, check QR and landing pages, and confirm delivery details.",
+    intro: "Creative marketing in Bengaluru can mean anything from a social campaign to a storefront launch. This guide focuses on one specific format: a short message on a passenger-facing digital screen. It is practical planning advice, not a claim that OORO is a creative agency or that a campaign will reach a particular neighborhood.",
+    dateModified: "2026-12-02",
+    sections: [
+      { title: "Start with one local customer action", paragraphs: [
+        "Choose one action that fits the business: view a menu, learn about a new service, save an offer, call, or visit a mobile landing page. A screen creative has limited attention time, so avoid combining a launch announcement, a long product list, several discounts and multiple calls to action.",
+        "Write the message in plain language before designing it. Include the business name, the one reason to care and a next step. Keep eligibility dates and offer terms consistent with the destination page."
+      ] },
+      { title: "Make the message fit the viewing context", paragraphs: [
+        "A passenger-facing display is a physical out-of-home placement, not a phone feed or search result. Keep the central idea readable from the intended viewing distance, use strong contrast, and test the design in the actual screen layout. Ask the operator for that screen's dimensions, safe areas, duration and file requirements; there is no universal specification for every display.",
+        "A local business may mention Koramangala, HSR Layout, Indiranagar, BTM Layout or another service area in its brief. Those names describe the advertiser's preference; they do not establish that a vehicle, screen or route is available there."
+      ] },
+      { title: "Use language and offers that customers can verify", paragraphs: [
+        "Use English, Kannada or another language only when the wording has been reviewed by someone fluent in the intended audience's language and context. Check names, prices, dates, eligibility and required disclosures with the business owner before publishing. Do not rely on an unreviewed machine translation for a customer-facing offer.",
+        "If the creative mentions a discount or benefit, make the same terms easy to find on the landing page. Confirm who will honour the offer, when it expires, and what exclusions apply."
+      ] },
+      { title: "Treat QR codes as a separate mobile experience", paragraphs: [
+        "A QR code needs enough physical size and contrast to scan from the real viewing position. Test it on the target screen and layout before a campaign starts. Use a secure public destination that explains the offer and works on a phone; a code that is technically present but too small, clipped or sent to an API endpoint is not a usable customer journey.",
+        "Measure a scan separately from a purchase or visit. A scan is an interaction, not proof that the person saw the screen, redeemed the offer or became a customer."
+      ] },
+      { title: "Confirm media delivery and creative production separately", paragraphs: [
+        "Ask what the media proposal includes, whether creative production is included, who approves the final artwork, and what happens if the screen inventory or schedule changes. OORO's current service is digital advertising on eligible screens inside autos and cabs; it does not provide general brand strategy, social media management or a guaranteed creative-marketing package.",
+        "Before booking, request written confirmation of eligible screens, dates, total commercial terms, file requirements and reporting. A planning brief or area preference is not a booking or a promise of audience reach. See [OORO's Bengaluru advertising overview](/bengaluru), [area-planning guide](/bengaluru-advertising-areas), and [campaign request flow](/advertise)."
+      ] }
+    ],
+    faqs: [
+      { question: "Does OORO provide creative marketing services in Bengaluru?", answer: "OORO's listed service is passenger-facing digital advertising on eligible screens inside autos and cabs. This guide offers planning advice; it does not promise agency services or creative production." },
+      { question: "Can I target Koramangala or HSR Layout?", answer: "You can include preferred neighborhoods in a campaign brief. OORO must confirm eligible screen inventory and terms; a preference does not guarantee coverage, a route or a specific audience." },
+      { question: "What should I test before a screen ad goes live?", answer: "Check the final artwork on the target layout, readability, offer dates and terms, language, mobile landing page, QR size and destination, and written confirmation of inventory and schedule." }
+    ]
+  },
 ];
+
+export const publishedGuides = guides.filter((guide) => !guide.outline);

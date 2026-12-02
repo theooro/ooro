@@ -1,6 +1,7 @@
 "use client";
 
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import "./experience-explorer.css";
 
@@ -12,6 +13,8 @@ const chapters = [
     title: "A moment outside the feed.",
     description: "The commute is already happening. OORO brings a new kind of brand presence into that everyday journey, through passenger-facing screens in autos.",
     detail: "An attention space shaped by real journeys.",
+    image: "/field/ooro-bengaluru-auto-02.webp",
+    imageAlt: "A passenger-facing OORO digital screen fitted inside an auto-rickshaw",
   },
   {
     id: "businesses",
@@ -20,6 +23,8 @@ const chapters = [
     title: "Get noticed beyond the usual scroll.",
     description: "Start with the Bengaluru areas, creative and budget that matter to your business. Our team verifies eligible inventory before a campaign is booked.",
     detail: "A clearer way to explore advertising.",
+    image: "/field/ooro-bengaluru-display-installation.webp",
+    imageAlt: "OORO display installation inside an auto in Bengaluru",
   },
   {
     id: "operations",
@@ -28,6 +33,8 @@ const chapters = [
     title: "Technology meets the street.",
     description: "Behind every campaign is real field work: preparing the screens, reviewing creative and coordinating the details of a real-world rollout.",
     detail: "Built by people, not presentation slides.",
+    image: "/field/ooro-bengaluru-field-team.webp",
+    imageAlt: "OORO team member meeting an auto-rickshaw driver in Bengaluru",
   },
 ] as const;
 
@@ -43,7 +50,7 @@ export function ExperienceExplorer() {
   }, []);
 
   return (
-    <section className="ooro-explore" id="features" aria-labelledby="ooro-explore-title">
+    <section className="ooro-explore" id="features" aria-labelledby="ooro-explore-title" data-reveal>
       <div className="calm-shell">
         <div className="ooro-explore-heading">
           <div>
@@ -78,13 +85,8 @@ export function ExperienceExplorer() {
         </div>
         <div className="ooro-explore-panel" id="ooro-explore-panel" role="tabpanel" aria-labelledby={`ooro-tab-${chapter.id}`} key={chapter.id} tabIndex={0}>
           <div className="ooro-explore-media">
-            <div className={`ooro-chapter-visual ooro-chapter-${chapter.id}`} role="img" aria-label={`Editorial illustration representing ${chapter.tab.toLowerCase()} in OORO's advertising network`}>
-              <span className="ooro-visual-topline">OORO / REAL-WORLD MEDIA</span>
-              <span className="ooro-visual-arc" aria-hidden="true" />
-              <span className="ooro-visual-center" aria-hidden="true">{active === 0 ? "JOURNEY" : active === 1 ? "BRAND" : "BUILD"}</span>
-              <span className="ooro-visual-number" aria-hidden="true">0{active + 1}</span>
-              <span className="ooro-visual-bottomline">BENGALURU / INDIA</span>
-            </div>
+            <Image src={chapter.image} alt={chapter.imageAlt} fill sizes="(max-width: 800px) calc(100vw - 40px), 58vw" className="ooro-explore-image" />
+            <span className="ooro-explore-media-label"><span>OORO / FIELD NOTES</span><span>0{active + 1} — BENGALURU</span></span>
           </div>
           <div className="ooro-explore-content">
             <p className="ooro-explore-eyebrow">{chapter.eyebrow}</p>

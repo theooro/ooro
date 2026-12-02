@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { Footer } from "./footer";
 import { Navbar } from "./navbar";
+import { ScrollExperience } from "./ScrollExperience";
 
 type PublicAction = { href: string; label: string };
 
@@ -12,6 +13,7 @@ export function PublicPage({
   primaryAction = { href: "/advertise", label: "Plan a campaign" },
   secondaryAction = { href: "/how-it-works", label: "How OORO works" },
   size = "standard",
+  eyebrow,
 }: {
   eyebrow?: string;
   title: string;
@@ -21,12 +23,14 @@ export function PublicPage({
   secondaryAction?: PublicAction | null;
   size?: "standard" | "compact";
 }) {
-  return <div className="min-h-screen overflow-x-clip bg-[#f7f7f4] text-[#101210]">
+  return <div className="public-site min-h-screen overflow-x-clip bg-[#f7f7f4] text-[#101210]">
+    <ScrollExperience />
     <a href="#page-content" className="sr-only fixed left-4 top-4 z-[100] rounded-md bg-[#dfff00] px-4 py-3 text-sm font-semibold text-black focus:not-sr-only focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Skip to content</a>
     <div className="relative overflow-hidden bg-[#080a09] text-white">
       <Navbar />
-      <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 w-2/3 bg-[radial-gradient(ellipse_at_90%_55%,rgba(223,255,0,.09),transparent_65%)]" />
-      <header className={`container-ooro relative ${size === "compact" ? "pb-14 pt-32 sm:pb-16 sm:pt-36" : "pb-16 pt-32 sm:pb-24 sm:pt-40"}`}>
+      <div aria-hidden="true" className="public-hero-glow pointer-events-none absolute inset-y-0 right-0 w-2/3 bg-[radial-gradient(ellipse_at_90%_55%,rgba(223,255,0,.12),transparent_65%)]" />
+      <header data-reveal className={`public-hero container-ooro relative ${size === "compact" ? "pb-14 pt-32 sm:pb-16 sm:pt-36" : "pb-16 pt-32 sm:pb-24 sm:pt-40"}`}>
+        {eyebrow && <p className="public-eyebrow mb-5 inline-flex items-center gap-2"><span className="public-eyebrow-dot" />{eyebrow}</p>}
         <h1 className={`${size === "compact" ? "max-w-4xl text-[clamp(2.5rem,5vw,4.75rem)]" : "max-w-5xl text-[clamp(2.65rem,6vw,5.5rem)]"} break-words font-semibold leading-[1.04] tracking-[-.035em]`}>{title}</h1>
         <p className="mt-6 max-w-[68ch] text-base leading-7 text-neutral-300 sm:text-lg sm:leading-8">{description}</p>
         <div className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3">
@@ -41,7 +45,7 @@ export function PublicPage({
 }
 
 export function PublicSection({ title, children }: { title: string; children: React.ReactNode }) {
-  return <section className="container-ooro py-16 sm:py-24"><h2 className="max-w-4xl text-3xl font-semibold leading-[1.12] tracking-tight sm:text-5xl">{title}</h2><div className="mt-8 max-w-4xl text-base leading-8 text-neutral-700">{children}</div></section>;
+  return <section data-reveal className="container-ooro py-16 sm:py-24"><h2 className="max-w-4xl text-3xl font-semibold leading-[1.12] tracking-tight sm:text-5xl">{title}</h2><div className="mt-8 max-w-4xl text-base leading-8 text-neutral-700">{children}</div></section>;
 }
 
 export function PublicCta({ href, children }: { href: string; children: React.ReactNode }) {

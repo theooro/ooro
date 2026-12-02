@@ -1,29 +1,28 @@
 # OORO editorial roadmap
 
-Reviewed 11 November 2026. The current implementation publishes five authored guides; the remaining topics below stay outlines and are excluded from navigation, sitemap and article routes until reviewed and complete.
+Reviewed 2 December 2026. The guide route is generated from `content/guides.ts`; only entries without `outline: true` are published and added to the sitemap. The sitemap must remain data-driven so a draft outline cannot accidentally become an indexable URL.
 
-## Published
+## Published guide set
 
-1. **How to Advertise Your Business in Bengaluru** — channel selection, campaign brief, honest measurement.
-2. **Outdoor Advertising in Bangalore: A Practical Guide** — format distinction and cautious official-rule reference.
-3. **How Auto-Rickshaw Advertising Works** — interior display vs exterior wrap, workflow and proof limits.
-4. **How to Set a Local Advertising Budget** — safe budget planning without reach claims; paired with an arithmetic-only planner.
-5. **Preparing Creative for a Digital Screen Campaign** — verified upload file types, with exact display specs explicitly left for confirmation.
+The current source contains 26 published guides covering Bengaluru advertising, DOOH and OOH formats, screen creative, small-business planning, measurement, privacy, and campaign briefs. The Bengaluru area-planning page is a single useful hub, not a set of near-duplicate pages for every locality.
 
-## Research outlines (not published/indexable)
+New this review:
 
-| Topic | Planned value | Required review before writing |
-|---|---|---|
-| Digital Advertising vs Outdoor Advertising | Neutral comparison of channel context, buying, creative and measurement | Marketing/editorial fact check; distinguish DOOH from online ads |
-| Marketing Ideas for Small Businesses in Bengaluru | Budget-aware checklist across owned, local, partner and paid channels | Avoid one-size-fits-all performance advice; review examples |
-| Auto Advertising vs Billboard Advertising | Compare fixed/outdoor with passenger-facing interior screen | OORO product review; permissions source update |
-| How Restaurants Can Evaluate Local Advertising Channels | Practical restaurant channel evaluation worksheet | Restaurant operator review; no unverified attribution claims |
-| Understanding Proof-of-Play in DOOH | Explain schedules, device logs, plays and audience estimates | OORO operations confirms available report fields and terminology |
+- `/bengaluru-advertising-areas` — planning guidance for neighborhoods including Koramangala, HSR Layout, Indiranagar, Whitefield, BTM Layout, Jayanagar, Bellandur, Marathahalli, MG Road, Hebbal and others. It explicitly says these are preferences, not confirmed coverage.
+- `/guides/creative-marketing-bengaluru-screen-ad-guide` — screen-ad creative planning for local businesses. It distinguishes this information from a full-service marketing agency offer.
 
-## Source standards
+## Editorial guardrails
 
-- Cite primary rules or standards when making a specific rule claim. The outdoor guide links to [BBMP's official Advertisement Bye-laws](https://site.bbmp.gov.in/PDF/whatsnew/BBMPAdvertisementBye_laws_English.pdf) and [ASCI's Code](https://www.ascionline.in/the-asci-code/).
-- The BBMP document includes vehicle advertising provisions; it is not interpreted here as automatically applying to OORO interior screens. Confirm the specific medium and responsible authority.
-- OORO methodology numbers are OORO planning assumptions, not independent research. Any future reuse needs visible attribution and limitations.
-- No testimonials, case-study outcomes, audience totals, guaranteed availability, ROI, or fabricated neighborhood coverage.
-- The OORO field journal uses original `public/field` photos/video and explicitly says these are installation documentation, not campaign delivery evidence.
+- Publish a city or neighborhood page only when it answers a distinct customer question with first-party availability or genuinely useful local information. Do not make one keyword-swapped page per locality.
+- OORO's product is passenger-facing digital advertising on eligible screens inside autos and cabs. Do not imply that OORO sells search ads, social campaigns, billboards, exterior wraps, general marketing services or guaranteed local coverage.
+- Do not publish reach, impressions, ROI, client results, testimonials or neighborhood inventory claims without substantiation and review.
+- Keep estimates, booked inventory, playback evidence, QR scans and business outcomes distinct.
+- Use `dateModified` only when an editor has made a significant content update. Do not use build time or deployment time as a substitute.
+- Cite primary sources for legal, policy or platform-rule claims, and review them before publication.
+
+## Next research actions
+
+1. Use Search Console query and page reports after domain verification to decide which topics merit expansion or consolidation.
+2. Ask a Bengaluru small-business operator to review the area-planning examples and a creative reviewer to review the screen-ad guide.
+3. Add neighborhood-specific inventory pages only if OORO can publish verified, regularly refreshed coverage data and clearly label its effective date and availability limits.
+4. Keep the city coverage map in sync with operationally confirmed states; a waitlist or roadmap is not launch availability.
