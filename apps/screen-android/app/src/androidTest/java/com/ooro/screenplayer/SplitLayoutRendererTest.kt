@@ -69,6 +69,27 @@ class SplitLayoutRendererTest {
         }
     }
 
+    @Test fun threeZonePresetExplainsUnsupportedTargetWithoutRenderingPartialZones() {
+        assumeDisposableEmulator()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val intent = Intent(context, RenderTestActivity::class.java)
+            .putExtra("scenario", "THREE_ZONE_UNSUPPORTED")
+            .putExtra("widthPx", 854)
+            .putExtra("heightPx", 480)
+            .putExtra("minWidthPx", 1280)
+            .putExtra("minHeightPx", 720)
+        ActivityScenario.launch<RenderTestActivity>(intent).use {
+            compose.onNodeWithTag("three-zone-unsupported").assertExists()
+            compose.onNodeWithText(
+                "Three-zone QR layout unavailable at 854×480. This layout requires at least 1280×720; select map-enabled four-zone or another supported layout.",
+            ).assertExists()
+            compose.onNodeWithTag("three-zone-main").assertDoesNotExist()
+            compose.onNodeWithTag("three-zone-qr").assertDoesNotExist()
+            compose.onNodeWithTag("three-zone-sponsored").assertDoesNotExist()
+            compose.onNodeWithTag("offer-qr").assertDoesNotExist()
+        }
+    }
+
     @Test fun splitLayoutNeverInventsQrForDisabledMissingOrInvalidDestination() {
         listOf("OFFER_DISABLED_QR", "OFFER_MISSING_QR", "OFFER_INVALID_QR", "OFFER_STALE_QR").forEach { scenario ->
             captureWithoutQr(scenario)
