@@ -106,7 +106,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             online = false
             lastNetworkRecoveryAt = 0L
             _validatedInternet.value = hasValidatedInternet()
-            _cachedPlaybackAllowed.value = currentOfflineAuthorizationRemainingMillis() > 0L || currentCachedUnlimitedGrantTime() != null
+            _cachedPlaybackAllowed.value = currentOfflineAuthorizationRemainingMillis() > 0L
         }
         override fun onAvailable(network: Network) {
             val validated = isValidated(network)
@@ -147,7 +147,6 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             while (true) {
                 val pairedScreenId = store.credentials()?.screenId
                 _scheduleClock.value = trustedScheduleTime(activeAuthorization, pairedScreenId, SystemClock.elapsedRealtime(), currentBootCount())
-                    ?: currentCachedUnlimitedGrantTime()
                     ?: Instant.EPOCH
                 delay(1_000L)
             }
@@ -238,14 +237,14 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                     runCatching { assets.verifiedItemIds(manifest.items + listOfNotNull(manifest.sponsoredItem)) }.getOrDefault(emptySet())
                 } ?: emptySet()
                 val trustedNow = trustedScheduleTime(activeAuthorization, pairedScreenId, SystemClock.elapsedRealtime(), currentBootCount())
-                val offlineGrantNow = cachedUnlimitedGrantTime(identityMatched, pairedScreenId, activeAuthorization?.screenId, store.authorizationRevocationPending(), _verifiedAssetIds.value)
-                val scheduleNow = trustedNow ?: offlineGrantNow ?: Instant.EPOCH
+                // Android 10 resets elapsedRealtime at reboot. Without a new
+                // authenticated server-time anchor, cached campaign dates and
+                // manifest expiry cannot be proven current, so playback fails closed.
+                val scheduleNow = trustedNow ?: Instant.EPOCH
                 _scheduleClock.value = scheduleNow
-                val startupManifest = if (trustedNow == null && offlineGrantNow != null) onlyUnlimitedOfflineItems(identityMatched!!, offlineGrantNow) else identityMatched
-                val startup = resolveCachedStartup(startupManifest, pairedScreenId, _verifiedAssetIds.value, scheduler, scheduleNow)
+                val startup = resolveCachedStartup(identityMatched, pairedScreenId, _verifiedAssetIds.value, scheduler, scheduleNow)
                 active = identityMatched
-                val cachedGrantReady = offlineGrantNow != null && startup.firstItem?.deliveryQuota?.unlimited == true
-                _cachedPlaybackAllowed.value = identityMatched != null && identityMatched.screenId == pairedScreenId && (leaseRemaining > 0L || cachedGrantReady)
+                _cachedPlaybackAllowed.value = identityMatched != null && identityMatched.screenId == pairedScreenId && leaseRemaining > 0L
                 scheduleAuthorizationExpiry()
                 _diagnostics.value = _diagnostics.value.copy(manifestLastSyncAt = lastManifestSyncAt(context))
                 Log.i("OoroScreen", "offline startup resolved paired=${pairedScreenId != null} manifestPresent=${parsed != null} manifestVersion=${parsed?.version ?: -1} itemCount=${parsed?.items?.size ?: 0} verifiedAssetCount=${_verifiedAssetIds.value.size} result=${startup.block}")
@@ -258,8 +257,6 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                         if (startup.block == CachedStartupBlock.NONE && leaseRemaining > 0L) {
                             _diagnostic.value = "Playing authorized cached delivery · refreshing manifest when connected"
                             scheduleManifestRefresh(cached)
-                        } else if (startup.block == CachedStartupBlock.NONE && cachedGrantReady) {
-                            _diagnostic.value = "Playing previously authorized offline grant · proof timing is unverified until authenticated sync"
                         } else if (leaseRemaining <= 0L) _diagnostic.value = trustedTimeUnavailableDiagnostic()
                         else if (startup.block == CachedStartupBlock.NO_ELIGIBLE_VERIFIED_ASSET) _diagnostic.value = offlineEmptyMessage(cached, scheduleNow, _verifiedAssetIds.value, trustedTimeAvailable = trustedNow != null)
                     }
@@ -600,14 +597,12 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     }
     private fun keepCachedPlayback(credentials: DeviceCredentials? = store.credentials()) {
         val timeAuthorized = !store.authorizationRevocationPending() && credentials != null && active != null && currentOfflineAuthorizationRemainingMillis() > 0L
-        val grantAuthorized = !store.authorizationRevocationPending() && credentials != null && currentCachedUnlimitedGrantTime() != null
         _authorizationValid.value = timeAuthorized
         _diagnostic.value = when {
             timeAuthorized -> "Authorized cached playback active · reconnecting"
-            grantAuthorized -> "Playing previously authorized offline grant · proof timing is unverified until authenticated sync"
             else -> trustedTimeFailureMessage ?: trustedTimeUnavailableDiagnostic()
         }
-        _cachedPlaybackAllowed.value = timeAuthorized || grantAuthorized
+        _cachedPlaybackAllowed.value = timeAuthorized
         if (_state.value !is ScreenState.AuthRecovery && credentials != null) _state.value = ScreenState.Player(active ?: fallback(credentials))
     }
     private fun trustedTimeUnavailableDiagnostic(): String = trustedTimeUnavailableMessage(
@@ -638,39 +633,24 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         if (store.authorizationRevocationPending()) return 0L
         return offlineAuthorizationRemainingMillis(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount())
     }
-    private fun currentCachedUnlimitedGrantTime(manifest: DeviceManifest? = active): Instant? = cachedUnlimitedGrantTime(
-        manifest,
-        store.credentials()?.screenId,
-        activeAuthorization?.screenId,
-        store.authorizationRevocationPending(),
-        _verifiedAssetIds.value,
-    )
     fun isOfflineAuthorizationValid(): Boolean = currentOfflineAuthorizationRemainingMillis() > 0L
     private fun scheduleAuthorizationExpiry() {
         authorizationExpiryJob?.cancel()
         val remaining = currentOfflineAuthorizationRemainingMillis()
         if (remaining <= 0L) {
             _authorizationValid.value = false
-            val grantTime = currentCachedUnlimitedGrantTime()
-            _cachedPlaybackAllowed.value = grantTime != null
-            if (grantTime != null) _scheduleClock.value = grantTime
+            _cachedPlaybackAllowed.value = false
             return
         }
         authorizationExpiryJob = viewModelScope.launch {
             delay(remaining)
             if (currentOfflineAuthorizationRemainingMillis() <= 0L) {
                 _authorizationValid.value = false
-                val grantTime = currentCachedUnlimitedGrantTime()
-                _cachedPlaybackAllowed.value = grantTime != null
-                if (grantTime != null) {
-                    _scheduleClock.value = grantTime
-                    _diagnostic.value = "Playing previously authorized offline grant · proof timing is unverified until authenticated sync"
-                } else {
-                    _diagnostic.value = "Authenticated schedule authorization expired · validated internet is required for a fresh manifest sync before playback can resume."
-                    val playing = session?.let { current -> active?.items?.firstOrNull { it.id == current.itemId } }
-                    if (playing != null) creativeFinished(playing, playbackPositionMs ?: 0L, false, "AUTHORIZATION_EXPIRED")
-                    Log.w("OoroScreen", "cached delivery withheld because the server authorization lease expired")
-                }
+                _cachedPlaybackAllowed.value = false
+                _diagnostic.value = "Authenticated schedule authorization expired · validated internet is required for a fresh manifest sync before playback can resume."
+                val playing = session?.let { current -> active?.items?.firstOrNull { it.id == current.itemId } }
+                if (playing != null) creativeFinished(playing, playbackPositionMs ?: 0L, false, "AUTHORIZATION_EXPIRED")
+                Log.w("OoroScreen", "cached delivery withheld because the server authorization lease expired")
             }
         }
     }
@@ -709,14 +689,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     fun currentItem(manifest: DeviceManifest, offset: Int = _playbackOffset.value, verifiedIds: Set<String> = _verifiedAssetIds.value, allowCachedOffline: Boolean = _cachedPlaybackAllowed.value, now: Instant = _scheduleClock.value): ManifestItem? {
         if (currentOfflineAuthorizationRemainingMillis() <= 0L) {
             _authorizationValid.value = false
-            val grantTime = currentCachedUnlimitedGrantTime(manifest)
-            if (!allowCachedOffline || grantTime == null) {
-                _cachedPlaybackAllowed.value = false
-                return null
-            }
-            _cachedPlaybackAllowed.value = true
-            _scheduleClock.value = grantTime
-            return nextVerifiedCachedItem(onlyUnlimitedOfflineItems(manifest, grantTime), scheduler, grantTime, offset, verifiedIds)
+            _cachedPlaybackAllowed.value = false
+            return null
         }
         val current = manifest.items.find { it.id == session?.itemId && it.id in verifiedIds && it.isCampaignDateEligibleAt(now) }
         val emergency = manifest.items.any { it.priority >= 1000 && it.hasAuthorizedDeliveryQuota && it.isCampaignDateEligibleAt(now) }

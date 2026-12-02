@@ -51,6 +51,7 @@ import com.ooro.screenplayer.model.NavigationState
 import com.ooro.screenplayer.model.NewsAnnouncement
 import com.ooro.screenplayer.model.NewsConfig
 import com.ooro.screenplayer.model.OfferMetadata
+import com.ooro.screenplayer.player.ThreeZoneResolutionNotice
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.delay
@@ -77,16 +78,25 @@ class RenderTestActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(primary = Color(0xFFF5C400))) {
                 val scenario = intent.getStringExtra("scenario")?.uppercase() ?: "STANDARD"
-                RenderTestScreen(
-                    previewDirectory.absolutePath,
-                    initialAsset = intent.getStringExtra("asset"),
-                    initialLayout = intent.getStringExtra("layout") ?: if (scenario in setOf("TICKER_OVERFLOW", "V3_SPONSORED", "V3_EXPIRED_SPONSOR", "V1_LOCAL_V3", "LAYOUT_STUDIO_BOUND_MEDIA") || scenario.startsWith("OFFER_")) DisplayLayout.FOUR_ZONE.name else null,
-                    controlsInitiallyVisible = intent.getBooleanExtra("controls", false),
-                    initialMapEnabled = intent.getBooleanExtra("map", false),
-                    initialTickerEnabled = intent.getBooleanExtra("ticker", scenario == "TICKER_OVERFLOW"),
-                    initialQrEnabled = intent.getBooleanExtra("qr", scenario == "LAYOUT_STUDIO_BOUND_MEDIA"),
-                    scenario = scenario,
-                )
+                if (scenario == "THREE_ZONE_UNSUPPORTED") {
+                    ThreeZoneResolutionNotice(
+                        intent.getIntExtra("widthPx", 854),
+                        intent.getIntExtra("heightPx", 480),
+                        intent.getIntExtra("minWidthPx", 1280),
+                        intent.getIntExtra("minHeightPx", 720),
+                    )
+                } else {
+                    RenderTestScreen(
+                        previewDirectory.absolutePath,
+                        initialAsset = intent.getStringExtra("asset"),
+                        initialLayout = intent.getStringExtra("layout") ?: if (scenario in setOf("TICKER_OVERFLOW", "V3_SPONSORED", "V3_EXPIRED_SPONSOR", "V1_LOCAL_V3", "LAYOUT_STUDIO_BOUND_MEDIA") || scenario.startsWith("OFFER_")) DisplayLayout.FOUR_ZONE.name else null,
+                        controlsInitiallyVisible = intent.getBooleanExtra("controls", false),
+                        initialMapEnabled = intent.getBooleanExtra("map", false),
+                        initialTickerEnabled = intent.getBooleanExtra("ticker", scenario == "TICKER_OVERFLOW"),
+                        initialQrEnabled = intent.getBooleanExtra("qr", scenario == "LAYOUT_STUDIO_BOUND_MEDIA"),
+                        scenario = scenario,
+                    )
+                }
             }
         }
         if (intent.getBooleanExtra("diagnostics", false)) startBoundedDiagnostics()
