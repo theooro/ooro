@@ -169,7 +169,7 @@ class OfflinePersistenceIntegrationTest {
         assertEquals(listOf("queued-before-unpair"), database.proofDao().pending(10).map { it.eventId })
     }
 
-    @Test fun coldBootRestoresScreenBoundUnlimitedGrantWithoutRestoringTrustedTime() = runBlocking {
+    @Test fun coldBootPreservesManifestButInvalidatesItsTimeLeaseUntilAuthenticatedSync() = runBlocking {
         val database = open()
         val issuedAt = Instant.parse("2026-01-01T00:00:00Z")
         val manifest = DeviceManifest(
@@ -183,11 +183,9 @@ class OfflinePersistenceIntegrationTest {
 
         val restored = ManifestCodec.parse(requireNotNull(open().manifestDao().active()).json)
         assertEquals(0L, offlineAuthorizationRemainingMillis(lease, credentials.screenId, 20_000L, 8))
-        val grantTime = cachedUnlimitedGrantTime(restored, credentials.screenId, credentials.screenId, false, setOf("cold-boot-item"))
-        assertEquals(issuedAt, grantTime)
-        val selected = onlyUnlimitedOfflineItems(restored, requireNotNull(grantTime))
-        assertEquals("cold-boot-item", ScheduleEngine().next(selected, requireNotNull(grantTime), 0, setOf("cold-boot-item"))?.id)
-        assertNull(cachedUnlimitedGrantTime(restored, credentials.screenId, credentials.screenId, true, setOf("cold-boot-item")))
+        assertEquals(9L, restored.version)
+        assertNull(trustedScheduleTime(lease, credentials.screenId, 20_000L, 8))
+        assertNull(ScheduleEngine().next(restored, Instant.EPOCH, 0, setOf("cold-boot-item")))
     }
 
     @Test fun failedAuthorizationCleanupRetainsCredentialAndProofAndStartupRetryFailsClosed() = runBlocking {
