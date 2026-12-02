@@ -88,3 +88,4 @@ jobs:
           PGPASSWORD=postgres psql -h 127.0.0.1 -p 55432 -U postgres -d postgres -c 'CREATE DATABASE ooro_audit'
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_audit?schema=public" pnpm --filter @ooro/api exec prisma migrate deploy
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_audit?schema=public" OORO_INTEGRATION_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/operations.integration.test.ts
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_audit?schema=public" OORO_INTEGRATION_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/three-zone-layout.integration.test.ts
