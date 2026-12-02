@@ -26,22 +26,23 @@ export function CalmHome() {
         <div className="calm-shell calm-hero-grid">
           <div className="calm-hero-copy" data-reveal>
             <div className="calm-kicker"><span className="calm-kicker-mark" /> OORO / BENGALURU</div>
-            <h1 id="calm-hero-title">Your next customer could be in the <em>next auto.</em></h1>
-            <p>Digital advertising inside everyday auto-rickshaw journeys. A new way for Bengaluru businesses to show up.</p>
+            <h1 id="calm-hero-title">Your brand,<br />in the flow of <em>Bengaluru.</em></h1>
+            <p>Digital advertising inside everyday auto-rickshaw journeys. Plan a campaign around the Bengaluru neighborhoods and budget that matter to you.</p>
             <div className="calm-hero-actions">
               <Link href="/advertise" className="calm-primary">Plan a campaign <ArrowUpRight size={18} aria-hidden="true" /></Link>
               <Link href="#campaign-process" className="calm-text-link">See how it works <ArrowDownRight size={17} aria-hidden="true" /></Link>
             </div>
-            <div className="calm-hero-footnote"><CheckCircle2 size={16} aria-hidden="true" /> Availability confirmed before booking</div>
+            <div className="calm-hero-footnote"><CheckCircle2 size={16} aria-hidden="true" /> Inventory and campaign details confirmed before booking</div>
           </div>
           <figure className="calm-hero-media" data-reveal data-reveal-delay="1">
-            <Image src="/field/ooro-bengaluru-display-installation.webp" alt="OORO digital advertising display installed inside a Bengaluru auto-rickshaw" fill priority fetchPriority="high" sizes="(max-width: 799px) calc(100vw - 40px), 52vw" className="calm-cover" data-parallax />
-            <div className="calm-image-topline" aria-hidden="true"><span className="calm-live-dot" /> FIELD INSTALLATION <span>·</span> BENGALURU</div>
+            <Image src="/field/ooro-bengaluru-auto-01.webp" alt="OORO team and Bengaluru auto-rickshaw on a city street" fill priority fetchPriority="high" sizes="(max-width: 799px) calc(100vw - 40px), 52vw" className="calm-cover" data-parallax />
+            <div className="calm-image-topline"><span className="calm-live-dot" /> BUILT IN THE FIELD <span>·</span> BENGALURU</div>
             <FieldFilmButton />
-            <figcaption><span>OORO / MOBILITY MEDIA</span><span>01 — THE REAL WORLD</span></figcaption>
+            <div className="calm-hero-glass-note"><span className="calm-glass-icon"><CheckCircle2 size={17} aria-hidden="true" /></span><span><strong>Real streets. Real journeys.</strong><small>Explore OORO mobility advertising</small></span></div>
+            <figcaption><span>OORO / MOBILITY MEDIA</span><span>01 — BENGALURU</span></figcaption>
           </figure>
         </div>
-        <div className="calm-hero-bottom"><div className="calm-shell"><span>Made for the journeys that already happen.</span><span>Explore the story <ArrowDownRight size={15} aria-hidden="true" /></span></div></div>
+        <div className="calm-hero-bottom"><div className="calm-shell"><span>Made for the journeys that already happen.</span><div className="calm-proof-points"><span><b>01</b> Bengaluru-first</span><span><b>02</b> Passenger-facing screens</span><span><b>03</b> Availability checked before booking</span></div><a href="#attention">Explore the story <ArrowDownRight size={15} aria-hidden="true" /></a></div></div>
       </section>
 
       <section id="attention" className="calm-section calm-intro" aria-labelledby="calm-intro-title">
@@ -62,7 +63,7 @@ export function CalmHome() {
           </div>
           <div className="calm-field-grid" data-reveal>
             <figure className="calm-field-photo">
-              <Image src="/field/ooro-bengaluru-field-team.webp" alt="OORO team member with an auto-rickshaw driver beside their Bengaluru vehicle" fill sizes="(max-width: 799px) 100vw, 55vw" className="calm-cover" data-parallax />
+              <Image src="/field/ooro-bengaluru-auto-02.webp" alt="OORO team and auto-rickshaw driver beside a Bengaluru vehicle" fill sizes="(max-width: 799px) 100vw, 55vw" className="calm-cover" data-parallax />
               <figcaption>REAL FIELD WORK <span>— BENGALURU</span></figcaption>
             </figure>
             <div className="calm-field-video">
@@ -77,12 +78,26 @@ export function CalmHome() {
         </div>
       </section>
 
+      <section className="calm-section calm-benefits" aria-labelledby="calm-benefits-title">
+        <div className="calm-shell">
+          <div className="calm-section-heading" data-reveal>
+            <div><p className="calm-section-id">03 — A CLEARER WAY TO PLAN</p><h2 id="calm-benefits-title">Built for the <span>real world.</span></h2></div>
+            <p className="calm-section-aside">A straightforward planning process, with what is confirmed kept separate from what is only a preference or estimate.</p>
+          </div>
+          <div className="calm-benefit-grid">
+            <article className="calm-benefit" data-reveal><span>01 / FORMAT</span><h3>Advertising in motion</h3><p>Passenger-facing digital screens inside participating auto-rickshaws make OORO a mobile out-of-home format.</p></article>
+            <article className="calm-benefit" data-reveal data-reveal-delay="1"><span>02 / LOCAL CONTEXT</span><h3>Plan around Bengaluru</h3><p>Share preferred neighborhoods, dates and budget. Area preferences help shape a request; they are not a route or audience guarantee.</p></article>
+            <article className="calm-benefit" data-reveal><span>03 / CONFIRMATION</span><h3>Know before booking</h3><p>OORO checks eligible inventory and confirms campaign details and commercial terms before a booking is final.</p></article>
+          </div>
+        </div>
+      </section>
+
       <ExperienceExplorer />
 
       <section id="campaign-process" className="calm-section calm-process" aria-labelledby="calm-process-title">
         <div className="calm-shell calm-process-grid" data-reveal>
           <div className="calm-process-intro">
-            <p className="calm-section-id">04 — HOW IT WORKS</p>
+            <p className="calm-section-id">05 — HOW IT WORKS</p>
             <h2 id="calm-process-title">Start simple.<br /><span>Move with purpose.</span></h2>
             <p>One clear path from an idea to a reviewed campaign. No inflated reach promises or complicated setup.</p>
           </div>
