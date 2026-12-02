@@ -25,7 +25,8 @@ test('campaign preview stays synced to playback layout and positions main and sp
   const bounds = await canvas.boundingBox();
   const mainCreative = await page.getByText('Choose an image or video to preview').locator('..').boundingBox();
   expect(bounds && mainCreative).toBeTruthy();
-  expect(Math.abs(mainCreative!.x - bounds!.x)).toBeLessThan(1);
+  // CSS border adds one pixel between the canvas and the creative region.
+  expect(Math.abs(mainCreative!.x - bounds!.x)).toBeLessThanOrEqual(1);
   expect(Math.abs(mainCreative!.width / bounds!.width - 0.65)).toBeLessThan(0.01);
 
   await page.getByLabel('Preview creative slot').selectOption('SPONSORED');
