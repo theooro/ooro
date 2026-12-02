@@ -51,7 +51,7 @@ export default function Page() {
       <figure className="mt-8">
         <div className="relative aspect-[16/8] overflow-hidden rounded-xl bg-neutral-200">
           <Image
-            src="/field/ooro-bengaluru-auto-02.webp"
+            src="/field/ooro-bengaluru-display-installation.webp"
             alt="OORO passenger-facing digital display installed inside an auto-rickshaw in Bengaluru"
             fill
             sizes="(max-width: 768px) calc(100vw - 40px), 960px"

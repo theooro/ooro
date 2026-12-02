@@ -15,7 +15,7 @@
 .ooro-explore-tabs button.is-active:after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:3px;background:#dfff00}
 .ooro-explore-tabs button.is-active span{color:#dfff00}
 .ooro-explore-tabs button:focus-visible,.ooro-explore-arrows button:focus-visible{outline:2px solid #dfff00;outline-offset:-3px}
-.ooro-explore-panel{display:grid;grid-template-columns:minmax(0,1.14fr) minmax(0,.86fr);min-height:530px;border:1px solid #313831;border-top:0;animation:ooro-panel-in .38s ease both}
+.ooro-explore-panel{display:grid;grid-template-columns:minmax(0,1.14fr) minmax(0,.86fr);min-height:530px;border:1px solid #313831;border-top:0;border-radius:0 0 24px 24px;overflow:hidden;animation:ooro-panel-in .38s ease both;box-shadow:0 26px 75px rgba(0,0,0,.22)}
 .ooro-explore-media{position:relative;min-height:440px;background:#20261e;overflow:hidden}
 .ooro-explore-image{object-fit:cover;object-position:center 44%;filter:saturate(.86) contrast(1.05);transition:transform .8s cubic-bezier(.2,.7,.2,1)}
 .ooro-explore-media:hover .ooro-explore-image{transform:scale(1.045)}

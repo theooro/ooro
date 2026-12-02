@@ -5,6 +5,7 @@ import { Navbar } from "./navbar";
 import { Footer } from "./footer";
 import { ExperienceExplorer, ReadingProgress } from "./experience-explorer";
 import { FieldFilmButton } from "./field-film-button";
+import { ScrollExperience } from "./ScrollExperience";
 import "./calm-home.css";
 
 const steps = [
@@ -18,11 +19,12 @@ export function CalmHome() {
     <main id="main-content" className="calm-site">
       <a href="#calm-hero-title" className="calm-skip">Skip to content</a>
       <Navbar />
+      <ScrollExperience />
       <ReadingProgress />
 
       <section className="calm-hero" aria-labelledby="calm-hero-title">
         <div className="calm-shell calm-hero-grid">
-          <div className="calm-hero-copy">
+          <div className="calm-hero-copy" data-reveal>
             <div className="calm-kicker"><span className="calm-kicker-mark" /> OORO / BENGALURU</div>
             <h1 id="calm-hero-title">Your next customer could be in the <em>next auto.</em></h1>
             <p>Digital advertising inside everyday auto-rickshaw journeys. A new way for Bengaluru businesses to show up.</p>
@@ -32,17 +34,18 @@ export function CalmHome() {
             </div>
             <div className="calm-hero-footnote"><CheckCircle2 size={16} aria-hidden="true" /> Availability confirmed before booking</div>
           </div>
-          <figure className="calm-hero-media">
-            <Image src="/field/ooro-bengaluru-auto-01.webp" alt="OORO field operations with an auto-rickshaw in Bengaluru" fill priority fetchPriority="high" sizes="(max-width: 799px) calc(100vw - 40px), 48vw" className="calm-cover" />
+          <figure className="calm-hero-media" data-reveal data-reveal-delay="1">
+            <Image src="/field/ooro-bengaluru-display-installation.webp" alt="OORO digital advertising display installed inside a Bengaluru auto-rickshaw" fill priority fetchPriority="high" sizes="(max-width: 799px) calc(100vw - 40px), 52vw" className="calm-cover" data-parallax />
+            <div className="calm-image-topline" aria-hidden="true"><span className="calm-live-dot" /> FIELD INSTALLATION <span>·</span> BENGALURU</div>
             <FieldFilmButton />
-            <figcaption><span>01 / THE REAL WORLD</span><span>BENGALURU, INDIA</span></figcaption>
+            <figcaption><span>OORO / MOBILITY MEDIA</span><span>01 — THE REAL WORLD</span></figcaption>
           </figure>
         </div>
         <div className="calm-hero-bottom"><div className="calm-shell"><span>Made for the journeys that already happen.</span><span>Explore the story <ArrowDownRight size={15} aria-hidden="true" /></span></div></div>
       </section>
 
       <section id="attention" className="calm-section calm-intro" aria-labelledby="calm-intro-title">
-        <div className="calm-shell calm-intro-grid">
+        <div className="calm-shell calm-intro-grid" data-reveal>
           <p className="calm-section-id">01 — THE IDEA</p>
           <div>
             <h2 id="calm-intro-title">The city is moving.<br /><span>So is attention.</span></h2>
@@ -53,13 +56,13 @@ export function CalmHome() {
 
       <section id="reality" className="calm-section calm-field" aria-labelledby="calm-field-title">
         <div className="calm-shell">
-          <div className="calm-section-heading">
+          <div className="calm-section-heading" data-reveal>
             <div><p className="calm-section-id">02 — ON THE GROUND</p><h2 id="calm-field-title">Built on real streets.<br /><span>Not in a render.</span></h2></div>
             <p className="calm-section-aside">Meet the work behind the screens: our people, Bengaluru autos, and the everyday effort of building OORO.</p>
           </div>
-          <div className="calm-field-grid">
+          <div className="calm-field-grid" data-reveal>
             <figure className="calm-field-photo">
-              <Image src="/field/ooro-bengaluru-auto-02.webp" alt="People from OORO's field operations beside a Bengaluru auto-rickshaw" fill sizes="(max-width: 799px) 100vw, 55vw" className="calm-cover" />
+              <Image src="/field/ooro-bengaluru-field-team.webp" alt="OORO team member with an auto-rickshaw driver beside their Bengaluru vehicle" fill sizes="(max-width: 799px) 100vw, 55vw" className="calm-cover" data-parallax />
               <figcaption>REAL FIELD WORK <span>— BENGALURU</span></figcaption>
             </figure>
             <div className="calm-field-video">
@@ -77,7 +80,7 @@ export function CalmHome() {
       <ExperienceExplorer />
 
       <section id="campaign-process" className="calm-section calm-process" aria-labelledby="calm-process-title">
-        <div className="calm-shell calm-process-grid">
+        <div className="calm-shell calm-process-grid" data-reveal>
           <div className="calm-process-intro">
             <p className="calm-section-id">04 — HOW IT WORKS</p>
             <h2 id="calm-process-title">Start simple.<br /><span>Move with purpose.</span></h2>
@@ -90,7 +93,7 @@ export function CalmHome() {
       </section>
 
       <section id="plan" className="calm-end" aria-labelledby="calm-end-title">
-        <div className="calm-shell calm-end-grid">
+        <div className="calm-shell calm-end-grid" data-reveal>
           <div><p className="calm-section-id">YOUR NEXT MOVE</p><h2 id="calm-end-title">Make your brand<br /><em>part of the journey.</em></h2><p>Explore advertising in Bengaluru. We&apos;ll confirm eligible inventory and details before booking.</p></div>
           <Link href="/advertise" className="calm-end-button">Plan a campaign <ArrowUpRight size={20} aria-hidden="true" /></Link>
         </div>
