@@ -23,11 +23,29 @@ object LocationCadence { fun heartbeatIntervalMs(speedMps: Double?): Long = if (
 class LocationReporter(private val context: Context) {
     @Volatile private var cached: LocationSnapshot? = null
     @Volatile private var started = false
-    private val listener = LocationListener { value ->
-        Log.d("OoroScreen", "LOCATION_CALLBACK_RECEIVED accuracyBucket=${accuracyBucket(value.accuracy)}")
-        LocationSnapshots.fromLocation(value)?.let { snapshot ->
-            cached = snapshot
-            Log.d("OoroScreen", "LOCATION_SNAPSHOT_UPDATED snapshotAvailable=true locationAgeSeconds=${ageSeconds(cached!!.occurredAt)}")
+    internal val listener = object : LocationListener {
+        override fun onLocationChanged(value: Location) {
+            Log.d("OoroScreen", "LOCATION_CALLBACK_RECEIVED accuracyBucket=${accuracyBucket(value.accuracy)}")
+            LocationSnapshots.fromLocation(value)?.let { snapshot ->
+                cached = snapshot
+                Log.d("OoroScreen", "LOCATION_SNAPSHOT_UPDATED snapshotAvailable=true locationAgeSeconds=${ageSeconds(snapshot.occurredAt)}")
+            }
+        }
+
+        override fun onProviderEnabled(provider: String) {
+            Log.d("OoroScreen", "LOCATION_PROVIDER_ENABLED")
+        }
+
+        override fun onProviderDisabled(provider: String) {
+            // Android 10 still invokes this abstract interface method when a
+            // provider disappears (including network changes). Keep it explicit
+            // so the callback cannot crash the player process.
+            Log.d("OoroScreen", "LOCATION_PROVIDER_DISABLED")
+        }
+
+        @Suppress("DEPRECATION")
+        override fun onStatusChanged(provider: String, status: Int, extras: android.os.Bundle?) {
+            Log.d("OoroScreen", "LOCATION_PROVIDER_STATUS_CHANGED")
         }
     }
     fun start() {

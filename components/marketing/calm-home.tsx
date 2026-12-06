@@ -5,6 +5,7 @@ import { Navbar } from "./navbar";
 import { Footer } from "./footer";
 import { ExperienceExplorer, ReadingProgress } from "./experience-explorer";
 import { FieldFilmButton } from "./field-film-button";
+import { RetainedMap } from "./landing/retained-map";
 import "./calm-home.css";
 
 const steps = [
@@ -17,7 +18,7 @@ export function CalmHome() {
   return (
     <main id="main-content" className="calm-site">
       <a href="#calm-hero-title" className="calm-skip">Skip to content</a>
-      <Navbar />
+      <Navbar homepage />
       <ReadingProgress />
 
       <section className="calm-hero" aria-labelledby="calm-hero-title">
@@ -75,6 +76,7 @@ export function CalmHome() {
       </section>
 
       <ExperienceExplorer />
+      <RetainedMap />
 
       <section id="campaign-process" className="calm-section calm-process" aria-labelledby="calm-process-title">
         <div className="calm-shell calm-process-grid">

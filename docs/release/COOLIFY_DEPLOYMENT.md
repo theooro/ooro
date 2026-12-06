@@ -30,8 +30,8 @@ Use the exact names in `apps/api/.env.example`. Do not copy its development valu
 
 1. Create a staging-only database backup/snapshot and verify restore ownership.
 2. Configure Coolify runtime secrets and HTTPS domains for API and web.
-3. Deploy the reviewed API commit with health checks on `/health` and `/api/health/db`.
-4. Run `prisma migrate deploy` only against the intended staging `DATABASE_URL` from a controlled release job.
+3. From the reviewed release checkout, run `pnpm --filter @ooro/api exec prisma migrate deploy` in a controlled release job with **only the staging `DATABASE_URL`** bound from the staging secret store. Confirm the intended staging database identity first and capture `pnpm --filter @ooro/api exec prisma migrate status`. Never run this command with the production database URL.
+4. Deploy the same reviewed API commit with health checks on `/health` and `/api/health/db`. For additive schema changes required by the new API, apply the migration before replacing the old API so old code remains available until the new table is present.
 5. Complete admin setup/reset, role-boundary, driver, display, DeviceOS and email smoke tests. Payment processing is retired and is not a launch dependency.
 6. Verify logs contain request IDs but no passwords, tokens, authorization headers or secret URLs.
 7. Promote the same immutable image/commit only after the staging checklist passes.

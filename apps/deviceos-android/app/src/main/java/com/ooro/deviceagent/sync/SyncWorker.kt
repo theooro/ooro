@@ -15,6 +15,7 @@ import com.ooro.deviceagent.install.ApkInstaller
 import com.ooro.deviceagent.install.installedPackageCertificateSha256
 import com.ooro.deviceagent.install.installedPackageMatches
 import com.ooro.deviceagent.install.validateApk
+import com.ooro.deviceagent.install.supportsSilentPackageInstall
 import com.ooro.deviceagent.model.DeviceCredentials
 import com.ooro.deviceagent.network.DeviceOsApi
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +45,16 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     }
     private suspend fun process(credentials: DeviceCredentials, target: com.ooro.deviceagent.model.DeploymentTarget) {
         if (deploymentWorkDeferred(target.campaignState)) return
+        if (!supportsSilentPackageInstall(applicationContext)) {
+            val state = db.installStates().get(target.id)
+            if (state?.state !in setOf("HEALTHY", "QUARANTINED")) {
+                db.installStates().put(InstallStateEntity(target.id, "QUARANTINED", error = "INSTALLER_CAPABILITY_UNAVAILABLE"))
+                runCatching {
+                    api.report(credentials, target.id, "QUARANTINED", "${target.id}:${target.attemptNumber}:installer-capability-unavailable", JSONObject().put("errorCode", "INSTALLER_CAPABILITY_UNAVAILABLE").put("errorMessage", "Verified Device Owner silent-install capability is unavailable"))
+                }.onFailure { if (isCredentialTerminal(it)) store.clear() }
+            }
+            return
+        }
         target.nextAttemptAt?.let { runCatching { java.time.Instant.parse(it) }.getOrNull()?.let { next -> if (next.isAfter(java.time.Instant.now())) return } }
         if (target.release.packageName == "com.ooro.screenplayer" && !withinMaintenanceWindow(target.maintenanceWindowStart, target.maintenanceWindowEnd)) return
         val dao = db.installStates(); val existing = dao.get(target.id); val id = "${target.id}:${target.attemptNumber}"
@@ -53,34 +64,47 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             if (retryingLocalFailure) dao.put(InstallStateEntity(target.id, "ASSIGNED", localPath = existing?.localPath))
         }
         if (existing?.state == "HEALTHY") return
-        if (existing?.state == "PENDING_USER_ACTION") {
+        if (existing?.state in setOf("USER_APPROVAL_REQUIRED", "PENDING_USER_ACTION")) {
             runCatching {
-                api.report(credentials, target.id, "PENDING_USER_ACTION", "$id:pending-user-action", JSONObject().put("installerStatus", "PENDING_USER_ACTION").put("installerMessage", existing.error ?: "User action is required to complete installation"))
+                api.report(credentials, target.id, "PENDING_USER_ACTION", "$id:pending-user-action", JSONObject().put("installerStatus", "PENDING_USER_ACTION").put("installerMessage", existing?.error ?: "User action is required to complete installation"))
             }.onFailure { if (isCredentialTerminal(it)) store.clear() }
             return
         }
-        if (existing?.state == "FAILED" && !retryingLocalFailure) {
+        if (existing?.state in setOf("FAILED", "VALIDATION_FAILED") && !retryingLocalFailure) {
             if (target.state == "FAILED" || target.state == "RETRY_WAIT") return
-            val errorCode = existing.error ?: "INSTALL_FAILED"
+            val errorCode = existing?.error ?: "INSTALL_FAILED"
             runCatching {
                 api.report(credentials, target.id, "FAILED", "$id:installer-failed", JSONObject().put("errorCode", errorCode).put("errorMessage", errorCode).put("installerStatus", errorCode))
             }.onFailure { if (isCredentialTerminal(it)) store.clear() }
             return
         }
-        if (existing?.state == "INSTALLED" && target.state in setOf("INSTALLING", "PENDING_USER_ACTION")) {
+        if (existing?.state == "INSTALLER_SUCCEEDED") {
+            val installedMatches = installedPackageMatches(applicationContext, target.release)
+            if (installationConfirmationState(installedMatches) == "INSTALLED_CONFIRMED") {
+                dao.put(InstallStateEntity(target.id, installationConfirmationState(installedMatches), existing.sessionId, existing.localPath))
+                runCatching { api.report(credentials, target.id, "INSTALLED", "$id:installed", JSONObject().put("installerStatus", "SUCCESS").put("installedVersionCode", target.release.versionCode)) }
+                    .onFailure { if (isCredentialTerminal(it)) store.clear() }
+            } else {
+                dao.put(InstallStateEntity(target.id, installationConfirmationState(installedMatches), existing.sessionId, existing.localPath, error = "INSTALLATION_NOT_CONFIRMED"))
+                runCatching { api.report(credentials, target.id, "FAILED", "$id:install-unconfirmed", JSONObject().put("errorCode", "INSTALLATION_NOT_CONFIRMED").put("installerStatus", "FAILED")) }
+                    .onFailure { if (isCredentialTerminal(it)) store.clear() }
+            }
+            return
+        }
+        if (existing?.state in setOf("INSTALLED_CONFIRMED", "INSTALLED") && target.state in setOf("INSTALLING", "PENDING_USER_ACTION")) {
             runCatching {
                 api.report(credentials, target.id, "INSTALLED", "$id:installed", JSONObject().put("installerStatus", "SUCCESS"))
             }.onFailure { if (isCredentialTerminal(it)) store.clear() }
         }
-        if (existing?.state == "INSTALLING") {
-            val sessionInfo = existing.sessionId?.let { runCatching { applicationContext.packageManager.packageInstaller.getSessionInfo(it) }.getOrNull() }
+        if (existing?.state in setOf("INSTALLATION_REQUESTED", "INSTALLING")) {
+            val sessionInfo = existing?.sessionId?.let { runCatching { applicationContext.packageManager.packageInstaller.getSessionInfo(it) }.getOrNull() }
             if (sessionInfo?.isActive == true) return
             if (installedPackageMatches(applicationContext, target.release)) {
-                dao.put(InstallStateEntity(target.id, "INSTALLED", existing.sessionId, existing.localPath))
+                dao.put(InstallStateEntity(target.id, "INSTALLED_CONFIRMED", existing?.sessionId, existing?.localPath))
                 runCatching { api.report(credentials, target.id, "INSTALLED", "$id:recovered-installed", JSONObject().put("installerStatus", "RECOVERED_AFTER_RESTART").put("installedVersionCode", target.release.versionCode)) }.onFailure { if (isCredentialTerminal(it)) store.clear() }
             } else {
                 val errorCode = if (sessionInfo == null) "INSTALL_SESSION_MISSING" else "INSTALL_SESSION_INACTIVE"
-                dao.put(InstallStateEntity(target.id, "FAILED", existing.sessionId, existing.localPath, error = errorCode))
+                dao.put(InstallStateEntity(target.id, "FAILED", existing?.sessionId, existing?.localPath, error = errorCode))
                 runCatching { api.report(credentials, target.id, "FAILED", "$id:recovered-failed", JSONObject().put("errorCode", errorCode).put("installerStatus", errorCode)) }.onFailure { if (isCredentialTerminal(it)) store.clear() }
             }
             return
@@ -92,24 +116,25 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             api.report(credentials, target.id, "HEALTHY", "$id:already-healthy", JSONObject().put("healthStatus", "HEALTHY").put("installedVersionCode", target.release.versionCode).put("installerStatus", "ALREADY_COMPLIANT"))
             return
         }
-        if (existing?.state == "INSTALLED" || existing?.state == "HEALTH_CHECK") {
+        if (existing?.state in setOf("INSTALLED", "INSTALLED_CONFIRMED", "HEALTH_CHECK")) {
             api.report(credentials, target.id, "HEALTH_CHECK", "$id:health-check")
             val packageInfo = runCatching { applicationContext.packageManager.getPackageInfo(target.release.packageName, 0) }.getOrNull()
             val installedVersion = packageInfo?.let { if (android.os.Build.VERSION.SDK_INT >= 28) it.longVersionCode else @Suppress("DEPRECATION") it.versionCode.toLong() }
             if (installedVersion != null && installedPackageMatches(applicationContext, target.release)) {
-                dao.put(InstallStateEntity(target.id, "HEALTHY", localPath = existing.localPath)); api.report(credentials, target.id, "HEALTHY", "$id:healthy", org.json.JSONObject().put("healthStatus", "HEALTHY").put("installedVersionCode", installedVersion).put("installedCertificateSha256", installedPackageCertificateSha256(applicationContext, target.release.packageName)))
+                dao.put(InstallStateEntity(target.id, "INSTALLED_CONFIRMED", localPath = existing?.localPath)); api.report(credentials, target.id, "HEALTHY", "$id:healthy", org.json.JSONObject().put("healthStatus", "HEALTHY").put("installedVersionCode", installedVersion).put("installedCertificateSha256", installedPackageCertificateSha256(applicationContext, target.release.packageName)))
             } else {
-                dao.put(InstallStateEntity(target.id, "FAILED", localPath = existing.localPath, error = "HEALTH_CHECK_VERSION_MISMATCH")); api.report(credentials, target.id, "FAILED", "$id:health-failed", org.json.JSONObject().put("errorCode", "HEALTH_CHECK_VERSION_MISMATCH").put("healthStatus", "FAILED"))
+                dao.put(InstallStateEntity(target.id, "FAILED", localPath = existing?.localPath, error = "HEALTH_CHECK_VERSION_MISMATCH")); api.report(credentials, target.id, "FAILED", "$id:health-failed", org.json.JSONObject().put("errorCode", "HEALTH_CHECK_VERSION_MISMATCH").put("healthStatus", "FAILED"))
             }
             return
         }
         val dir = File(applicationContext.filesDir, "deviceos-apks").apply { mkdirs() }; val apk = File(dir, "${target.release.id}.apk")
         try {
-            if (existing?.state != "DOWNLOADED" && existing?.state != "VERIFIED" && existing?.state != "INSTALLING") {
+            if (retryingLocalFailure && existing?.state == "VALIDATION_FAILED") apk.delete()
+            if (existing?.state !in setOf("STAGED", "DOWNLOADED", "VERIFIED", "INSTALLATION_REQUESTED", "INSTALLING")) {
                 dao.put(InstallStateEntity(target.id, "DOWNLOADING", localPath = apk.absolutePath)); api.report(credentials, target.id, "DOWNLOADING", "$id:downloading")
                 val free = StatFs(applicationContext.filesDir.absolutePath).availableBytes
                 if (free < target.release.sizeBytes * 2) error("INSUFFICIENT_STORAGE")
-                api.download(credentials, target.release.id, apk, target.release.sizeBytes); dao.put(InstallStateEntity(target.id, "DOWNLOADED", localPath = apk.absolutePath)); api.report(credentials, target.id, "DOWNLOADED", "$id:downloaded", JSONObject().put("bytesDownloaded", apk.length()))
+                api.download(credentials, target.release.id, apk, target.release.sizeBytes); dao.put(InstallStateEntity(target.id, "STAGED", localPath = apk.absolutePath)); api.report(credentials, target.id, "DOWNLOADED", "$id:downloaded", JSONObject().put("bytesDownloaded", apk.length()))
             }
             validateApk(applicationContext, apk, target.release); dao.put(InstallStateEntity(target.id, "VERIFIED", localPath = apk.absolutePath)); api.report(credentials, target.id, "VERIFIED", "$id:verified", JSONObject().put("checksumVerified", true))
             val sessionId = ApkInstaller(applicationContext, db).install(target.id, apk, target.release); api.report(credentials, target.id, "INSTALLING", "$id:installing", JSONObject().put("installerSessionId", sessionId.toString()))
@@ -118,7 +143,10 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 store.clear()
                 return
             }
-            val code = error.message?.take(120) ?: "INSTALL_FAILED"; dao.put(InstallStateEntity(target.id, "FAILED", localPath = apk.absolutePath, error = code)); runCatching { api.report(credentials, target.id, "FAILED", "$id:failed", JSONObject().put("errorCode", code).put("errorMessage", error.message ?: "Installation failed").put("installerStatus", code)) }.onFailure { reportError -> if (isCredentialTerminal(reportError)) store.clear() }
+            val code = error.message?.take(120) ?: "INSTALL_FAILED"
+            val localFailureState = if (isReleaseValidationFailure(code)) "VALIDATION_FAILED" else "FAILED"
+            dao.put(InstallStateEntity(target.id, localFailureState, localPath = apk.absolutePath, error = code))
+            runCatching { api.report(credentials, target.id, "FAILED", "$id:failed", JSONObject().put("errorCode", code).put("errorMessage", error.message ?: "Installation failed").put("installerStatus", code)) }.onFailure { reportError -> if (isCredentialTerminal(reportError)) store.clear() }
         }
     }
 }
@@ -138,14 +166,16 @@ internal fun withinMaintenanceWindow(start: String?, end: String?): Boolean {
 
 internal fun restartInstallSessionRequiresReconciliation(sessionExists: Boolean, sessionActive: Boolean): Boolean = !sessionExists || !sessionActive
 
-internal fun reopensLocalFailureForRetry(localState: String, targetState: String): Boolean = localState == "FAILED" && targetState in setOf("ASSIGNED", "RETRY_WAIT")
+internal fun reopensLocalFailureForRetry(localState: String, targetState: String): Boolean = localState in setOf("FAILED", "VALIDATION_FAILED") && targetState in setOf("ASSIGNED", "RETRY_WAIT")
+internal fun isReleaseValidationFailure(code: String): Boolean = code.startsWith("APK_") || code.startsWith("RELEASE_URL_")
+internal fun installationConfirmationState(installedPackageMatches: Boolean): String = if (installedPackageMatches) "INSTALLED_CONFIRMED" else "FAILED"
 internal fun deploymentWorkDeferred(campaignState: String): Boolean = campaignState == "PAUSED"
 
 object WorkScheduler {
     fun enqueue(context: Context) { val networkType = if (BuildConfig.DEBUG && BuildConfig.API_BASE_URL.startsWith("http://127.0.0.1")) NetworkType.NOT_REQUIRED else NetworkType.CONNECTED; val constraints = Constraints.Builder().setRequiredNetworkType(networkType).build(); val request = PeriodicWorkRequestBuilder<SyncWorker>(15, java.util.concurrent.TimeUnit.MINUTES).setConstraints(constraints).build(); WorkManager.getInstance(context).enqueueUniquePeriodicWork("deviceos-sync", ExistingPeriodicWorkPolicy.KEEP, request); WorkManager.getInstance(context).enqueueUniqueWork("deviceos-sync-now", ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(constraints).build()) }
 }
 
-fun capabilities(context: Context): JSONObject { val cm = context.getSystemService(ConnectivityManager::class.java); val network = cm.activeNetwork; val caps = network?.let(cm::getNetworkCapabilities); val stat = StatFs(context.filesDir.absolutePath); val memory = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }; val loadAverage = runCatching { java.io.File("/proc/loadavg").bufferedReader().use { it.readLine().substringBefore(' ').toDouble() } }.getOrNull(); return JSONObject().put("deviceOwner", context.getSystemService(android.app.admin.DevicePolicyManager::class.java).isDeviceOwnerApp(context.packageName)).put("androidSdkInt", android.os.Build.VERSION.SDK_INT).put("networkConnected", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true).put("networkType", when { caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "WIFI"; caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "CELLULAR"; else -> "OTHER" }).put("storageFreeBytes", stat.availableBytes).put("storageTotalBytes", stat.totalBytes).put("memoryAvailableBytes", memory.availMem).put("memoryTotalBytes", memory.totalMem).put("lowMemory", memory.lowMemory).put("cpuLoad1m", loadAverage).put("cpuProcessorCount", Runtime.getRuntime().availableProcessors()).put("observationMode", !context.getSystemService(android.app.admin.DevicePolicyManager::class.java).isDeviceOwnerApp(context.packageName)) }
+fun capabilities(context: Context): JSONObject { val cm = context.getSystemService(ConnectivityManager::class.java); val network = cm.activeNetwork; val caps = network?.let(cm::getNetworkCapabilities); val stat = StatFs(context.filesDir.absolutePath); val memory = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }; val loadAverage = runCatching { java.io.File("/proc/loadavg").bufferedReader().use { it.readLine().substringBefore(' ').toDouble() } }.getOrNull(); val owner = context.getSystemService(android.app.admin.DevicePolicyManager::class.java).isDeviceOwnerApp(context.packageName); return JSONObject().put("deviceOwner", owner).put("installerCapabilities", JSONObject().put("silentPackageInstallEligible", supportsSilentPackageInstall(context)).put("mode", if (supportsSilentPackageInstall(context)) "DEVICE_OWNER_PACKAGE_INSTALLER" else "UNAVAILABLE")).put("androidSdkInt", android.os.Build.VERSION.SDK_INT).put("buildFingerprint", android.os.Build.FINGERPRINT).put("networkConnected", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true).put("networkType", when { caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "WIFI"; caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "CELLULAR"; else -> "OTHER" }).put("storageFreeBytes", stat.availableBytes).put("storageTotalBytes", stat.totalBytes).put("memoryAvailableBytes", memory.availMem).put("memoryTotalBytes", memory.totalMem).put("lowMemory", memory.lowMemory).put("cpuLoad1m", loadAverage).put("cpuProcessorCount", Runtime.getRuntime().availableProcessors()).put("observationMode", !owner) }
 
 fun inventoryJson(context: Context): JSONArray { val values = JSONArray(); val flags = if (android.os.Build.VERSION.SDK_INT >= 28) android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES else @Suppress("DEPRECATION") android.content.pm.PackageManager.GET_SIGNATURES; val packages = if (android.os.Build.VERSION.SDK_INT >= 33) context.packageManager.getInstalledPackages(android.content.pm.PackageManager.PackageInfoFlags.of(flags.toLong())) else @Suppress("DEPRECATION") context.packageManager.getInstalledPackages(flags); packages.filter { it.packageName != context.packageName }.forEach { info -> values.put(JSONObject().put("packageName", info.packageName).put("versionCode", if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()).put("versionName", info.versionName).put("certificateSha256", packageCertificateSha256(info)).put("installSource", "PACKAGE_MANAGER")) }; return values }
 

@@ -1,0 +1,7 @@
+import Link from "next/link";
+import { founders } from "@/src/data/seo/catalog";
+import { SeoPage } from "@/src/components/seo/SeoPage";
+import { OoroLocalLinkGraph } from "@/src/components/seo/OoroLocalLinkGraph";
+import { seoMetadata } from "@/src/lib/seo/metadata-engine";
+export const metadata = seoMetadata("/founders", "OORO founders & leadership", "Meet the team building OORO's passenger-facing mobility advertising platform, connected hardware and advertiser experience in Bengaluru.");
+export default function Page() { return <SeoPage path="/founders" title="The people building OORO" description="Product, brand and hardware work meet in a passenger-facing screen. Meet OORO’s founders and explore the field documentation and methodology behind the company." eyebrow="OORO / Leadership"><section className="container-ooro py-14"><h2 className="text-2xl font-semibold">Founders and responsibilities</h2><div className="mt-8 grid gap-6 md:grid-cols-3">{founders.map(person => <article className="rounded-xl border border-black/15 bg-white p-6" key={person.slug}><p className="text-sm font-medium text-neutral-600">{person.role}</p><h3 className="mt-3 text-xl font-semibold"><Link className="underline underline-offset-4" href={`/founders/${person.slug}`}>{person.name}</Link></h3><p className="mt-4 text-sm leading-7 text-neutral-700">{person.focus}</p></article>)}</div></section><OoroLocalLinkGraph /></SeoPage>; }

@@ -7,6 +7,7 @@ plugins {
 kapt { correctErrorTypes = true }
 
 android { namespace = "com.ooro.screenplayer"; compileSdk = 35
+    sourceSets["test"].resources.srcDir("../../../packages/shared-types/fixtures")
     defaultConfig { applicationId = "com.ooro.screenplayer"; minSdk = 26; targetSdk = 35; versionCode = 1; versionName = "0.1.0"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
@@ -16,8 +17,25 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
         ?: System.getenv("OORO_REPAIR_ACCESS_CODE"))?.trim().orEmpty()
     val debugRepairAccessCode = configuredRepairAccessCode
     val releaseApiUrl = (project.findProperty("deviceApiBaseUrl")?.toString() ?: System.getenv("OORO_DEVICE_API_URL"))?.trim()?.trimEnd('/').orEmpty()
-    if (gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) {
+    val signingStore = System.getenv("OORO_ANDROID_SIGNING_STORE_FILE")?.trim().orEmpty()
+    val signingAlias = System.getenv("OORO_ANDROID_SIGNING_KEY_ALIAS")?.trim().orEmpty()
+    val signingStorePassword = System.getenv("OORO_ANDROID_SIGNING_STORE_PASSWORD").orEmpty()
+    val signingKeyPassword = System.getenv("OORO_ANDROID_SIGNING_KEY_PASSWORD").orEmpty()
+    val releaseTaskRequested = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+    if (releaseTaskRequested) {
         require(releaseApiUrl.startsWith("https://")) { "Release requires deviceApiBaseUrl/OORO_DEVICE_API_URL pointing to the HTTPS device API" }
+        require(signingStore.isNotBlank() && signingAlias.isNotBlank() && signingStorePassword.isNotBlank() && signingKeyPassword.isNotBlank()) {
+            "Release requires OORO_ANDROID_SIGNING_STORE_FILE, OORO_ANDROID_SIGNING_KEY_ALIAS, OORO_ANDROID_SIGNING_STORE_PASSWORD, and OORO_ANDROID_SIGNING_KEY_PASSWORD"
+        }
+        require(file(signingStore).isFile) { "Configured Android signing keystore does not exist" }
+    }
+    signingConfigs {
+        create("ooroRelease") {
+            if (signingStore.isNotBlank()) storeFile = file(signingStore)
+            storePassword = signingStorePassword
+            keyAlias = signingAlias
+            keyPassword = signingKeyPassword
+        }
     }
     buildTypes {
         debug {
@@ -39,7 +57,7 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
                 ?: "90").toIntOrNull()?.coerceIn(5, 300) ?: 90
             buildConfigField("int", "SYNC_INTERVAL_SECONDS", syncIntervalSeconds.toString())
         }
-        release { isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")); manifestPlaceholders["allowCleartext"] = false; buildConfigField("String", "API_BASE_URL", "\"$releaseApiUrl\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "false"); buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "false"); buildConfigField("String", "REPAIR_ACCESS_CODE", "\"$configuredRepairAccessCode\""); buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\""); buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15"); buildConfigField("int", "SYNC_INTERVAL_SECONDS", "90") }
+        release { if (signingStore.isNotBlank()) signingConfig = signingConfigs.getByName("ooroRelease"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")); manifestPlaceholders["allowCleartext"] = false; buildConfigField("String", "API_BASE_URL", "\"$releaseApiUrl\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "false"); buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "false"); buildConfigField("String", "REPAIR_ACCESS_CODE", "\"$configuredRepairAccessCode\""); buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\""); buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15"); buildConfigField("int", "SYNC_INTERVAL_SECONDS", "90") }
     }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }

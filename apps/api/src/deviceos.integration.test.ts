@@ -16,18 +16,36 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
   const support = await prisma.user.create({ data: { phone: `deviceos-support-${randomUUID()}`, role: 'SUPPORT', accountStatus: 'ACTIVE' } })
   const { accessToken: adminToken } = await issueTokens(admin.id, admin.role)
   const { accessToken: supportToken } = await issueTokens(support.id, support.role)
-  const displayOne = await prisma.display.create({ data: { deviceId: `deviceos-${randomUUID()}`, name: 'DeviceOS integration one', state: 'READY' } })
+  const displayOne = await prisma.display.create({ data: { deviceId: `deviceos-${randomUUID()}`, name: 'DeviceOS integration one', state: 'READY', deviceTokenHash: hashSecret(`paired-${randomUUID()}`) } })
   const displayTwo = await prisma.display.create({ data: { deviceId: `deviceos-${randomUUID()}`, name: 'DeviceOS integration two', state: 'READY' } })
   const pairingOne = 'DEVICEOS-ONE'
   const pairingTwo = 'DEVICEOS-TWO'
+  const screenPairing = 'SCREEN-ONLY'
   await prisma.displayPairingCode.createMany({ data: [
-    { displayId: displayOne.id, codeHash: hashSecret(pairingOne), codeLast4: pairingOne.slice(-4), expiresAt: new Date(Date.now() + 60_000) },
-    { displayId: displayTwo.id, codeHash: hashSecret(pairingTwo), codeLast4: pairingTwo.slice(-4), expiresAt: new Date(Date.now() + 60_000) },
+    { displayId: displayOne.id, purpose: 'DEVICEOS_ENROLLMENT', codeHash: hashSecret(pairingOne), codeLast4: pairingOne.slice(-4), expiresAt: new Date(Date.now() + 60_000) },
+    { displayId: displayTwo.id, purpose: 'DEVICEOS_ENROLLMENT', codeHash: hashSecret(pairingTwo), codeLast4: pairingTwo.slice(-4), expiresAt: new Date(Date.now() + 60_000) },
+    { displayId: displayOne.id, purpose: 'SCREEN_PAIRING', codeHash: hashSecret(screenPairing), codeLast4: screenPairing.slice(-4), expiresAt: new Date(Date.now() + 60_000) },
   ] })
   const adminHeaders = { authorization: `Bearer ${adminToken}` }
   const { accessToken: regularAdminToken } = await issueTokens(regularAdmin.id, regularAdmin.role)
   const regularAdminHeaders = { authorization: `Bearer ${regularAdminToken}` }
   const supportHeaders = { authorization: `Bearer ${supportToken}` }
+  const supportCannotIssueEnrollmentCode = await app.inject({ method: 'POST', url: '/api/displays/pairing-code', headers: supportHeaders, payload: { displayId: displayOne.id, purpose: 'DEVICEOS_ENROLLMENT' } })
+  assert.equal(supportCannotIssueEnrollmentCode.statusCode, 403)
+  const missingDisplayForEnrollmentCode = await app.inject({ method: 'POST', url: '/api/displays/pairing-code', headers: adminHeaders, payload: { purpose: 'DEVICEOS_ENROLLMENT' } })
+  assert.equal(missingDisplayForEnrollmentCode.statusCode, 422)
+  const issuedEnrollmentCode = await app.inject({ method: 'POST', url: '/api/displays/pairing-code', headers: adminHeaders, payload: { displayId: displayOne.id, purpose: 'DEVICEOS_ENROLLMENT' } })
+  assert.equal(issuedEnrollmentCode.statusCode, 200, issuedEnrollmentCode.body)
+  assert.equal(issuedEnrollmentCode.json().data.purpose, 'DEVICEOS_ENROLLMENT')
+  const issuedCodeRecord = await prisma.displayPairingCode.findUnique({ where: { codeHash: hashSecret(issuedEnrollmentCode.json().data.pairingCode) } })
+  assert.equal(issuedCodeRecord?.purpose, 'DEVICEOS_ENROLLMENT')
+  const enrollmentForUnpairedDisplay = await prisma.display.create({ data: { deviceId: `unpaired-${randomUUID()}`, name: 'Unpaired target' } })
+  const rejectedUnpairedTarget = await app.inject({ method: 'POST', url: '/api/displays/pairing-code', headers: adminHeaders, payload: { displayId: enrollmentForUnpairedDisplay.id, purpose: 'DEVICEOS_ENROLLMENT' } })
+  assert.equal(rejectedUnpairedTarget.statusCode, 404)
+  const rejectedScreenCodeEnrollment = await app.inject({ method: 'POST', url: '/api/deviceos/enroll', payload: { pairingCode: screenPairing } })
+  assert.equal(rejectedScreenCodeEnrollment.statusCode, 400)
+  const rejectedDeviceOsCodeForScreenPair = await app.inject({ method: 'POST', url: '/api/device/pair', payload: { pairingCode: pairingOne, deviceId: `screen-${randomUUID()}` } })
+  assert.equal(rejectedDeviceOsCodeForScreenPair.statusCode, 400)
   const enrolledOne = await app.inject({ method: 'POST', url: '/api/deviceos/enroll', payload: { pairingCode: pairingOne, agentVersionName: 'test', agentVersionCode: 1 } })
   const enrolledTwo = await app.inject({ method: 'POST', url: '/api/deviceos/enroll', payload: { pairingCode: pairingTwo, agentVersionName: 'test', agentVersionCode: 1 } })
   assert.equal(enrolledOne.statusCode, 200, enrolledOne.body)
@@ -171,7 +189,7 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
     await prisma.deploymentCampaign.deleteMany({ where: { id: { in: await prisma.deploymentCampaign.findMany({ where: { name: { startsWith: 'DeviceOS integration' } }, select: { id: true } }).then(rows => rows.map(row => row.id)) } } })
     if (applicationId) await prisma.applicationRelease.deleteMany({ where: { applicationId } })
     await prisma.managedDevice.deleteMany({ where: { id: { in: [deviceOne.managedDeviceId, deviceTwo.managedDeviceId] } } })
-    await prisma.display.deleteMany({ where: { id: { in: [displayOne.id, displayTwo.id] } } })
+    await prisma.display.deleteMany({ where: { id: { in: [displayOne.id, displayTwo.id, enrollmentForUnpairedDisplay.id] } } })
     await prisma.managedApplication.deleteMany({ where: { packageName: 'com.ooro.integration' } })
     await prisma.user.deleteMany({ where: { id: { in: [admin.id, regularAdmin.id, support.id] } } })
   }

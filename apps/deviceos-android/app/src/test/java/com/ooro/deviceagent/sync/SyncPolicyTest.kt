@@ -1,6 +1,7 @@
 package com.ooro.deviceagent.sync
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.ooro.deviceagent.network.resumeRangeStartsAt
@@ -41,6 +42,7 @@ class SyncPolicyTest {
     fun retryWaitReopensAPreviouslyFailedLocalAttempt() {
         assertTrue(reopensLocalFailureForRetry(localState = "FAILED", targetState = "RETRY_WAIT"))
         assertTrue(reopensLocalFailureForRetry(localState = "FAILED", targetState = "ASSIGNED"))
+        assertTrue(reopensLocalFailureForRetry(localState = "VALIDATION_FAILED", targetState = "RETRY_WAIT"))
         assertFalse(reopensLocalFailureForRetry(localState = "FAILED", targetState = "FAILED"))
         assertFalse(reopensLocalFailureForRetry(localState = "HEALTHY", targetState = "RETRY_WAIT"))
     }
@@ -49,5 +51,14 @@ class SyncPolicyTest {
     fun pausedCampaignDefersAgentWork() {
         assertTrue(deploymentWorkDeferred("PAUSED"))
         assertFalse(deploymentWorkDeferred("ACTIVE"))
+    }
+
+    @Test
+    fun validationFailuresAreDistinguishedAndOnlyConfirmedInstallIsHealthy() {
+        assertTrue(isReleaseValidationFailure("APK_CERTIFICATE_MISMATCH"))
+        assertTrue(isReleaseValidationFailure("RELEASE_URL_HTTPS_REQUIRED"))
+        assertFalse(isReleaseValidationFailure("INSTALL_FAILED_USER_RESTRICTED"))
+        assertEquals("INSTALLED_CONFIRMED", installationConfirmationState(true))
+        assertEquals("FAILED", installationConfirmationState(false))
     }
 }

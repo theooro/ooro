@@ -1,5 +1,7 @@
 "use client";
 
+import Image from "next/image";
+import cabinView from "./landing/media/passenger-display.webp";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import "./experience-explorer.css";
@@ -78,13 +80,13 @@ export function ExperienceExplorer() {
         </div>
         <div className="ooro-explore-panel" id="ooro-explore-panel" role="tabpanel" aria-labelledby={`ooro-tab-${chapter.id}`} key={chapter.id} tabIndex={0}>
           <div className="ooro-explore-media">
-            <div className={`ooro-chapter-visual ooro-chapter-${chapter.id}`} role="img" aria-label={`Editorial illustration representing ${chapter.tab.toLowerCase()} in OORO's advertising network`}>
+            {active === 0 ? <Image src={cabinView} alt="OORO passenger-facing display mounted inside an auto-rickshaw, viewed from the passenger seat" fill sizes="(max-width: 800px) 100vw, 55vw" className="ooro-passenger-display" /> : <div className={`ooro-chapter-visual ooro-chapter-${chapter.id}`} role="img" aria-label={`Editorial illustration representing ${chapter.tab.toLowerCase()} in OORO's advertising network`}>
               <span className="ooro-visual-topline">OORO / REAL-WORLD MEDIA</span>
               <span className="ooro-visual-arc" aria-hidden="true" />
               <span className="ooro-visual-center" aria-hidden="true">{active === 0 ? "JOURNEY" : active === 1 ? "BRAND" : "BUILD"}</span>
               <span className="ooro-visual-number" aria-hidden="true">0{active + 1}</span>
               <span className="ooro-visual-bottomline">BENGALURU / INDIA</span>
-            </div>
+            </div>}
           </div>
           <div className="ooro-explore-content">
             <p className="ooro-explore-eyebrow">{chapter.eyebrow}</p>

@@ -11,6 +11,15 @@
         ],
         "createdAt": "2026-11-02T08:13:51.457Z",
         "reason": "Sanctioned email-client compatibility fallback; system fonts are intentional for broad transactional email rendering."
+      },
+      {
+        "rule": "overused-font",
+        "value": "arial",
+        "files": [
+          "app/globals.css"
+        ],
+        "createdAt": "2026-12-06T09:55:58.142257Z",
+        "reason": "Explicit homepage brief: preserve the existing shared Arial/system font fallback. Suppress only overused-font=Arial in app/globals.css; do not change shared typography or suppress other files or rules."
       }
     ]
   },

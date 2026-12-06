@@ -51,18 +51,48 @@ class DeviceOsApi {
         if (existing > expectedBytes) { destination.delete(); existing = 0L }
         if (existing == expectedBytes) return existing
         val downloadUrl = request("/api/deviceos/releases/$releaseId/download-url", "GET", credentials.token, null).getJSONObject("data").getString("url")
-        val connection = openAbsolute(downloadUrl).apply { if (existing > 0) setRequestProperty("Range", "bytes=$existing-"); connectTimeout = 15_000; readTimeout = 60_000 }
+        val connection = openAbsolute(downloadUrl, existing)
         val status = connection.responseCode
         if (status !in 200..299 && status != 206) error("DOWNLOAD_HTTP_$status")
         if (existing > 0 && status == 200) { destination.delete(); existing = 0L }
-        if (existing > 0 && status == 206 && !resumeRangeStartsAt(connection.getHeaderField("Content-Range"), existing)) error("DOWNLOAD_RANGE_MISMATCH")
+        if (status == 206 && !resumeRangeStartsAt(connection.getHeaderField("Content-Range"), existing)) error("DOWNLOAD_RANGE_MISMATCH")
         val mode = if (existing > 0) "rw" else "rw"
         RandomAccessFile(destination, mode).use { file -> file.seek(existing); connection.inputStream.use { input -> val buffer = ByteArray(64 * 1024); var total = existing; while (true) { val read = input.read(buffer); if (read < 0) break; file.write(buffer, 0, read); total += read }; if (total != expectedBytes) error("DOWNLOAD_SIZE_MISMATCH"); return total } }
     }
     private fun request(path: String, method: String, token: String?, body: JSONObject?): JSONObject { val connection = open(path, method, token); if (body != null) { connection.doOutput = true; connection.outputStream.use { it.write(body.toString().toByteArray()) } }; val status = connection.responseCode; val text = (if (status in 200..299) connection.inputStream else connection.errorStream).bufferedReader().use { it.readText() }; if (status !in 200..299) error("API_$status:${runCatching { JSONObject(text).optJSONObject("error")?.optString("code") }.getOrNull()}"); return JSONObject(text) }
     private fun open(path: String, method: String, token: String?): HttpURLConnection = (URL(base + path).openConnection() as HttpURLConnection).apply { requestMethod = method; connectTimeout = 15_000; readTimeout = 30_000; setRequestProperty("Accept", "application/json"); if (bodyMethod(method)) setRequestProperty("Content-Type", "application/json"); if (token != null) setRequestProperty("Authorization", "Bearer $token") }
-    private fun openAbsolute(url: String): HttpURLConnection = (URL(url).openConnection() as HttpURLConnection).apply { requestMethod = "GET"; setRequestProperty("Accept", "application/vnd.android.package-archive") }
+    private fun openAbsolute(url: String, rangeStart: Long): HttpURLConnection {
+        var current = secureReleaseDownloadUrl(url)
+        repeat(6) {
+            val connection = (current.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                setRequestProperty("Accept", "application/vnd.android.package-archive")
+                if (rangeStart > 0) setRequestProperty("Range", "bytes=$rangeStart-")
+            }
+            val status = connection.responseCode
+            if (status in setOf(301, 302, 303, 307, 308)) {
+                val location = connection.getHeaderField("Location") ?: run { connection.disconnect(); error("DOWNLOAD_REDIRECT_INVALID") }
+                val redirected = URL(current, location)
+                connection.disconnect()
+                current = secureReleaseDownloadUrl(redirected.toString())
+            } else return connection
+        }
+        error("DOWNLOAD_REDIRECT_LIMIT")
+    }
     private fun bodyMethod(method: String) = method == "POST" || method == "PUT"
+}
+
+internal fun isSecureReleaseDownloadUrl(value: String): Boolean = runCatching {
+    val uri = java.net.URI(value)
+    uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank() && uri.userInfo == null && uri.fragment == null
+}.getOrDefault(false)
+
+private fun secureReleaseDownloadUrl(value: String): URL {
+    if (!isSecureReleaseDownloadUrl(value)) error("RELEASE_URL_HTTPS_REQUIRED")
+    return URL(value)
 }
 
 fun resumeRangeStartsAt(contentRange: String?, expectedStart: Long): Boolean {

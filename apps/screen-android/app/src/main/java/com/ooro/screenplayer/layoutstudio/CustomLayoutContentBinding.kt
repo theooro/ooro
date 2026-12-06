@@ -35,7 +35,6 @@ internal fun resolveCustomWidgetContent(
     authorizationExpired: Boolean = false,
 ): CustomWidgetContent {
     if (pairedScreenId.isNullOrBlank() || manifest.screenId != pairedScreenId) return CustomWidgetContent.Fallback("screen-identity-mismatch")
-    if (authorizationExpired || !manifestIsAuthorizedAt(manifest, now)) return CustomWidgetContent.Fallback("manifest-expired")
     if (!zone.visible) return CustomWidgetContent.Fallback("hidden")
     val binding = zone.bindingKind
     val reference = zone.referenceId
@@ -51,11 +50,13 @@ internal fun resolveCustomWidgetContent(
             else CustomWidgetContent.Fallback("no-authorized-main-creative")
         }
         "SPONSORED_AD" -> {
+            if (authorizationExpired || !manifestIsAuthorizedAt(manifest, now)) return CustomWidgetContent.Fallback("manifest-expired")
             val sponsor = eligibleSponsoredItem(manifest, now, verifiedItemIds)
             if (binding == "APPROVED_SPONSOR" && reference != null && sponsor?.creativeId == reference) CustomWidgetContent.Sponsor(sponsor)
             else CustomWidgetContent.Fallback("no-eligible-sponsor")
         }
         "IMAGE", "VIDEO", "LOGO", "BACKGROUND_IMAGE" -> {
+            if (authorizationExpired || !manifestIsAuthorizedAt(manifest, now)) return CustomWidgetContent.Fallback("manifest-expired")
             if (binding != "APPROVED_CREATIVE" || reference == null) return CustomWidgetContent.Fallback("creative-binding-required")
             val expectedType = if (zone.type == "VIDEO") CreativeType.VIDEO else CreativeType.IMAGE
             val selected = ScheduleEngine().eligible(manifest, now)
@@ -64,13 +65,14 @@ internal fun resolveCustomWidgetContent(
             else CustomWidgetContent.DecorativeMedia(selected)
         }
         "QR_OFFER" -> {
+            if (authorizationExpired || !manifestIsAuthorizedAt(manifest, now)) return CustomWidgetContent.Fallback("manifest-expired")
             if (binding != "AUTHORIZED_DESTINATION" || reference == null) return CustomWidgetContent.Fallback("destination-binding-required")
             val item = ScheduleEngine().eligible(manifest, now).firstOrNull {
                 it.id in verifiedItemIds && it.offer.authorizedDestinationId == reference && it.offer.authorizedQrUrl != null
             }
             if (item == null) CustomWidgetContent.Fallback("destination-not-authorized-or-verified") else CustomWidgetContent.Offer(item)
         }
-        "TEXT" -> if (binding == "NONE") CustomWidgetContent.Text(zone.label) else CustomWidgetContent.Fallback("text-cannot-bind-campaign-content")
+        "TEXT" -> if (!authorizationExpired && manifestIsAuthorizedAt(manifest, now) && binding == "NONE") CustomWidgetContent.Text(zone.label) else CustomWidgetContent.Fallback("manifest-expired")
         "CLOCK", "WEATHER", "TICKER", "NAVIGATION_MAP" -> if (zone.type in enabledCapabilities) {
             CustomWidgetContent.Fallback("capability-enabled-widget-has-no-runtime-provider")
         } else CustomWidgetContent.Fallback("device-capability-unavailable")

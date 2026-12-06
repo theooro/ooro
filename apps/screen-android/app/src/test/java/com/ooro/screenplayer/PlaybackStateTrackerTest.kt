@@ -23,4 +23,14 @@ class PlaybackStateTrackerTest {
         assertNull(tracker.finish("b"))
         assertEquals("a", tracker.current?.itemId)
     }
+
+    @Test fun primaryAndSponsorPlaybackProofSessionsRemainDistinct() {
+        val tracker = PlaybackStateTracker()
+        assertTrue(tracker.start(session("primary")))
+        assertTrue(tracker.start(session("sponsor").copy(slotId = "V3_SPONSOR")))
+        assertEquals("primary", tracker.current?.itemId)
+        assertEquals("event-sponsor", tracker.finish("sponsor", "V3_SPONSOR")?.eventId)
+        assertEquals("primary", tracker.current?.itemId)
+        assertEquals("event-primary", tracker.finish("primary")?.eventId)
+    }
 }

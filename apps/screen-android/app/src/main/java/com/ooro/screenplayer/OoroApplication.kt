@@ -30,6 +30,7 @@ class OoroApplication : Application(), Configuration.Provider {
                 if (System.currentTimeMillis() - lastRecovery < 30_000) return
                 lastRecovery = System.currentTimeMillis()
                 ProofSyncScheduler.enqueue(this@OoroApplication, "network-available")
+                ManifestRefreshBus.request()
             }
         })
     }

@@ -34,6 +34,41 @@ internal fun classifyDeviceFailure(status: Int, code: String?): DeviceFailureKin
     status == 404 -> DeviceFailureKind.PAIRING_REQUIRED
     else -> DeviceFailureKind.REQUEST_FAILED
 }
+
+/** The API explicitly returns acceptedEventIds; an accepted count alone is not a deletion acknowledgement. */
+internal fun parseProofUploadResult(response: String): ProofUploadResult {
+    val root = JSONObject(response)
+    val data = root.optJSONObject("data") ?: root
+    val accepted = data.optInt("accepted", 0).coerceAtLeast(0)
+    val ids = data.optJSONArray("acceptedEventIds")?.let { array ->
+        buildSet {
+            for (index in 0 until array.length()) {
+                val id = array.optString(index).trim()
+                if (id.isNotEmpty() && id != "null") add(id)
+            }
+        }
+    }.orEmpty()
+    return ProofUploadResult(accepted, ids)
+}
+
+internal fun proofEventPayload(event: ProofOfPlay): JSONObject = JSONObject()
+    .put("eventId", event.eventId)
+    .put("proofId", event.eventId)
+    .put("screenId", event.screenId)
+    .put("deviceId", event.deviceId)
+    .put("campaignId", event.campaignId)
+    .put("creativeId", event.creativeId)
+    .put("assetId", event.assetId)
+    .put("scheduleItemId", event.scheduleItemId)
+    .put("startedAt", event.startedAt.toString())
+    .put("endedAt", event.endedAt.toString())
+    .put("expectedDuration", event.expectedDurationMs / 1000)
+    .put("actualDuration", event.actualPlayedMs / 1000)
+    .put("playbackCompleted", event.success)
+    .put("success", event.success)
+    .put("failureReason", event.failureReason)
+    .put("appVersion", event.appVersion)
+    .put("slot", event.slot)
 internal fun classifyNetworkFailure(error: Throwable): DeviceFailureKind {
     val cause = generateSequence(error) { it.cause }.firstOrNull { it is UnknownHostException || it is ConnectException || it is SocketTimeoutException || it is SSLException }
     return when (cause) {
@@ -70,22 +105,12 @@ class HttpDeviceApi(private val baseUrl: String) : DeviceApi {
     }
     override suspend fun health() { request("/api/health", "GET", null) }
     override suspend fun pair(request: PairRequest): PairResponse { val json = request.toJson(); val body = request("/api/device/pair", "POST", null, json); val envelope = JSONObject(body); val obj = envelope.optJSONObject("data") ?: envelope; return PairResponse(DeviceCredentials(request.deviceId, obj.getString("screenId"), obj.optString("workspaceId"), obj.getString("deviceToken"), obj.optString("deviceName", "OORO Screen"))) }
-    override suspend fun manifest(credentials: DeviceCredentials): DeviceManifest { com.ooro.screenplayer.RuntimeDiagnostics.increment(com.ooro.screenplayer.RuntimeDiagnostics.Counter.MANIFEST_REQUEST); val envelope = JSONObject(request("/api/device/manifest", "GET", credentials.token)); return ManifestCodec.parse((envelope.optJSONObject("data") ?: envelope).toString()) }
+    override suspend fun manifest(credentials: DeviceCredentials): DeviceManifest { com.ooro.screenplayer.RuntimeDiagnostics.increment(com.ooro.screenplayer.RuntimeDiagnostics.Counter.MANIFEST_REQUEST); val envelope = JSONObject(request("/api/device/manifest", "GET", credentials.token)); return ManifestCodec.parse((envelope.optJSONObject("data") ?: envelope).toString()).also { validateManifest(it, credentials.screenId) } }
     override suspend fun heartbeat(credentials: DeviceCredentials, status: PlayerStatus, manifestVersion: Long, telemetry: HeartbeatTelemetry) { com.ooro.screenplayer.RuntimeDiagnostics.increment(com.ooro.screenplayer.RuntimeDiagnostics.Counter.HEARTBEAT_REQUEST); val location = telemetry.location; request("/api/device/heartbeat", "POST", credentials.token, JSONObject().put("screenId", credentials.screenId).put("deviceId", credentials.deviceId).put("status", status.name).put("screenState", status.name).put("playbackState", telemetry.playbackState).put("manifestVersion", manifestVersion).put("appVersion", BuildConfig.VERSION_NAME).put("androidVersion", android.os.Build.VERSION.RELEASE).put("manufacturer", android.os.Build.MANUFACTURER).put("model", android.os.Build.MODEL).put("currentCampaignId", telemetry.campaignId).put("currentCreativeId", telemetry.creativeId).put("currentAssetId", telemetry.assetId).put("playbackStartedAt", telemetry.playbackStartedAt?.toString()).put("playbackPositionMs", telemetry.playbackPositionMs).put("expectedDurationMs", telemetry.expectedDurationMs).put("latitude", location?.latitude).put("longitude", location?.longitude).put("accuracyMeters", location?.accuracyMeters).put("speedMps", location?.speedMps).put("headingDegrees", location?.headingDegrees).put("locationOccurredAt", location?.occurredAt?.let { Instant.ofEpochMilli(it).toString() }).put("timestamp", Instant.now().toString()).toString()) }
     override suspend fun uploadProof(credentials: DeviceCredentials, events: List<ProofOfPlay>): ProofUploadResult {
-        val payload = JSONArray().apply {
-            events.forEach { event ->
-                put(JSONObject().put("eventId", event.eventId).put("proofId", event.eventId).put("screenId", event.screenId).put("deviceId", event.deviceId).put("campaignId", event.campaignId).put("creativeId", event.creativeId).put("assetId", event.assetId).put("scheduleItemId", event.scheduleItemId).put("startedAt", event.startedAt.toString()).put("endedAt", event.endedAt.toString()).put("expectedDuration", event.expectedDurationMs / 1000).put("actualDuration", event.actualPlayedMs / 1000).put("playbackCompleted", event.success).put("success", event.success).put("appVersion", event.appVersion).put("slot", event.slot))
-            }
-        }
+        val payload = JSONArray().apply { events.forEach { put(proofEventPayload(it)) } }
         val response = request("/api/device/proof-of-play", "POST", credentials.token, JSONObject().put("events", payload).toString())
-        val root = JSONObject(response)
-        val data = root.optJSONObject("data") ?: root
-        val accepted = data.optInt("accepted", events.size)
-        val acceptedIds = data.optJSONArray("acceptedEventIds")?.let { ids ->
-            buildSet { for (index in 0 until ids.length()) add(ids.getString(index)) }
-        } ?: if (accepted >= events.size) events.map { it.eventId }.toSet() else emptySet()
-        return ProofUploadResult(accepted, acceptedIds)
+        return parseProofUploadResult(response)
     }
     override suspend fun pendingCommands(credentials: DeviceCredentials): List<DeviceCommand> { val root = JSONObject(request("/api/device/commands", "GET", credentials.token)); val values = root.optJSONArray("data") ?: root.optJSONArray("commands") ?: org.json.JSONArray(); return (0 until values.length()).map { val j = values.getJSONObject(it); val expiresAt = j.optString("expiresAt").takeIf { value -> value.isNotBlank() && value != "null" }?.let(Instant::parse); DeviceCommand(j.getString("id"), j.getString("commandType"), j.optJSONObject("payload"), expiresAt) } }
     override suspend fun acknowledgeCommand(credentials: DeviceCredentials, result: CommandResult) { request("/api/device/commands/${result.commandId}/ack", "POST", credentials.token, JSONObject().put("status", result.status).put("receivedAt", result.receivedAt.toString()).put("startedAt", result.startedAt?.toString()).put("completedAt", result.completedAt?.toString()).put("errorCode", result.errorCode).put("errorMessage", result.errorMessage).toString()) }
@@ -120,11 +145,33 @@ object ManifestCodec {
             val sponsoredRoot = JSONObject(root.toString()).put("sponsoredItem", JSONObject.NULL).put("items", org.json.JSONArray().put(sponsor))
             parse(sponsoredRoot.toString()).items.firstOrNull()?.takeIf { it.type == CreativeType.IMAGE }
         }
-        return DeviceManifest(root.optLong("version"), root.optString("screenId"), root.optString("timezone", BuildConfig.DEFAULT_TIMEZONE), items, root.optString("validUntil").takeIf { it.isNotBlank() && it != "null" }?.let(Instant::parse), layout, config, NewsConfig(newsJson.optInt("scrollSpeed", 42), announcements), layoutJson?.optInt("contractVersion", 1)?.coerceAtLeast(1) ?: 1, sponsored, root.optJSONObject("layoutStudioContract")?.toString())
+        val layoutContractVersion = layoutJson?.optInt("contractVersion", 1)?.coerceAtLeast(1) ?: 1
+        val layoutVersion = root.optInt("layoutVersion", if (layoutContractVersion >= 3) 3 else 1)
+        val sponsorSlot = root.optJSONObject("sponsorSlot")?.let { slot -> runCatching {
+            val creativeJson = slot.optJSONObject("creative")
+            val reference = creativeJson?.let { SponsorCreativeReference(it.getString("campaignId"), it.getString("creativeId"), it.getString("assetId")) }
+            V3SponsorSlotContract(slot.optInt("contractVersion", -1), slot.optString("slotId"), reference)
+        }.getOrNull() }
+        return DeviceManifest(root.optLong("version"), root.optString("screenId"), root.optString("timezone", BuildConfig.DEFAULT_TIMEZONE), items, root.optString("validUntil").takeIf { it.isNotBlank() && it != "null" }?.let(Instant::parse), layout, config, NewsConfig(newsJson.optInt("scrollSpeed", 42), announcements), layoutContractVersion, sponsored, root.optJSONObject("layoutStudioContract")?.toString(), layoutVersion, sponsorSlot)
     }
-    fun encode(manifest: DeviceManifest): String = JSONObject().put("version", manifest.version).put("screenId", manifest.screenId).put("timezone", manifest.timezone).put("layout", JSONObject().put("type", manifest.layout.name).put("contractVersion", manifest.layoutContractVersion).put("primaryWidthPercent", manifest.layoutConfig.primaryWidthPercent).put("adHeightPercent", manifest.layoutConfig.adHeightPercent).put("qrHeightPercent", manifest.layoutConfig.qrHeightPercent).put("newsScrollSpeed", manifest.layoutConfig.newsScrollSpeed)).put("news", JSONObject().put("scrollSpeed", manifest.news.scrollSpeed).put("announcements", org.json.JSONArray(manifest.news.announcements.map { JSONObject().put("id", it.id).put("text", it.text).put("priority", it.priority) }))).put("validUntil", manifest.validUntil?.toString()).put("items", org.json.JSONArray(manifest.items.map(::itemJson))).put("sponsoredItem", manifest.sponsoredItem?.let(::itemJson)).put("layoutStudioContract", manifest.layoutStudioContract?.let { runCatching { JSONObject(it) }.getOrNull() }).toString()
+    fun encode(manifest: DeviceManifest): String = JSONObject().put("version", manifest.version).put("screenId", manifest.screenId).put("timezone", manifest.timezone).put("layout", JSONObject().put("type", manifest.layout.name).put("contractVersion", manifest.layoutContractVersion).put("primaryWidthPercent", manifest.layoutConfig.primaryWidthPercent).put("adHeightPercent", manifest.layoutConfig.adHeightPercent).put("qrHeightPercent", manifest.layoutConfig.qrHeightPercent).put("newsScrollSpeed", manifest.layoutConfig.newsScrollSpeed)).put("news", JSONObject().put("scrollSpeed", manifest.news.scrollSpeed).put("announcements", org.json.JSONArray(manifest.news.announcements.map { JSONObject().put("id", it.id).put("text", it.text).put("priority", it.priority) }))).put("layoutVersion", manifest.layoutVersion).also { root -> manifest.sponsorSlot?.let { slot -> root.put("sponsorSlot", JSONObject().put("contractVersion", slot.contractVersion).put("slotId", slot.slotId).put("creative", slot.creative?.let { JSONObject().put("campaignId", it.campaignId).put("creativeId", it.creativeId).put("assetId", it.assetId) } ?: JSONObject.NULL)) } }.put("validUntil", manifest.validUntil?.toString()).put("items", org.json.JSONArray(manifest.items.map(::itemJson))).put("sponsoredItem", manifest.sponsoredItem?.let(::itemJson)).put("layoutStudioContract", manifest.layoutStudioContract?.let { runCatching { JSONObject(it) }.getOrNull() }).toString()
 
     private fun itemJson(item: ManifestItem) = JSONObject().put("id", item.id).put("campaignId", item.campaignId).put("creativeId", item.creativeId).put("assetId", item.assetId).put("type", item.type.name.lowercase()).put("url", item.url).put("checksum", item.checksum).put("durationSeconds", item.durationSeconds).put("priority", item.priority).put("playsPerLoop", item.playsPerLoop).put("exclusive", item.exclusive).put("sequence", item.sequence).put("intervalSeconds", item.intervalSeconds).put("scheduleId", item.scheduleId).put("startAt", item.startAt?.toString()).put("endAt", item.endAt?.toString()).put("daysOfWeek", org.json.JSONArray(item.daysOfWeek.map { it.value })).put("startTime", item.startTime?.toString()).put("endTime", item.endTime?.toString()).put("fitMode", item.fitMode.name).put("offer", JSONObject().put("brandName", item.offer.brandName).put("promotionalText", item.offer.promotionalText).put("offerTitle", item.offer.offerTitle).put("offerSubtitle", item.offer.offerSubtitle).put("offerValue", item.offer.offerValue).put("ctaType", item.offer.ctaType?.name).put("ctaLabel", item.offer.ctaLabel).put("ctaUrl", item.offer.ctaUrl).put("qrUrl", item.offer.qrUrl).put("authorizedDestinationId", item.offer.authorizedDestinationId).put("secondaryCtaLabel", item.offer.secondaryCtaLabel).put("secondaryCtaUrl", item.offer.secondaryCtaUrl).put("contactPhone", item.offer.contactPhone).put("contactUrl", item.offer.contactUrl).put("scanCount", item.offer.scanCount).put("scanCountDisplayEnabled", item.offer.scanCountDisplayEnabled).put("accentColor", item.offer.accentColor))
+}
+
+internal fun validateManifest(manifest: DeviceManifest, expectedScreenId: String, now: Instant = Instant.now()) {
+    require(manifest.screenId == expectedScreenId) { "manifest screen does not match paired screen" }
+    require(manifest.version >= 0L) { "manifest version is invalid" }
+    require(manifest.timezone.isNotBlank()) { "manifest timezone is missing" }
+    require(manifest.layoutVersion == 1 || manifest.layoutVersion == 3) { "manifest layout version is unsupported" }
+    java.time.ZoneId.of(manifest.timezone)
+    require((manifest.items + listOfNotNull(manifest.sponsoredItem)).all { item -> item.durationSeconds in 1..86_400 && item.url.isNotBlank() && (item.url.startsWith("https://") || (BuildConfig.DEBUG && item.url.startsWith("http://"))) && (item.checksum == null || item.checksum.matches(Regex("[0-9a-fA-F]{64}"))) }) { "manifest contains an invalid asset" }
+    // The sponsor authorization is optional. Invalid or unsupported references
+    // fail closed in v3SponsorItem() without withholding the primary playlist.
+    require(manifest.validUntil?.isAfter(now) == true) { "manifest authorization window is missing or expired" }
+    // An absent or malformed sponsor reference disables only that placement. It
+    // never promotes an unreferenced item into a sponsored rendering lane.
+    manifest.v3SponsorItem(now)
 }
 
 class ApiProvider(private val store: DeviceStore) { val api: DeviceApi = if (BuildConfig.USE_MOCK_BACKEND) MockDeviceApi() else HttpDeviceApi(BuildConfig.API_BASE_URL) }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Prisma, PrismaClient } from '@prisma/client'
 import { ApiError } from '../errors.js'
-import { includedInPercentageCohort, isManagedDeviceReleaseCompatible } from './deviceos.js'
+import { includedInPercentageCohort, isInstallerCapabilityVerified, isManagedDeviceReleaseCompatible } from './deviceos.js'
 
 export const deploymentTargetingModes = ['DEVICES', 'GROUP', 'CITY', 'PERCENTAGE'] as const
 
@@ -90,8 +90,16 @@ export async function createDeviceOsCampaign(prisma: PrismaClient, input: {
   }
 
   const seed = randomUUID()
-  const candidates = await prisma.managedDevice.findMany({ where: { enrollmentStatus: 'ENROLLED', revokedAt: null, ...(input.targetingMode === 'DEVICES' ? { id: { in: input.deviceIds } } : {}), ...(input.targetingMode === 'CITY' ? { OR: [{ city: { equals: input.city, mode: 'insensitive' } }, { display: { vehicle: { city: { equals: input.city, mode: 'insensitive' } } } }] } : {}), ...(input.targetingMode === 'GROUP' ? { display: { groups: { some: { groupId: input.groupId } } } } : {}) }, select: { id: true, capabilities: true, inventory: { where: { packageName: release.packageName }, select: { versionCode: true } } } })
-  const compatibleCandidates = candidates.filter((device) => {
+  const candidates = await prisma.managedDevice.findMany({ where: { enrollmentStatus: 'ENROLLED', revokedAt: null, ...(input.targetingMode === 'DEVICES' ? { id: { in: input.deviceIds } } : {}), ...(input.targetingMode === 'CITY' ? { OR: [{ city: { equals: input.city, mode: 'insensitive' } }, { display: { vehicle: { city: { equals: input.city, mode: 'insensitive' } } } }] } : {}), ...(input.targetingMode === 'GROUP' ? { display: { groups: { some: { groupId: input.groupId } } } } : {}) }, select: { id: true, capabilities: true, agentVersionCode: true, manufacturer: true, model: true, inventory: { where: { packageName: release.packageName }, select: { versionCode: true } } } })
+  const installableCandidates = candidates.filter((device) => isInstallerCapabilityVerified(device.capabilities, {
+    agentVersionCode: device.agentVersionCode,
+    manufacturer: device.manufacturer,
+    model: device.model,
+  }))
+  if (input.targetingMode === 'DEVICES' && candidates.length !== installableCandidates.length) {
+    throw new ApiError('INSTALLER_CAPABILITY_UNVERIFIED', 'Every selected device must report Device Owner eligibility and have a successful silent-install staging verification before APK deployment', 409)
+  }
+  const compatibleCandidates = installableCandidates.filter((device) => {
     const capabilities = device.capabilities && typeof device.capabilities === 'object' && !Array.isArray(device.capabilities) ? device.capabilities as Record<string, unknown> : null
     const sdkValue = capabilities?.androidSdkInt
     const deviceSdk = typeof sdkValue === 'number' && Number.isInteger(sdkValue) && sdkValue > 0 ? sdkValue : null

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { campaignHealthGate, isWithinMaintenanceWindow, normalizeDeploymentTargetingSpec } from './deviceos-deployment.js'
-import { assertDeploymentTransition, deterministicCohort, includedInPercentageCohort, isHealthyInstallationReportValid, isManagedDeviceReleaseCompatible, isReleaseInstallable, retryDelayMs, validateDeviceOsEventTransition } from './deviceos.js'
+import { assertDeploymentTransition, deterministicCohort, hasDeviceOwnerInstallCapability, includedInPercentageCohort, installerCapabilityFingerprint, isHealthyInstallationReportValid, isInstallerCapabilityVerified, isManagedDeviceReleaseCompatible, isReleaseInstallable, mergeReportedDeviceCapabilities, retryDelayMs, validateDeviceOsEventTransition } from './deviceos.js'
 
 test('DeviceOS deployment transitions reject invalid skips', () => {
   assert.doesNotThrow(() => assertDeploymentTransition('ASSIGNED', 'DOWNLOADING'))
@@ -18,6 +18,7 @@ test('pending user action is an explicit recoverable installer state', () => {
   assert.doesNotThrow(() => assertDeploymentTransition('INSTALLING', 'PENDING_USER_ACTION'))
   assert.doesNotThrow(() => assertDeploymentTransition('PENDING_USER_ACTION', 'INSTALLED'))
   assert.throws(() => assertDeploymentTransition('DOWNLOADED', 'PENDING_USER_ACTION'), /cannot move/)
+  assert.doesNotThrow(() => assertDeploymentTransition('ASSIGNED', 'QUARANTINED'))
 })
 
 test('DeviceOS retries use bounded exponential backoff', () => {
@@ -44,6 +45,30 @@ test('server targeting rejects known incompatible devices but preserves unknown 
   assert.equal(isManagedDeviceReleaseCompatible({ currentVersionCode: 10n, targetVersionCode: 9n, minSdk: 26, deviceSdk: 35 }), false)
   assert.equal(isManagedDeviceReleaseCompatible({ currentVersionCode: 10n, targetVersionCode: 11n, minSdk: 36, deviceSdk: 35 }), false)
   assert.equal(isManagedDeviceReleaseCompatible({ currentVersionCode: null, targetVersionCode: 11n, minSdk: 36, deviceSdk: null }), true)
+})
+
+test('silent installer verification is bound to current owner, firmware, and agent identity', () => {
+  const identity = { agentVersionCode: 7n, manufacturer: 'OEM', model: 'MBOX' }
+  const eligible = { deviceOwner: true, androidSdkInt: 29, buildFingerprint: 'oem/mbox/release', installerCapabilities: { silentPackageInstallEligible: true } }
+  const fingerprint = installerCapabilityFingerprint(eligible, identity)
+  assert.ok(fingerprint)
+  assert.equal(hasDeviceOwnerInstallCapability(eligible), true)
+  assert.equal(isInstallerCapabilityVerified({ ...eligible, installerCapabilityVerification: { verified: true, fingerprint } }, identity), true)
+  assert.equal(isInstallerCapabilityVerified({ ...eligible, buildFingerprint: 'different-build', installerCapabilityVerification: { verified: true, fingerprint } }, identity), false)
+  assert.equal(hasDeviceOwnerInstallCapability({ ...eligible, deviceOwner: false }), false)
+})
+
+test('heartbeat preserves staging verification only while capability identity remains unchanged', () => {
+  const identity = { agentVersionCode: 7n, manufacturer: 'OEM', model: 'MBOX' }
+  const reported = { deviceOwner: true, androidSdkInt: 29, buildFingerprint: 'oem/mbox/release', installerCapabilities: { silentPackageInstallEligible: true } }
+  const fingerprint = installerCapabilityFingerprint(reported, identity)
+  const prior = { ...reported, installerCapabilityVerification: { verified: true, fingerprint } }
+  const unchanged = mergeReportedDeviceCapabilities(prior, reported, identity)
+  assert.equal(isInstallerCapabilityVerified(unchanged, identity), true)
+  const changed = mergeReportedDeviceCapabilities(prior, { ...reported, buildFingerprint: 'new-firmware' }, identity)
+  assert.equal(isInstallerCapabilityVerified(changed, identity), false)
+  const noOwner = mergeReportedDeviceCapabilities(prior, { ...reported, deviceOwner: false }, identity)
+  assert.equal(isInstallerCapabilityVerified(noOwner, identity), false)
 })
 
 test('healthy installation reports require a compatible version, certificate, and status', () => {

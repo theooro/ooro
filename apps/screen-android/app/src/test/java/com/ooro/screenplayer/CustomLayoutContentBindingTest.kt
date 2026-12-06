@@ -74,9 +74,10 @@ class CustomLayoutContentBindingTest {
         assertTrue(resolveCustomWidgetContent(zone("QR_OFFER", "AUTHORIZED_DESTINATION", "destination-3"), withOffer.copy(items = withOffer.items + ctaOnly), "screen-a", verified + "cta-only", main, now) is CustomWidgetContent.Fallback)
     }
 
-    @Test fun `expired manifest and screen mismatch fail closed`() {
-        assertTrue(resolveCustomWidgetContent(zone("MAIN_AD"), manifest.copy(validUntil = now), "screen-a", verified, main, now) is CustomWidgetContent.Fallback)
-        assertEquals(CustomWidgetContent.Fallback("manifest-expired"), resolveCustomWidgetContent(zone("MAIN_AD"), manifest, "screen-a", verified, main, now, authorizationExpired = true))
+    @Test fun `cached main ad continues after refresh lease while sponsor and wrong screen fail closed`() {
+        assertEquals(CustomWidgetContent.MainAd(main), resolveCustomWidgetContent(zone("MAIN_AD"), manifest.copy(validUntil = now), "screen-a", verified, main, now))
+        assertEquals(CustomWidgetContent.MainAd(main), resolveCustomWidgetContent(zone("MAIN_AD"), manifest, "screen-a", verified, main, now, authorizationExpired = true))
+        assertTrue(resolveCustomWidgetContent(zone("SPONSORED_AD", "APPROVED_SPONSOR", "creative-sponsor"), manifest.copy(validUntil = now), "screen-a", verified, main, now) is CustomWidgetContent.Fallback)
         assertTrue(resolveCustomWidgetContent(zone("MAIN_AD"), manifest, "screen-b", verified, main, now) is CustomWidgetContent.Fallback)
     }
 

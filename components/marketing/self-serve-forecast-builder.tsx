@@ -15,10 +15,10 @@ const cities: Record<string, [number, number]> = { bengaluru: [12.9716, 77.5946]
 type Forecast = { estimatedImpressionsLow: number; estimatedImpressionsHigh: number; campaignDays: number; availability: "AVAILABLE" | "LIMITED" | "UNSUPPORTED"; confidence: string; forecastVersion?: string; generatedAt?: string; forecastExpiresAt?: string };
 const money = (value: number) => `₹${Math.round(value).toLocaleString("en-IN")}`;
 
-export function SelfServeForecastBuilder() {
-  const [location, setLocation] = useState("Bengaluru"); const [selected, setSelected] = useState<GeocodingResult | null>(null); const [suggestions, setSuggestions] = useState<GeocodingResult[]>([]); const [searching, setSearching] = useState(false);
+export function SelfServeForecastBuilder({ initialLocation = "Bengaluru", initialArea = "", initialBudget = "3000" }: { initialLocation?: string; initialArea?: string; initialBudget?: string }) {
+  const [location, setLocation] = useState(initialLocation); const [selected, setSelected] = useState<GeocodingResult | null>(null); const [suggestions, setSuggestions] = useState<GeocodingResult[]>([]); const [searching, setSearching] = useState(false);
   const [today, setToday] = useState("");
-  const [area, setArea] = useState(""); const [radiusKm, setRadiusKm] = useState(3); const [startDate, setStartDate] = useState(""); const [endDate, setEndDate] = useState(""); const [tier, setTier] = useState<"STANDARD" | "PREMIUM_PLUS">("STANDARD"); const [budget, setBudget] = useState("3000");
+  const [area, setArea] = useState(initialArea); const [radiusKm, setRadiusKm] = useState(3); const [startDate, setStartDate] = useState(""); const [endDate, setEndDate] = useState(""); const [tier, setTier] = useState<"STANDARD" | "PREMIUM_PLUS">("STANDARD"); const [budget, setBudget] = useState(initialBudget);
   const [forecast, setForecast] = useState<Forecast | null>(null); const [loading, setLoading] = useState(false); const [error, setError] = useState(""); const [retryNonce, setRetryNonce] = useState(0);
   const locationInput = useRef<HTMLInputElement>(null);
   const parsedBudget = Number(budget); const validBudget = Number.isFinite(parsedBudget) && parsedBudget >= MIN_SELF_SERVE_BUDGET_RUPEES; const validDates = Boolean(today && startDate && endDate && startDate >= today && endDate >= startDate);

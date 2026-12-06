@@ -1,0 +1,10 @@
+{
+  "layoutVersion": 3,
+  "version": 1,
+  "screenId": "fixture-screen",
+  "timezone": "UTC",
+  "validUntil": "2026-11-13T00:00:00Z",
+  "layout": { "type": "FOUR_ZONE", "primaryWidthPercent": 80, "adHeightPercent": 85, "qrHeightPercent": 50, "newsScrollSpeed": 42 },
+  "sponsorSlot": { "contractVersion": 1, "slotId": "V3_SPONSOR", "creative": { "campaignId": "fixture-campaign", "creativeId": "fixture-creative", "assetId": "fixture-asset" } },
+  "items": [{ "id": "fixture-creative", "campaignId": "fixture-campaign", "creativeId": "fixture-creative", "assetId": "fixture-asset", "type": "image", "url": "https://assets.example.invalid/fixture.png", "checksum": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "durationSeconds": 10, "priority": 1, "playsPerLoop": 1, "startAt": null, "endAt": "2026-11-12T23:59:59Z", "daysOfWeek": [], "startTime": null, "endTime": null, "fitMode": "FIT", "offer": { "brandName": "Fixture brand", "promotionalText": "Fixture offer", "qrUrl": "https://theooro.com/go/fixture" } }]
+}

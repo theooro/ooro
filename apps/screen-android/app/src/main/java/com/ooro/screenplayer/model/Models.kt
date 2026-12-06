@@ -70,16 +70,81 @@ data class ManifestItem(val id: String, val campaignId: String, val creativeId: 
 }
 data class LayoutConfig(val primaryWidthPercent: Int = 67, val adHeightPercent: Int = 89, val qrHeightPercent: Int = 32, val newsScrollSpeed: Int = 42) {
     val safePrimaryWidth: Int get() = primaryWidthPercent.coerceIn(55, 80)
-    val safeAdHeight: Int get() = adHeightPercent.coerceIn(88, 92)
-    val safeQrHeight: Int get() = qrHeightPercent.coerceIn(30, 35)
+    val safeAdHeight: Int get() = adHeightPercent.coerceIn(70, 95)
+    val safeQrHeight: Int get() = qrHeightPercent.coerceIn(25, 70)
     val safeNewsScrollSpeed: Int get() = newsScrollSpeed.coerceIn(10, 120)
 }
 data class NewsAnnouncement(val id: String, val text: String, val priority: Int = 0)
 data class NewsConfig(val scrollSpeed: Int = 42, val announcements: List<NewsAnnouncement> = emptyList())
-data class DeviceManifest(val version: Long, val screenId: String, val timezone: String, val items: List<ManifestItem>, val validUntil: Instant?, val layout: DisplayLayout = DisplayLayout.FULLSCREEN_AD, val layoutConfig: LayoutConfig = LayoutConfig(), val news: NewsConfig = NewsConfig(), val layoutContractVersion: Int = 1, val sponsoredItem: ManifestItem? = null, val layoutStudioContract: String? = null)
+data class SponsorCreativeReference(val campaignId: String, val creativeId: String, val assetId: String)
+data class V3SponsorSlotContract(val contractVersion: Int, val slotId: String, val creative: SponsorCreativeReference?)
+const val V3_SPONSOR_PLAYBACK_LANE = "V3_SPONSOR"
+data class V3SponsorPresentation(val item: ManifestItem, val proofLane: String = V3_SPONSOR_PLAYBACK_LANE)
+data class DeviceManifest(val version: Long, val screenId: String, val timezone: String, val items: List<ManifestItem>, val validUntil: Instant?, val layout: DisplayLayout = DisplayLayout.FULLSCREEN_AD, val layoutConfig: LayoutConfig = LayoutConfig(), val news: NewsConfig = NewsConfig(), val layoutContractVersion: Int = 1, val sponsoredItem: ManifestItem? = null, val layoutStudioContract: String? = null, val layoutVersion: Int = if (layoutContractVersion >= 3) 3 else 1, val sponsorSlot: V3SponsorSlotContract? = null) {
+    /** A missing or expired server lease removes every sponsored reference. */
+    fun offlineAuthorizedAt(now: Instant = Instant.now()): Boolean = validUntil?.isAfter(now) == true
+    fun offlineLayoutFallback(): DeviceManifest = copy(items = emptyList(), sponsoredItem = null, sponsorSlot = sponsorSlot?.copy(creative = null), validUntil = null)
+    /** An expired refresh lease does not revoke an already accepted cached main campaign. */
+    @Suppress("UNUSED_PARAMETER")
+    fun offlinePresentationAt(now: Instant = Instant.now()): DeviceManifest = if (validUntil != null) this else offlineLayoutFallback()
+    fun v3SponsorReferencedItem(): ManifestItem? {
+        if (layoutVersion != 3) return null
+        val reference = sponsorSlot?.takeIf { it.contractVersion == 1 && it.slotId == "V3_SPONSOR" }?.creative ?: return null
+        return items.firstOrNull { it.campaignId == reference.campaignId && it.creativeId == reference.creativeId && it.assetId == reference.assetId }
+    }
+    fun v3SponsorItem(now: Instant = Instant.now()): ManifestItem? {
+        if (layoutVersion != 3 || !offlineAuthorizedAt(now)) return null
+        val item = v3SponsorReferencedItem() ?: return null
+        val zone = runCatching { ZoneId.of(timezone) }.getOrNull() ?: return null
+        return item.takeIf { it.url.startsWith("https://") && it.checksum?.matches(Regex("[0-9a-fA-F]{64}")) == true && it.isActive(now, zone) }
+    }
+    fun v3SponsorPresentation(verifiedAssetIds: Set<String>, now: Instant = Instant.now()): V3SponsorPresentation? =
+        v3SponsorItem(now)?.takeIf { it.id in verifiedAssetIds }?.let(::V3SponsorPresentation)
+    fun primaryPlaybackItems(now: Instant = Instant.now()): List<ManifestItem> {
+        // Keep the referenced V3 creative out of the primary lane even when its
+        // sponsor authorization expires or fails validation. Invalid sponsor
+        // metadata must never be a path into a different rendering/proof lane.
+        if (layoutVersion != 3) return items
+        val referencedSponsor = v3SponsorReferencedItem() ?: return items
+        return items.filterNot { it.id == referencedSponsor.id }
+    }
+    @Suppress("UNUSED_PARAMETER")
+    fun canResumeOffline(expectedScreenId: String, verifiedAssetCount: Int, now: Instant = Instant.now()): Boolean {
+        val required = (items + listOfNotNull(sponsoredItem)).count { it.url.isNotBlank() }
+        // Only a previously accepted Room manifest may use this predicate. It
+        // does not authorize a network response or extend the server refresh lease.
+        return screenId == expectedScreenId && validUntil != null && verifiedAssetCount == required
+    }
+}
+@Suppress("UNUSED_PARAMETER")
+fun manifestForNetworkFailure(cached: DeviceManifest?, fallback: DeviceManifest, now: Instant = Instant.now()): DeviceManifest =
+    cached?.takeIf { it.validUntil != null } ?: fallback
+
+/** Reuse a previously accepted manifest only for its paired screen and verified local assets. */
+@Suppress("UNUSED_PARAMETER")
+fun offlineStartupPresentation(cached: DeviceManifest, expectedScreenId: String, verifiedAssetCount: Int, missingAssetCount: Int, now: Instant = Instant.now()): DeviceManifest {
+    return if (cached.canResumeOffline(expectedScreenId, verifiedAssetCount, now) && missingAssetCount == 0) cached else cached.offlineLayoutFallback()
+}
 data class ProofOfPlay(val eventId: String = UUID.randomUUID().toString(), val screenId: String, val deviceId: String, val campaignId: String, val creativeId: String, val scheduleItemId: String, val startedAt: Instant, val endedAt: Instant, val expectedDurationMs: Long = 0, val actualPlayedMs: Long = 0, val success: Boolean = true, val failureReason: String? = null, val appVersion: String, val assetId: String? = null, val slot: String = "MAIN")
 
-data class PlaybackSession(val eventId: String, val itemId: String, val campaignId: String, val creativeId: String, val assetId: String?, val startedAt: Instant, val expectedDurationMs: Long)
+data class PlaybackSession(val eventId: String, val itemId: String, val campaignId: String, val creativeId: String, val assetId: String?, val startedAt: Instant, val expectedDurationMs: Long, val slotId: String = "PRIMARY")
+fun proofForPlayback(session: PlaybackSession, screenId: String, deviceId: String, endedAt: Instant, actualPlayedMs: Long, success: Boolean, failureReason: String?, appVersion: String) = ProofOfPlay(
+    eventId = session.eventId,
+    screenId = screenId,
+    deviceId = deviceId,
+    campaignId = session.campaignId,
+    creativeId = session.creativeId,
+    scheduleItemId = session.itemId,
+    startedAt = session.startedAt,
+    endedAt = endedAt,
+    expectedDurationMs = session.expectedDurationMs,
+    actualPlayedMs = actualPlayedMs,
+    success = success,
+    failureReason = failureReason,
+    appVersion = appVersion,
+    assetId = session.assetId,
+    slot = if (session.slotId == V3_SPONSOR_PLAYBACK_LANE) V3_SPONSOR_PLAYBACK_LANE else "MAIN",
+)
 data class HeartbeatTelemetry(val location: com.ooro.screenplayer.location.LocationSnapshot? = null, val campaignId: String? = null, val creativeId: String? = null, val assetId: String? = null, val playbackState: String? = null, val playbackStartedAt: Instant? = null, val playbackPositionMs: Long? = null, val expectedDurationMs: Long? = null)
 data class NavigationState(val active: Boolean = false, val destinationName: String? = null, val destinationLatitude: Double? = null, val destinationLongitude: Double? = null, val currentLatitude: Double? = null, val currentLongitude: Double? = null, val etaSeconds: Long? = null, val remainingDistanceMeters: Double? = null, val nextInstruction: String? = null, val nextManeuver: String? = null, val distanceToNextManeuverMeters: Double? = null, val routePolyline: String? = null, val updatedAt: Instant? = null)
 data class RideNavigationState(val currentLatitude: Double? = null, val currentLongitude: Double? = null, val destinationName: String? = null, val etaMinutes: Int? = null, val distanceRemainingKm: Double? = null, val routePolyline: String? = null)

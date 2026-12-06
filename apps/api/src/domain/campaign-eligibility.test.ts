@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { authorizedAllocationWindow, deliveryAssetUrl, manifestValidUntil, MANIFEST_AUTHORIZATION_LEASE_MS, manifestVersionFor, manifestVersionFromDigest, selectManifestDeliverySlots } from './campaign-eligibility.js'
+import { authorizedAllocationWindow, deliveryAssetUrl, deviceManifestPayload, eligibleV3SponsorEditorOptions, manifestValidUntil, MANIFEST_AUTHORIZATION_LEASE_MS, manifestVersionFor, manifestVersionFromDigest, resolveDisplayLayout, selectManifestDeliverySlots, selectV3SponsorSlot, type DisplayManifest } from './campaign-eligibility.js'
 import { safeDestination } from './qr-destination.js'
 
 test('manifest versions fit persisted signed INT4 fields', () => {
@@ -73,4 +73,42 @@ test('QR destinations require HTTPS outside local development', () => {
   assert.equal(safeDestination('javascript:alert(1)', false), null)
   assert.equal(safeDestination('http://evil.example/offer', false), null)
   assert.equal(safeDestination('https://example.com/offer', false), 'https://example.com/offer')
+})
+
+test('V3 sponsor contract selects only the authorized, approved, eligible, live creative in rendered items', () => {
+  const now = new Date('2026-11-12T10:00:00Z')
+  const item = { id:'cr-1', campaignId:'ca-1', creativeId:'cr-1', assetId:'as-1', type:'IMAGE', url:'https://cdn.example/a.png', checksum:'a'.repeat(64), durationSeconds:10, priority:1, playsPerLoop:1, startAt:null, endAt:'2026-11-13T00:00:00.000Z', daysOfWeek:[], startTime:null, endTime:null, fitMode:'FIT', qrEnabled:false, qrTargetUrl:null, qrLabel:null, qrVersion:1, offer:{} }
+  const candidate = { slotId:'V3_SPONSOR', contractVersion:1, campaignId:'ca-1', creativeId:'cr-1', approved:true, campaignEligible:true, assetId:'as-1', assetActive:true, assetUrl:item.url, checksum:item.checksum, endAt:new Date('2026-11-13T00:00:00Z') }
+  assert.deepEqual(selectV3SponsorSlot(candidate, [item], now).creative, { campaignId:'ca-1', creativeId:'cr-1', assetId:'as-1' })
+  assert.equal(selectV3SponsorSlot(null, [item], now).creative, null)
+  assert.equal(selectV3SponsorSlot({ ...candidate, endAt:now }, [item], now).creative, null)
+  assert.equal(selectV3SponsorSlot({ ...candidate, creativeId:'other' }, [item], now).creative, null)
+  assert.equal(selectV3SponsorSlot({ ...candidate, approved:false }, [item], now).creative, null)
+})
+
+test('V3 sponsor editor offers only approved live candidates that occur in the eligible manifest', () => {
+  const item = { id:'cr-1', campaignId:'ca-1', creativeId:'cr-1', assetId:'as-1', type:'IMAGE', url:'https://cdn.example/a.png', checksum:'a'.repeat(64), durationSeconds:10, priority:1, playsPerLoop:1, startAt:null, endAt:null, daysOfWeek:[], startTime:null, endTime:null, fitMode:'FIT', qrEnabled:false, qrTargetUrl:null, qrLabel:null, qrVersion:1, offer:{} }
+  const eligible = { campaignId:'ca-1', campaignName:'Approved campaign', creativeId:'cr-1', creativeName:'Approved image', type:'IMAGE', assetId:'as-1', assetUrl:item.url, checksum:item.checksum, approved:true, assetActive:true }
+  const candidates = [eligible, { ...eligible, creativeId:'cr-2', assetId:'as-2' }, { ...eligible, creativeId:'cr-3', assetId:'as-3', approved:false }, { ...eligible, creativeId:'cr-4', assetId:'as-4', assetActive:false }, { ...eligible, creativeId:'cr-5', assetId:'as-5', type:'AUDIO' }, { ...eligible, creativeId:'cr-6', assetId:'as-6', assetUrl:'http://cdn.example/a.png' }]
+  assert.deepEqual(eligibleV3SponsorEditorOptions([item], candidates), [{ campaignId:'ca-1', campaignName:'Approved campaign', creativeId:'cr-1', creativeName:'Approved image', type:'IMAGE', assetId:'as-1', checksum:item.checksum }])
+})
+
+test('unsaved display layout resolves to V3 sponsored with canonical geometry', () => {
+  assert.deepEqual(resolveDisplayLayout(null), { layoutVersion: 3, hasSponsorSlot: true, layout: { type: 'FOUR_ZONE', contractVersion: 3, primaryWidthPercent: 80, adHeightPercent: 85, qrHeightPercent: 50, newsScrollSpeed: 42 } })
+})
+
+test('explicit persisted custom layout is retained as legacy custom layout', () => {
+  assert.deepEqual(resolveDisplayLayout({ layoutType: 'SPLIT_50_25_25', layoutContractVersion: 1, primaryWidthPercent: 62, adHeightPercent: 78, qrHeightPercent: 41, newsScrollSpeed: 60 }), { layoutVersion: 1, hasSponsorSlot: false, layout: { type: 'SPLIT_50_25_25', contractVersion: 1, primaryWidthPercent: 62, adHeightPercent: 78, qrHeightPercent: 41, newsScrollSpeed: 60 } })
+  assert.equal(resolveDisplayLayout({ layoutType: 'SPLIT_50_25_25', layoutContractVersion: 3, primaryWidthPercent: 62, adHeightPercent: 78, qrHeightPercent: 41, newsScrollSpeed: 60 }).layoutVersion, 3)
+  assert.equal(resolveDisplayLayout({ layoutType: 'UNRECOGNIZED' as never, layoutContractVersion: 1, primaryWidthPercent: 62, adHeightPercent: 78, qrHeightPercent: 41, newsScrollSpeed: 60 }).layoutVersion, 3)
+})
+
+test('device manifest response preserves V3 layout and sponsor fields and omits them for legacy custom layout', () => {
+  const base = { manifestId:'m', version:1, generatedAt:'2026-11-12T00:00:00Z', expiresAt:'2026-11-12T00:15:00Z', layout:{type:'FOUR_ZONE',primaryWidthPercent:80,adHeightPercent:85,qrHeightPercent:50,newsScrollSpeed:42}, news:{scrollSpeed:42,announcements:[]}, items:[] }
+  const v3 = { ...base, layoutVersion:3 as const, sponsorSlot:{ contractVersion:1 as const, slotId:'V3_SPONSOR' as const, creative:null } } satisfies DisplayManifest
+  const custom = { ...base, layout:{...base.layout,type:'SPLIT_50_25_25'}, layoutVersion:1 as const } satisfies DisplayManifest
+  assert.equal(deviceManifestPayload(v3, 'screen-1').layoutVersion, 3)
+  assert.deepEqual(deviceManifestPayload(v3, 'screen-1').sponsorSlot, v3.sponsorSlot)
+  assert.equal(deviceManifestPayload(custom, 'screen-1').layoutVersion, 1)
+  assert.equal(deviceManifestPayload(custom, 'screen-1').sponsorSlot, undefined)
 })

@@ -16,6 +16,30 @@ export interface DeviceManifestItem {
   endTime?: string;
 }
 
+export interface V3SponsorCreativeReference {
+  campaignId: string;
+  creativeId: string;
+  assetId: string;
+}
+
+/** Versioned authorization binding for the FOUR_ZONE V3 sponsor panel. */
+export interface V3SponsorSlotContract {
+  contractVersion: 1;
+  slotId: "V3_SPONSOR";
+  creative: V3SponsorCreativeReference | null;
+}
+
+export const V3_SPONSOR_CONTRACT_VERSION = 1 as const;
+export const V3_SPONSOR_SLOT_ID = 'V3_SPONSOR' as const;
+
+export interface DeviceManifestContract {
+  /** Absent on legacy manifests; V3 manifests identify the FOUR_ZONE geometry. */
+  layoutVersion?: 1 | 3;
+  sponsorSlot?: V3SponsorSlotContract;
+}
+
+export type DisplayLayoutSelection = "V3_SPONSORED" | "FOUR_ZONE" | "AD_NAV_OFFER" | "SPLIT_50_25_25" | "FULLSCREEN_AD" | "FULLSCREEN_SERVICE" | "SPECIAL_CAMPAIGN";
+
 export type DriverType = "INDIVIDUAL" | "FLEET_OWNER";
 export type RideEventType = "RIDE_REQUESTED" | "RIDE_ACCEPTED" | "DRIVER_TO_PICKUP" | "ARRIVED_PICKUP" | "PICKUP_DETECTED" | "PASSENGER_PICKED_UP" | "RIDE_ACTIVE" | "RIDE_CANCELLED" | "RIDE_COMPLETED" | "UNKNOWN";
 export type RideState = "IDLE" | "RIDE_ACCEPTED" | "TO_PICKUP" | "PICKUP_DETECTED" | "VERIFYING" | "ACTIVE_VERIFIED" | "COMPLETED" | "CANCELLED" | "SUSPICIOUS" | "REJECTED" | "MANUAL_REVIEW";

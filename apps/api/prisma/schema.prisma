@@ -445,6 +445,7 @@ model Display {
   groups                    ScreenGroupMember[]
   tags                      String[]                    @default([])
   zoneConfig                DisplayZoneConfig?
+  sponsorSlotAuthorization  DisplaySponsorSlotAuthorization?
   deviceOsDevice            ManagedDevice?
   layoutAssignments         LayoutAssignment[]
 
@@ -488,22 +489,24 @@ model Campaign {
   schedule                AdSchedule?
   assignments             DisplayCampaignAssignment[]
   trackingLinks           CampaignTrackingLink[]
+  sponsorSlotAuthorizations DisplaySponsorSlotAuthorization[]
 
   @@index([status, startsAt, endsAt])
   @@index([agencyOrganizationId, agencyClientId, updatedAt])
 }
 
 model DisplayZoneConfig {
-  id                  String   @id @default(uuid()) @db.Uuid
-  displayId           String   @unique @db.Uuid
-  layoutContractVersion Int    @default(2)
-  primaryWidthPercent Int      @default(67)
-  adHeightPercent     Int      @default(86)
-  qrHeightPercent     Int      @default(47)
-  newsScrollSpeed     Int      @default(42)
-  display             Display  @relation(fields: [displayId], references: [id], onDelete: Cascade)
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
+  id                    String   @id @default(uuid()) @db.Uuid
+  displayId             String   @unique @db.Uuid
+  layoutType            String   @default("V3_SPONSORED")
+  layoutContractVersion Int      @default(3)
+  primaryWidthPercent   Int      @default(80)
+  adHeightPercent       Int      @default(85)
+  qrHeightPercent       Int      @default(50)
+  newsScrollSpeed       Int      @default(42)
+  display               Display  @relation(fields: [displayId], references: [id], onDelete: Cascade)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
 }
 
 // Layout Studio stores presentation contracts separately from ad authorization.
@@ -623,8 +626,37 @@ model Creative {
   campaign        Campaign               @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   asset           Asset?
   trackingLinks   CampaignTrackingLink[]
+  sponsorSlotAuthorizations DisplaySponsorSlotAuthorization[]
 
   @@index([campaignId, status])
+}
+
+model CreativeSubmission {
+  id              String       @id @default(uuid()) @db.Uuid
+  organizationId  String       @db.Uuid
+  submitterUserId String       @db.Uuid
+  submitterEmail  String
+  fileName        String
+  type            String
+  status          String       @default("PENDING_REVIEW")
+  storageKey      String
+  url             String
+  checksum        String
+  mimeType        String
+  sizeBytes       BigInt
+  width           Int?
+  height          Int?
+  durationSeconds Int?
+  reviewerId      String?
+  reviewerRole    String?
+  reviewNotes     String?
+  reviewedAt      DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, status, createdAt])
+  @@index([submitterUserId, createdAt])
 }
 
 model CampaignTrackingLink {
@@ -688,6 +720,22 @@ model DisplayCampaignAssignment {
 
   @@unique([displayId, campaignId])
   @@index([displayId, active])
+}
+
+model DisplaySponsorSlotAuthorization {
+  id             String   @id @default(uuid()) @db.Uuid
+  displayId      String   @unique @db.Uuid
+  campaignId     String   @db.Uuid
+  creativeId     String   @db.Uuid
+  contractVersion Int    @default(1)
+  slotId         String   @default("V3_SPONSOR")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  display        Display  @relation(fields: [displayId], references: [id], onDelete: Cascade)
+  campaign       Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  creative       Creative @relation(fields: [creativeId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId, creativeId])
 }
 
 model GuestCampaignOrder {
@@ -807,6 +855,7 @@ model RazorpayWebhookEvent {
 model DisplayPairingCode {
   id         String    @id @default(uuid()) @db.Uuid
   displayId  String    @db.Uuid
+  purpose    String    @default("SCREEN_PAIRING")
   codeHash   String    @unique
   codeLast4  String
   expiresAt  DateTime
@@ -816,6 +865,7 @@ model DisplayPairingCode {
   display    Display   @relation(fields: [displayId], references: [id], onDelete: Cascade)
 
   @@index([displayId, expiresAt])
+  @@index([purpose, expiresAt])
 }
 
 model DisplayHeartbeat {
@@ -875,6 +925,7 @@ model DisplayCommand {
   id             String    @id @default(uuid()) @db.Uuid
   displayId      String    @db.Uuid
   commandType    String
+  idempotencyKey String?   @unique
   payload        Json?
   status         String    @default("QUEUED")
   createdAt      DateTime  @default(now())
@@ -1601,6 +1652,7 @@ model Organization {
   pricingOverrides     OrganizationPricingOverride[]
   agencyProfile        AgencyProfile?
   agencyClients        AgencyClient[]                @relation("AgencyOrganization")
+  creativeSubmissions CreativeSubmission[]
 
   @@index([type, verificationStatus, updatedAt])
 }
