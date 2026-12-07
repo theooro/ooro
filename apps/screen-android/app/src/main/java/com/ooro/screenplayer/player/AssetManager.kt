@@ -3,10 +3,7 @@ package com.ooro.screenplayer.player
 import android.content.Context
 import com.ooro.screenplayer.model.ManifestItem
 import com.ooro.screenplayer.safeCacheName
-import com.ooro.screenplayer.contentCacheName
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
@@ -17,86 +14,62 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.io.FileOutputStream
 import android.util.Log
-import java.util.concurrent.ConcurrentHashMap
 
 class AssetManager(private val context: Context) {
     private val root get() = File(context.filesDir, "creative-cache").also { it.mkdirs() }
-    private data class VerifiedFile(val path: String, val size: Long, val modified: Long, val expected: String?)
-    private val verifiedFiles = ConcurrentHashMap<String, VerifiedFile>()
-
-    /** Resolves a verified local asset without waiting for a concurrent manifest download. */
-    suspend fun cachedVerifiedFile(item: ManifestItem): File? = withContext(Dispatchers.IO) { verifiedCachedFile(item) }
-
-    private fun verifiedCachedFile(item: ManifestItem): File? {
-        if (item.url.isBlank()) return null
-        val expected = item.checksum?.takeIf { it.matches(Regex("[0-9a-fA-F]{64}")) }
-        if (item.checksum != null && expected == null) return null
-        val names = listOfNotNull(item.contentCacheName(), item.safeCacheName()).distinct()
-        for (name in names) {
-            val file = File(root, name)
-            val key = file.absolutePath
-            val memo = verifiedFiles[key]
-            if (memo != null && memo.path == key && memo.size == file.length() && memo.modified == file.lastModified() && memo.expected.equals(expected, true) && file.isFile && file.length() > 0L) return file
-            if (isVerifiedOrRecordLegacyCache(file, expected, File(root, digestRecordName(name)))) {
-                verifiedFiles[key] = VerifiedFile(key, file.length(), file.lastModified(), expected)
-                return file
-            }
-        }
-        return null
-    }
-
-    suspend fun ensure(item: ManifestItem): File? = ensureMutex.withLock { withContext(Dispatchers.IO) {
+    suspend fun ensure(item: ManifestItem): File? = withContext(Dispatchers.IO) {
         if (item.url.isBlank()) return@withContext null
         val safeId = item.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120)
-        val expected = item.checksum?.takeIf { it.matches(Regex("[0-9a-fA-F]{64}")) }
-        if (item.checksum != null && expected == null) return@withContext null
-        val contentName = item.contentCacheName()
-        val targetName = contentName ?: safeId
-        val target = File(root, targetName)
-        val digestRecord = File(root, digestRecordName(targetName))
-        if (verifiedCachedFile(item) != null) {
-            Log.i("OoroScreen", "asset ready assetId=${item.id} source=cache checksumMatch=true")
-            return@withContext verifiedCachedFile(item)
+        val target = File(root, safeId)
+        val digestRecord = File(root, digestRecordName(safeId))
+        findVerifiedCachedFile(item)?.let { cached ->
+            Log.i("OoroScreen", "asset ready source=${if (cached == target) "item-id-cache" else "legacy-content-addressed-cache"} checksumMatch=true")
+            return@withContext cached
         }
         val temp = File(root, "$safeId.part")
-        val remainingBudget = (MAX_CACHE_BYTES - storageBytes()).coerceAtLeast(0)
         runCatching {
-            val downloaded = downloadVerifiedAsset(item.url, temp, target, expected, remainingBudget)
+            val downloaded = downloadVerifiedAsset(item.url, temp, target, item.checksum)
             val digest = sha256(downloaded)
             writeDigestRecord(digestRecord, digest)
-            verifiedFiles[target.absolutePath] = VerifiedFile(target.absolutePath, target.length(), target.lastModified(), expected)
             downloaded
         }.onFailure { error -> Log.e("OoroScreen", "asset download failed assetId=${item.id} tempExists=${temp.exists()} tempBytes=${temp.length()} targetExists=${target.exists()} error=${error.message}", error) }.getOrNull()
-    } }
-    fun cleanup(keepIds: Set<String>) {
+    }
+    fun cleanup(keepIds: Set<String>, keepChecksums: Set<String> = emptySet()) {
         val safe = keepIds.map { it.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120) }
-        val keep = safe.flatMap { listOf(it, digestRecordName(it)) }.toSet()
+        val contentAddressed = keepChecksums.mapNotNull(::contentAddressedCacheName)
+        val keep = safe.flatMap { listOf(it, digestRecordName(it)) }.toSet() + contentAddressed
         root.listFiles()?.filter { it.isFile && it.name !in keep && !it.name.endsWith(".part") }
             ?.sortedBy { it.lastModified() }?.forEach { it.delete() }
     }
-    fun cleanup(keepItems: Collection<ManifestItem>): Boolean {
-        val keep = keepItems.flatMap { item ->
-            val id = item.safeCacheName()
-            listOfNotNull(id, digestRecordName(id), item.contentCacheName()?.let { it }, item.contentCacheName()?.let(::digestRecordName))
-        }.toSet()
-        root.listFiles()?.filter { it.isFile && it.name !in keep }?.sortedBy { it.lastModified() }?.forEach { it.delete() }
-        return storageBytes() <= MAX_CACHE_BYTES
-    }
     fun clear() { root.listFiles()?.forEach { it.deleteRecursively() } }
     suspend fun verifiedItemIds(items: List<ManifestItem>): Set<String> = withContext(Dispatchers.IO) {
-        items.filter { verifiedCachedFile(it) != null }.map { it.id }.toSet()
+        items.asSequence().filter { it.url.isNotBlank() }
+            .filter { item -> findVerifiedCachedFile(item) != null }
+            .map { it.id }.toSet()
     }
     suspend fun verify(items: List<ManifestItem>): Pair<Int, Int> = withContext(Dispatchers.IO) {
         val required = items.count { it.url.isNotBlank() }
         val valid = verifiedItemIds(items).size
         valid to (required - valid)
     }
+    fun cachedVerifiedFile(item: ManifestItem): File? = findVerifiedCachedFile(item)
     fun storageBytes(): Long = root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-    companion object {
-        private val ensureMutex = Mutex()
-        const val MAX_CACHE_BYTES = 2L * 1024 * 1024 * 1024
+
+    /** Reuse a valid legacy content-addressed file without copying or trusting its filename alone. */
+    private fun findVerifiedCachedFile(item: ManifestItem): File? {
+        val idName = item.safeCacheName()
+        val itemIdFile = File(root, idName)
+        if (isVerifiedOrRecordLegacyCache(itemIdFile, item.checksum, File(root, digestRecordName(idName)))) return itemIdFile
+
+        val checksum = item.checksum?.takeIf { it.matches(SHA256_PATTERN) } ?: return null
+        val contentFile = File(root, contentAddressedCacheName(checksum) ?: return null)
+        return contentFile.takeIf { isVerifiedCachedAsset(it, checksum) }
     }
 }
+
+private val SHA256_PATTERN = Regex("[0-9a-fA-F]{64}")
+private fun contentAddressedCacheName(checksum: String): String? =
+    checksum.takeIf { it.matches(SHA256_PATTERN) }?.lowercase()?.let { "sha256-$it" }
 
 private fun digestRecordName(safeId: String) = ".$safeId.sha256"
 
@@ -152,9 +125,8 @@ internal fun isVerifiedCachedAsset(file: File, expectedChecksum: String?, record
 }
 
 @Synchronized
-internal fun downloadVerifiedAsset(url: String, temp: File, target: File, expectedChecksum: String?, maxBytes: Long = AssetManager.MAX_CACHE_BYTES): File {
+internal fun downloadVerifiedAsset(url: String, temp: File, target: File, expectedChecksum: String?): File {
     temp.delete()
-    require(maxBytes > 0) { "creative cache limit reached" }
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = 10_000
     connection.readTimeout = 30_000
@@ -170,9 +142,7 @@ internal fun downloadVerifiedAsset(url: String, temp: File, target: File, expect
                 output.fd.sync()
             }
         }
-        if (expectedLength > maxBytes) error("asset exceeds remaining cache limit")
         if (expectedLength >= 0 && temp.length() != expectedLength) error("incomplete asset download")
-        if (temp.length() > maxBytes) error("asset exceeds remaining cache limit")
         if (expectedChecksum != null && !sha256(temp).equals(expectedChecksum, true)) error("checksum mismatch")
         try {
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)

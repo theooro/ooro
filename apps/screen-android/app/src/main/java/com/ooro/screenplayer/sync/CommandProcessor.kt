@@ -1,170 +1,275 @@
 package com.ooro.screenplayer.sync
 
 import android.content.Context
-import com.ooro.screenplayer.api.*
-import com.ooro.screenplayer.data.DeviceStore
+import android.content.Intent
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import androidx.room.withTransaction
 import com.ooro.screenplayer.ManifestRefreshBus
+import com.ooro.screenplayer.UnpairPendingBus
+import com.ooro.screenplayer.recordManifestSync
+import com.ooro.screenplayer.api.CommandResult
+import com.ooro.screenplayer.api.DeviceApi
+import com.ooro.screenplayer.data.DeviceStore
+import com.ooro.screenplayer.data.AuthorizationRevocationAttempt
+import com.ooro.screenplayer.data.retryAuthorizationRevocation
 import com.ooro.screenplayer.data.ManifestEntity
 import com.ooro.screenplayer.data.OoroDatabase
-import com.ooro.screenplayer.model.DeviceManifest
+import com.ooro.screenplayer.model.DeviceCredentials
 import com.ooro.screenplayer.player.AssetManager
-import com.ooro.screenplayer.kiosk.OoroDeviceAdminReceiver
-import com.ooro.screenplayer.kiosk.ScreenPowerController
 import java.time.Instant
-import android.util.Log
-import org.json.JSONObject
+import java.util.UUID
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal const val RESTART_PLAYER_COMMAND_EXTRA = "com.ooro.screenplayer.extra.RESTART_COMMAND_ID"
-private val KNOWN_COMMAND_TYPES = setOf("WAKE", "SLEEP", "REBOOT", "START_SESSION", "STOP_SESSION", "SYNC_MANIFEST", "REFRESH_MANIFEST", "HEALTH_CHECK", "RESTART_PLAYER", "RESTART_APP", "CLEAR_CACHE", "CLEAR_UNUSED_CACHE", "UNPAIR")
-private val IMPLEMENTED_COMMAND_TYPES = setOf("WAKE", "SLEEP", "REBOOT", "SYNC_MANIFEST", "REFRESH_MANIFEST", "HEALTH_CHECK", "RESTART_PLAYER", "RESTART_APP", "CLEAR_CACHE", "CLEAR_UNUSED_CACHE", "UNPAIR")
-private val commandProcessorMutex = Mutex()
-internal enum class CommandReceiptAction { EXECUTE, RETRY_ACKNOWLEDGEMENT, SKIP_ACKNOWLEDGED, WAIT_FOR_PLAYER_RESUME, REPORT_INTERRUPTED }
-internal fun commandReceiptAction(receipt: StoredCommandReceipt?): CommandReceiptAction = when (receipt?.phase) {
-    null -> CommandReceiptAction.EXECUTE
-    CommandReceiptStore.PHASE_RESULT -> CommandReceiptAction.RETRY_ACKNOWLEDGEMENT
-    CommandReceiptStore.PHASE_ACKED -> CommandReceiptAction.SKIP_ACKNOWLEDGED
-    CommandReceiptStore.PHASE_WAITING_FOR_RESUME -> CommandReceiptAction.WAIT_FOR_PLAYER_RESUME
-    CommandReceiptStore.PHASE_STARTED -> CommandReceiptAction.REPORT_INTERRUPTED
-    else -> CommandReceiptAction.REPORT_INTERRUPTED
+internal const val RESTART_RESUME_EXTRA = "com.ooro.screenplayer.command.RESUME_ID"
+private const val MAX_ERROR_LENGTH = 180
+private val allowedDeviceCommands = setOf(
+    "REFRESH_MANIFEST", "SYNC_MANIFEST", "HEALTH_CHECK", "RESTART_PLAYER", "RESTART_APP", "UNPAIR",
+)
+
+internal fun commandIdIsValid(id: String): Boolean = runCatching { UUID.fromString(id); true }.getOrDefault(false)
+internal fun commandIsExpired(expiresAt: Instant?, now: Instant): Boolean = expiresAt != null && !now.isBefore(expiresAt)
+internal fun supportedDeviceCommand(type: String): Boolean = type.uppercase() in allowedDeviceCommands
+internal fun shouldFinalizeAcknowledgedUnpair(confirmedUnpairPending: Boolean, hasAcknowledgedUnpair: Boolean): Boolean =
+    confirmedUnpairPending && hasAcknowledgedUnpair
+internal enum class ReceiptRecovery { RETRY_ACK, FAIL_INTERRUPTED, FAIL_EXPIRED, WAIT_FOR_RESUME, REPLAY_NOT_STARTED, NONE }
+internal fun receiptRecovery(phase: CommandReceiptPhase, expired: Boolean): ReceiptRecovery = when (phase) {
+    CommandReceiptPhase.ACK_PENDING -> ReceiptRecovery.RETRY_ACK
+    CommandReceiptPhase.RUNNING -> ReceiptRecovery.FAIL_INTERRUPTED
+    CommandReceiptPhase.WAITING_RESUME -> if (expired) ReceiptRecovery.FAIL_EXPIRED else ReceiptRecovery.WAIT_FOR_RESUME
+    CommandReceiptPhase.RECEIVED -> if (expired) ReceiptRecovery.FAIL_EXPIRED else ReceiptRecovery.REPLAY_NOT_STARTED
+    CommandReceiptPhase.ACKED -> ReceiptRecovery.NONE
 }
-internal fun playerResumeMayAcknowledge(commandId: String?, receipt: StoredCommandReceipt?): Boolean =
-    commandId != null && receipt?.commandId == commandId && receipt.phase == CommandReceiptStore.PHASE_WAITING_FOR_RESUME
+internal fun sanitizedCommandError(value: String?): String = (value ?: "Command failed")
+    .replace(Regex("Bearer\\s+\\S+", RegexOption.IGNORE_CASE), "Bearer [redacted]")
+    .replace(Regex("(token|password|secret|jwt)=?[^ ,;]+", RegexOption.IGNORE_CASE), "$1=[redacted]")
+    .take(MAX_ERROR_LENGTH)
 
-internal fun validDeviceCommandId(id: String): Boolean = id.length in 1..128 && id.all { it.isLetterOrDigit() || it in "._:-" }
-internal fun deviceCommandExpired(expiresAt: Instant?, now: Instant): Boolean = expiresAt != null && !expiresAt.isAfter(now)
-internal fun validDeviceCommandPayload(type: String, payload: JSONObject?): Boolean {
-    val normalized = type.uppercase()
-    if (normalized !in KNOWN_COMMAND_TYPES) return payload == null || payload.length() == 0
-    if (!payloadAllowed(normalized)) return false
-    return when (normalized) {
-        "REBOOT" -> payload?.opt("confirmation") == true && payload.length() == 1
-        "REFRESH_MANIFEST", "SYNC_MANIFEST" -> payload == null || payload.length() == 0 ||
-            (payload.length() == 1 && payload.has("manifestVersion") && payload.optLong("manifestVersion", -1) >= 0)
-        else -> payload == null || payload.length() == 0
-    }
-}
-
-private fun payloadAllowed(type: String) = type in IMPLEMENTED_COMMAND_TYPES || type in setOf("START_SESSION", "STOP_SESSION")
-
+/** Executes only the small command vocabulary authorized by the paired-screen API. */
 class CommandProcessor(private val context: Context, private val api: DeviceApi, private val store: DeviceStore) {
     private val receipts = CommandReceiptStore(context)
-    suspend fun poll() = commandProcessorMutex.withLock { pollLocked() }
 
-    private suspend fun pollLocked() {
+    suspend fun poll() {
         com.ooro.screenplayer.RuntimeDiagnostics.increment(com.ooro.screenplayer.RuntimeDiagnostics.Counter.COMMAND_POLL)
-        val credentials = store.credentials()?.takeIf { it.deviceId.isNotBlank() && it.screenId.isNotBlank() && it.token.isNotBlank() } ?: return
+        val credentials = store.credentials() ?: return
+        val credentialSavedAt = store.credentialsSavedAt()
         try {
-            // A terminal result is committed locally before it is sent. Retry it
-            // even when the server no longer returns a delivered command.
-            receipts.pendingAcknowledgements().forEach { receipt -> deliverResult(credentials, receipt.result!!, receipt.commandType) }
-            // The API returns queued commands only. A PROCESSING acknowledgement can
-            // succeed server-side while its response is lost, so recover durable
-            // in-flight markers locally and fail them without repeating work.
-            receipts.startedReceipts().forEach { receipt ->
-                val interrupted = CommandResult(receipt.commandId, credentials.deviceId, "FAILED", receipt.receivedAt, receipt.startedAt, Instant.now(), "INTERRUPTED_NOT_RETRIED", "Previous execution ended before a result was saved; side effect was not repeated")
-                if (receipts.saveResult(interrupted, receipt.commandType)) deliverResult(credentials, interrupted, receipt.commandType)
+            // An acknowledged UNPAIR receipt is only a crash-recovery signal while
+            // its revocation marker is still pending. Replaying it after a later
+            // successful pairing would clear the newly stored credentials.
+            val hasAcknowledgedUnpair = receipts.forDevice(credentials.deviceId).any {
+                it.commandId == store.confirmedUnpairCommandId() && it.commandType == "UNPAIR" && it.phase == CommandReceiptPhase.ACKED && it.result?.status == "SUCCEEDED"
+            }
+            if (shouldFinalizeAcknowledgedUnpair(store.confirmedUnpairPending(), hasAcknowledgedUnpair)) {
+                invalidateAuthorizationAfterConfirmedUnpair()
+                store.clearIfCurrent(credentials, credentialSavedAt)
+                ManifestRefreshBus.request()
+                return
             }
             val commands = api.pendingCommands(credentials)
             Log.i("OoroScreen", "command poll accepted displayId=${credentials.screenId} count=${commands.size}")
-            commands.forEach { command ->
-                if (!validDeviceCommandId(command.id)) {
-                    Log.w("OoroScreen", "command rejected reason=INVALID_COMMAND_ID")
-                    return@forEach
+            for (command in commands) {
+                process(command, credentials)
+                if (store.credentials() == null) return
+            }
+            receipts.forDevice(credentials.deviceId).forEach { receipt ->
+                when (receiptRecovery(receipt.phase, commandIsExpired(receipt.expiresAt, Instant.now()))) {
+                    ReceiptRecovery.RETRY_ACK -> receipt.result?.let { acknowledge(credentials, receipt, it) }
+                    ReceiptRecovery.FAIL_INTERRUPTED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_INTERRUPTED", "Previous execution was interrupted; action was not repeated"))
+                    ReceiptRecovery.FAIL_EXPIRED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_EXPIRED", "Command expired before execution or player resume"))
+                    ReceiptRecovery.WAIT_FOR_RESUME, ReceiptRecovery.NONE -> Unit
+                    ReceiptRecovery.REPLAY_NOT_STARTED -> process(com.ooro.screenplayer.api.DeviceCommand(receipt.commandId, receipt.commandType, null, receipt.expiresAt), credentials)
                 }
-                val saved = receipts.get(command.id)
-                when (commandReceiptAction(saved)) {
-                    CommandReceiptAction.SKIP_ACKNOWLEDGED -> return@forEach
-                    CommandReceiptAction.RETRY_ACKNOWLEDGEMENT -> {
-                        saved?.result?.let { deliverResult(credentials, it) }
-                        return@forEach
-                    }
-                    CommandReceiptAction.WAIT_FOR_PLAYER_RESUME -> return@forEach
-                    CommandReceiptAction.EXECUTE -> Unit
-                    CommandReceiptAction.REPORT_INTERRUPTED -> {
-                        val interrupted = CommandResult(command.id, credentials.deviceId, "FAILED", saved!!.receivedAt, saved.startedAt, Instant.now(), "INTERRUPTED_NOT_RETRIED", "Previous execution ended before a result was saved; side effect was not repeated")
-                        if (receipts.saveResult(interrupted)) deliverResult(credentials, interrupted)
-                        return@forEach
-                    }
-                }
-                val received = Instant.now()
-                val started = Instant.now()
-                val type = command.type.uppercase()
-                val expired = deviceCommandExpired(command.expiresAt, received)
-                val validType = type in KNOWN_COMMAND_TYPES
-                val validPayload = validDeviceCommandPayload(type, command.payload)
-                if (expired || !validType || !validPayload || type in KNOWN_COMMAND_TYPES && type !in IMPLEMENTED_COMMAND_TYPES) {
-                    val status = if (validType && type in KNOWN_COMMAND_TYPES && type !in IMPLEMENTED_COMMAND_TYPES) "UNSUPPORTED" else "FAILED"
-                    val code = when {
-                        expired -> "COMMAND_EXPIRED"
-                        !validType -> "UNSUPPORTED_COMMAND"
-                        !validPayload -> "INVALID_COMMAND_PAYLOAD"
-                        else -> "UNSUPPORTED_COMMAND"
-                    }
-                    val result = CommandResult(command.id, credentials.deviceId, status, received, null, Instant.now(), code, code)
-                    if (receipts.saveResult(result, type)) deliverResult(credentials, result, type)
-                    return@forEach
-                }
-                // This durable marker is written before processing is acknowledged
-                // or any side effect begins. A process interruption fails closed.
-                if (!receipts.markStarted(command.id, type, received, started)) return@forEach
-                val processing = CommandResult(command.id, credentials.deviceId, "PROCESSING", received, started, null)
-                if (runCatching { api.acknowledgeCommand(credentials, processing) }.isFailure) return@forEach
-                if (command.type.uppercase() == "REBOOT") {
-                    if (!OoroDeviceAdminReceiver.canManagePower(context)) {
-                        val unsupported = CommandResult(command.id, credentials.deviceId, "UNSUPPORTED", received, started, Instant.now(), "DEVICEOS_POLICY_REQUIRED", "Device reboot belongs to DeviceOS/OEM policy and is unsupported by Screen Player")
-                        if (receipts.saveResult(unsupported, type)) deliverResult(credentials, unsupported, type)
-                        return@forEach
-                    }
-                    val accepted = CommandResult(command.id, credentials.deviceId, "SUCCEEDED", received, started, Instant.now())
-                    if (receipts.saveResult(accepted, type) && runCatching { api.acknowledgeCommand(credentials, accepted) }.isSuccess && receipts.markAcknowledged(command.id)) OoroDeviceAdminReceiver.reboot(context)
-                    return@forEach
-                }
-                if (type in setOf("RESTART_PLAYER", "RESTART_APP")) {
-                    val receiptSaved = receipts.markWaitingForResume(command.id, type, received, started)
-                    if (!receiptSaved) return@forEach
-                    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                        ?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                        ?.putExtra(RESTART_PLAYER_COMMAND_EXTRA, command.id)
-                    runCatching { launch?.let(context::startActivity) ?: error("launch intent unavailable") }
-                        .onFailure { error ->
-                            val failed = CommandResult(command.id, credentials.deviceId, "FAILED", received, started, Instant.now(), "PLAYER_RESTART_FAILED", com.ooro.screenplayer.sanitizeDiagnosticError(error.message))
-                            if (receipts.saveResult(failed, type)) deliverResult(credentials, failed, type)
-                        }
-                    return@forEach
-                }
-                val result = runCatching {
-                    execute(command, credentials)
-                    CommandResult(command.id, credentials.deviceId, "SUCCEEDED", received, started, Instant.now())
-                }.getOrElse { error ->
-                    val unsupported = error is UnsupportedOperationException
-                    CommandResult(command.id, credentials.deviceId, if (unsupported) "UNSUPPORTED" else "FAILED", received, started, Instant.now(), if (unsupported) "UNSUPPORTED_COMMAND" else "COMMAND_FAILED", com.ooro.screenplayer.sanitizeDiagnosticError(error.message))
-                }
-                if (receipts.saveResult(result, type)) deliverResult(credentials, result, type)
             }
         } catch (error: Throwable) {
-            Log.w("OoroScreen", "command poll failed displayId=${credentials.screenId} failure=${error::class.java.simpleName}")
+            Log.w("OoroScreen", "command poll failed displayId=${credentials.screenId}", error)
             throw error
         }
     }
-    suspend fun confirmPlayerResumed(commandId: String?) {
-        if (commandId.isNullOrBlank() || !validDeviceCommandId(commandId)) return
-        val credentials = store.credentials() ?: return
-        val receipt = receipts.get(commandId)?.takeIf { playerResumeMayAcknowledge(commandId, it) } ?: return
-        val result = CommandResult(commandId, credentials.deviceId, "SUCCEEDED", receipt.receivedAt, receipt.startedAt, Instant.now())
-        if (receipts.saveResult(result, receipt.commandType)) deliverResult(credentials, result, receipt.commandType)
+
+    private suspend fun process(command: com.ooro.screenplayer.api.DeviceCommand, credentials: DeviceCredentials) = processingMutex.withLock {
+        processLocked(command, credentials)
     }
 
-    private suspend fun deliverResult(credentials: com.ooro.screenplayer.model.DeviceCredentials, result: CommandResult, commandType: String? = receipts.get(result.commandId)?.commandType) {
-        runCatching { api.acknowledgeCommand(credentials, result) }
-            .onSuccess {
-                receipts.markAcknowledged(result.commandId)
-                if (commandType == "UNPAIR" && result.status == "SUCCEEDED") store.clear()
+    private suspend fun processLocked(command: com.ooro.screenplayer.api.DeviceCommand, credentials: DeviceCredentials) {
+        if (!commandIdIsValid(command.id)) {
+            Log.w("OoroScreen", "invalid command ignored idFormat=invalid type=${command.type.take(48)}")
+            return
+        }
+        if (!credentials.deviceId.isNotBlank() || !credentials.screenId.isNotBlank() || !credentials.token.isNotBlank()) {
+            Log.w("OoroScreen", "command skipped because paired identity is incomplete commandId=${command.id}")
+            return
+        }
+        val previous = receipts.get(command.id)
+        if (previous != null && previous.deviceId != credentials.deviceId) {
+            Log.w("OoroScreen", "command receipt device mismatch commandId=${command.id}")
+            return
+        }
+        if (previous?.phase == CommandReceiptPhase.ACKED) {
+            previous.result?.let { acknowledge(credentials, previous, it) }
+            return
+        }
+        if (previous?.phase == CommandReceiptPhase.ACK_PENDING) {
+            previous.result?.let { acknowledge(credentials, previous, it) }
+            return
+        }
+        if (previous?.phase == CommandReceiptPhase.WAITING_RESUME) {
+            if (commandIsExpired(previous.expiresAt, Instant.now())) {
+                finish(credentials, previous, failure(previous, "FAILED", "COMMAND_EXPIRED", "Command expired before the player resumed"))
             }
-            .onFailure { error -> Log.w("OoroScreen", "command acknowledgement retained for retry commandId=${result.commandId} status=${result.status} failure=${error::class.java.simpleName}") }
+            return
+        }
+        if (previous?.phase == CommandReceiptPhase.RUNNING) {
+            finish(credentials, previous, failure(previous, "FAILED", "COMMAND_INTERRUPTED", "Previous execution was interrupted; action was not repeated"))
+            return
+        }
+
+        val receipt = previous ?: CommandReceipt(
+            commandId = command.id,
+            commandType = command.type.uppercase(),
+            deviceId = credentials.deviceId,
+            phase = CommandReceiptPhase.RECEIVED,
+            expiresAt = command.expiresAt,
+        ).also(receipts::put)
+
+        if (!supportedDeviceCommand(command.type)) {
+            finish(credentials, receipt, failure(receipt, "UNSUPPORTED", "UNSUPPORTED_COMMAND", "This player does not support this command"))
+            return
+        }
+        if (commandIsExpired(command.expiresAt, Instant.now())) {
+            finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_EXPIRED", "Command expired before execution"))
+            return
+        }
+        // The receipt is durable before side effects. If this process dies after
+        // execution begins, a retry reports interruption rather than repeating it.
+        val received = receipt.copy(phase = CommandReceiptPhase.RECEIVED, updatedAt = System.currentTimeMillis())
+        receipts.put(received)
+        val receivedAt = Instant.now()
+
+        if (command.type.uppercase() in setOf("RESTART_PLAYER", "RESTART_APP")) {
+            val waiting = received.copy(phase = CommandReceiptPhase.WAITING_RESUME, updatedAt = System.currentTimeMillis())
+            receipts.put(waiting)
+            try {
+                val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                    ?: throw IllegalStateException("player launch intent unavailable")
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                launch.putExtra(RESTART_RESUME_EXTRA, command.id)
+                context.startActivity(launch)
+            } catch (error: Exception) {
+                finish(credentials, waiting, failure(waiting, "FAILED", "PLAYER_RESTART_FAILED", sanitizedCommandError(error.message)))
+            }
+            return
+        }
+
+        val running = received.copy(phase = CommandReceiptPhase.RUNNING, updatedAt = System.currentTimeMillis())
+        receipts.put(running)
+        try {
+            execute(command.type, credentials)
+            val completedAt = Instant.now()
+            val result = CommandResult(command.id, credentials.deviceId, "SUCCEEDED", receivedAt, running.updatedAt.toInstant(), completedAt)
+            finish(credentials, running, result)
+        } catch (error: Exception) {
+            val unsupported = error is UnsupportedOperationException
+            finish(credentials, running, failure(running, if (unsupported) "UNSUPPORTED" else "FAILED", if (unsupported) "UNSUPPORTED_COMMAND" else "COMMAND_FAILED", sanitizedCommandError(error.message)))
+        }
     }
 
-    private suspend fun execute(command: DeviceCommand, credentials: com.ooro.screenplayer.model.DeviceCredentials) { when (command.type.uppercase()) { "REFRESH_MANIFEST", "SYNC_MANIFEST" -> refreshManifest(credentials); "HEALTH_CHECK" -> Unit; "WAKE" -> if (!ScreenPowerController.wake(context)) error("screen wake failed"); "SLEEP" -> if (!ScreenPowerController.sleep(context)) throw UnsupportedOperationException("sleep requires Android Device Owner management"); "CLEAR_CACHE", "CLEAR_UNUSED_CACHE" -> { AssetManager(context).clear(); refreshManifest(credentials) }; "UNPAIR" -> Unit; else -> throw UnsupportedOperationException("Unsupported command: ${command.type}") } }
-    private suspend fun refreshManifest(credentials: com.ooro.screenplayer.model.DeviceCredentials) { val db = OoroDatabase.get(context); val assets = AssetManager(context); val manifest = api.manifest(credentials); val receivedAt = Instant.now(); check(com.ooro.screenplayer.manifestIsAuthorizedAt(manifest, receivedAt)) { "manifest authorization is missing or expired" }; val required = manifest.items.filter { it.url.isNotBlank() }; val cached = required.mapNotNull { assets.ensure(it) }; manifest.sponsoredItem?.let { sponsor -> runCatching { assets.ensure(sponsor) } }; if (!com.ooro.screenplayer.canCommitManifestResponse(manifest, required.size, cached.size, Instant.now())) error("manifest is expired or required assets are unavailable"); db.manifestDao().put(ManifestEntity(version = manifest.version, timezone = manifest.timezone, validUntil = manifest.validUntil?.toString(), json = ManifestCodec.encode(manifest))); ManifestRefreshBus.request() }
+    /** Called only when the restart command's marker survives into this resumed Activity. */
+    suspend fun confirmRestartResumed(commandId: String?) {
+        if (commandId.isNullOrBlank() || !commandIdIsValid(commandId)) return
+        val credentials = store.credentials() ?: return
+        val receipt = receipts.get(commandId) ?: return
+        if (receipt.deviceId != credentials.deviceId || receipt.phase != CommandReceiptPhase.WAITING_RESUME) return
+        val now = Instant.now()
+        val result = if (commandIsExpired(receipt.expiresAt, now)) {
+            failure(receipt, "FAILED", "COMMAND_EXPIRED", "Command expired before the player resumed")
+        } else {
+            CommandResult(commandId, credentials.deviceId, "SUCCEEDED", receipt.updatedAt.toInstant(), receipt.updatedAt.toInstant(), now)
+        }
+        finish(credentials, receipt, result)
+    }
+
+    private suspend fun finish(credentials: DeviceCredentials, receipt: CommandReceipt, result: CommandResult) {
+        val pending = receipt.copy(phase = CommandReceiptPhase.ACK_PENDING, result = result, updatedAt = System.currentTimeMillis())
+        receipts.put(pending)
+        acknowledge(credentials, pending, result)
+    }
+
+    private suspend fun acknowledge(credentials: DeviceCredentials, receipt: CommandReceipt, result: CommandResult) {
+        if (receipt.commandType == "UNPAIR" && result.receivedAt.toEpochMilli() < store.credentialsSavedAt()) return
+        if (store.credentials() != credentials) return
+        val credentialSavedAt = store.credentialsSavedAt()
+        try {
+            if (receipt.commandType == "UNPAIR" && result.status == "SUCCEEDED") UnpairPendingBus.request()
+            if (receipt.commandType == "UNPAIR" && result.status == "SUCCEEDED" && store.confirmedUnpairCommandId() != receipt.commandId && !store.beginAuthorizationRevocation(forUnpair = true, unpairCommandId = receipt.commandId)) throw IllegalStateException("authorization revocation marker could not be persisted")
+            api.acknowledgeCommand(credentials, result)
+            receipts.put(receipt.copy(phase = CommandReceiptPhase.ACKED, result = result, updatedAt = System.currentTimeMillis()))
+            if (receipt.commandType == "UNPAIR" && result.status == "SUCCEEDED") {
+                val cleanup = retryAuthorizationRevocation(store) { OoroDatabase.get(context).manifestDao().invalidateAuthorization() }
+                if (cleanup is AuthorizationRevocationAttempt.Pending) Log.w("OoroScreen", "unpair acknowledged; cached authorization remains blocked until cleanup succeeds")
+                store.clearIfCurrent(credentials, credentialSavedAt)
+                ManifestRefreshBus.request()
+            }
+            Log.i("OoroScreen", "command acknowledged type=${result.status} commandId=${result.commandId}")
+        } catch (error: Exception) {
+            Log.w("OoroScreen", "command acknowledgement retry pending commandId=${result.commandId}", error)
+        }
+    }
+
+    private fun failure(receipt: CommandReceipt, status: String, code: String, message: String): CommandResult {
+        val receivedAt = receipt.updatedAt.takeIf { it > 0 }?.toInstant() ?: Instant.now()
+        val startedAt = receipt.updatedAt.takeIf { receipt.phase in setOf(CommandReceiptPhase.RUNNING, CommandReceiptPhase.WAITING_RESUME) }?.toInstant()
+        return CommandResult(receipt.commandId, receipt.deviceId, status, receivedAt, startedAt, Instant.now(), code, sanitizedCommandError(message))
+    }
+
+    private suspend fun execute(type: String, credentials: DeviceCredentials) {
+        when (type.uppercase()) {
+            "REFRESH_MANIFEST", "SYNC_MANIFEST" -> refreshManifest(credentials)
+            "HEALTH_CHECK" -> Unit
+            // The command acknowledgement is the server's unpair transaction;
+            // calling /unpair first would revoke the token before that ack.
+            "UNPAIR" -> Unit
+            "RESTART_PLAYER", "RESTART_APP" -> error("restart must use the resume acknowledgement path")
+            else -> throw UnsupportedOperationException("Unsupported command")
+        }
+    }
+
+    private suspend fun refreshManifest(credentials: DeviceCredentials) {
+        val db = OoroDatabase.get(context)
+        val assets = AssetManager(context)
+        val manifest = api.manifest(credentials)
+        val receivedElapsed = SystemClock.elapsedRealtime()
+        val bootCount = runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrNull()
+        check(manifest.screenId == credentials.screenId) { "manifest is assigned to a different screen" }
+        val authorization = com.ooro.screenplayer.issueOfflineAuthorization(credentials.screenId, manifest.generatedAt, manifest.validUntil, manifest.authenticatedServerTime, receivedElapsed, bootCount)
+            ?: error("authenticated offline authorization lease is missing, expired, or invalid")
+        val previousEntity = db.manifestDao().active()?.takeIf { it.authorizationScreenId == credentials.screenId }
+        val previousServerTime = previousEntity?.authorizationServerTimeUtcMillis
+        check(com.ooro.screenplayer.serverTimeDoesNotRollback(previousServerTime, authorization.serverTimeUtcMillis)) { "authenticated server time moved backwards; previous authorization retained" }
+        val required = manifest.items.filter { it.url.isNotBlank() }
+        val cached = required.mapNotNull { assets.ensure(it) }
+        manifest.sponsoredItem?.let { sponsor -> runCatching { assets.ensure(sponsor) } }
+        check(com.ooro.screenplayer.canCommitDownloadedManifest(required.size, cached.size)) { "required assets are unavailable" }
+        check(com.ooro.screenplayer.offlineAuthorizationRemainingMillis(authorization, credentials.screenId, SystemClock.elapsedRealtime(), runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrNull()) > 0L) { "manifest authorization expired while assets were prepared" }
+        db.withTransaction {
+            (manifest.items + listOfNotNull(manifest.sponsoredItem)).mapNotNull { it.deliveryQuota }.distinctBy { it.id }.forEach { quota ->
+                val campaignId = manifest.items.firstOrNull { it.deliveryQuota?.id == quota.id }?.campaignId ?: manifest.sponsoredItem?.takeIf { it.deliveryQuota?.id == quota.id }?.campaignId.orEmpty()
+                db.deliveryQuotaDao().mergeIncoming(com.ooro.screenplayer.data.DeliveryQuotaEntity(quota.id, campaignId, quota.revision, quota.remainingPlays, quota.unlimited))
+            }
+            db.manifestDao().put(ManifestEntity(version = manifest.version, timezone = manifest.timezone, validUntil = manifest.validUntil?.toString(), json = com.ooro.screenplayer.api.ManifestCodec.encode(manifest), authorizationReceivedElapsedMillis = authorization.receivedElapsedMillis, authorizationBootCount = authorization.bootCount, authorizationDurationMillis = authorization.durationMillis, authorizationScreenId = authorization.screenId, authorizationServerTimeUtcMillis = authorization.serverTimeUtcMillis))
+        }
+        recordManifestSync(context)
+        ManifestRefreshBus.request()
+    }
+
+    private suspend fun invalidateAuthorizationAfterConfirmedUnpair() {
+        if (!store.confirmedUnpairPending() && !store.beginAuthorizationRevocation(forUnpair = true)) return
+        retryAuthorizationRevocation(store) { OoroDatabase.get(context).manifestDao().invalidateAuthorization() }
+    }
+
+    companion object { private val processingMutex = Mutex() }
 }
+
+private fun Long.toInstant(): Instant = Instant.ofEpochMilli(this)

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
 import android.location.LocationListener
+import android.os.Bundle
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -23,29 +24,11 @@ object LocationCadence { fun heartbeatIntervalMs(speedMps: Double?): Long = if (
 class LocationReporter(private val context: Context) {
     @Volatile private var cached: LocationSnapshot? = null
     @Volatile private var started = false
-    internal val listener = object : LocationListener {
-        override fun onLocationChanged(value: Location) {
-            Log.d("OoroScreen", "LOCATION_CALLBACK_RECEIVED accuracyBucket=${accuracyBucket(value.accuracy)}")
-            LocationSnapshots.fromLocation(value)?.let { snapshot ->
-                cached = snapshot
-                Log.d("OoroScreen", "LOCATION_SNAPSHOT_UPDATED snapshotAvailable=true locationAgeSeconds=${ageSeconds(snapshot.occurredAt)}")
-            }
-        }
-
-        override fun onProviderEnabled(provider: String) {
-            Log.d("OoroScreen", "LOCATION_PROVIDER_ENABLED")
-        }
-
-        override fun onProviderDisabled(provider: String) {
-            // Android 10 still invokes this abstract interface method when a
-            // provider disappears (including network changes). Keep it explicit
-            // so the callback cannot crash the player process.
-            Log.d("OoroScreen", "LOCATION_PROVIDER_DISABLED")
-        }
-
-        @Suppress("DEPRECATION")
-        override fun onStatusChanged(provider: String, status: Int, extras: android.os.Bundle?) {
-            Log.d("OoroScreen", "LOCATION_PROVIDER_STATUS_CHANGED")
+    internal val listener = createLocationListener { value ->
+        Log.d("OoroScreen", "LOCATION_CALLBACK_RECEIVED accuracyBucket=${accuracyBucket(value.accuracy)}")
+        LocationSnapshots.fromLocation(value)?.let { snapshot ->
+            cached = snapshot
+            Log.d("OoroScreen", "LOCATION_SNAPSHOT_UPDATED snapshotAvailable=true locationAgeSeconds=${ageSeconds(cached!!.occurredAt)}")
         }
     }
     fun start() {
@@ -53,7 +36,10 @@ class LocationReporter(private val context: Context) {
         if (started) return
         started = true
         val manager = context.getSystemService(LocationManager::class.java)
-        manager.getProviders(true).filter { it == LocationManager.GPS_PROVIDER || it == LocationManager.NETWORK_PROVIDER }.forEach { provider -> runCatching { manager.requestLocationUpdates(provider, 10_000L, 75f, listener, Looper.getMainLooper()) } }
+        // Keep location fresh while the screen is parked. A large distance
+        // threshold left the portal showing an old point indefinitely when a
+        // display stayed in one place.
+        manager.getProviders(true).filter { it == LocationManager.GPS_PROVIDER || it == LocationManager.NETWORK_PROVIDER }.forEach { provider -> runCatching { manager.requestLocationUpdates(provider, 30_000L, 0f, listener, Looper.getMainLooper()) } }
         cached = latest()
         Log.d("OoroScreen", "LOCATION_REPORTER_STARTED snapshotAvailable=${cached != null}")
     }
@@ -67,7 +53,23 @@ class LocationReporter(private val context: Context) {
             Log.d("OoroScreen", "LOCATION_SNAPSHOT_UPDATED snapshotAvailable=true locationAgeSeconds=${ageSeconds(it.occurredAt)}")
         }
     }
-    fun current(): LocationSnapshot? = cached ?: latest().also { snapshot -> Log.d("OoroScreen", "LOCATION_CURRENT snapshotAvailable=${snapshot != null}") }
+    fun current(): LocationSnapshot? {
+        val now = System.currentTimeMillis()
+        val value = cached
+        if (value != null && now - value.occurredAt in 0..60_000L) return value
+        return latest().also { snapshot -> Log.d("OoroScreen", "LOCATION_CURRENT snapshotAvailable=${snapshot != null}") }
+    }
     private fun accuracyBucket(value: Float) = when { !value.isFinite() || value < 0f -> "invalid"; value < 20f -> "<20m"; value < 100f -> "20-100m"; else -> ">=100m" }
     private fun ageSeconds(occurredAt: Long) = ((System.currentTimeMillis() - occurredAt).coerceAtLeast(0L) / 1000L)
+}
+
+/** Android 10 still invokes these callbacks as abstract interface methods. A Kotlin SAM
+ * lambda only implements onLocationChanged and can crash the whole player with
+ * AbstractMethodError when a provider is disabled during boot or network loss. */
+internal fun createLocationListener(onLocation: (Location) -> Unit): LocationListener = object : LocationListener {
+    override fun onLocationChanged(location: Location) = onLocation(location)
+    @Suppress("DEPRECATION")
+    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+    override fun onProviderEnabled(provider: String) = Unit
+    override fun onProviderDisabled(provider: String) = Unit
 }

@@ -4,16 +4,18 @@
 package com.ooro.screenplayer
 
 import android.Manifest
-import android.content.BroadcastReceiver
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.util.LruCache
 import android.os.SystemClock
 import android.content.Intent
+import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import android.net.Uri
 import android.provider.Settings
 import android.view.WindowManager
+import android.view.LayoutInflater
+import android.view.TextureView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -37,18 +39,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -69,23 +67,15 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.media3.ui.PlayerView
 import android.util.Log
-import android.os.Handler
-import android.os.Looper
-import java.util.concurrent.atomic.AtomicBoolean
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatWriter
 import com.ooro.screenplayer.kiosk.OoroDeviceAdminReceiver
-import com.ooro.screenplayer.kiosk.readKioskRuntimeStatus
 import com.ooro.screenplayer.model.*
 import com.ooro.screenplayer.player.Media3CreativePlayer
-import com.ooro.screenplayer.player.FirstFrameState
-import com.ooro.screenplayer.player.keepsVideoPlaceholderVisible
-import com.ooro.screenplayer.player.keepsImagePlaceholderVisible
-import com.ooro.screenplayer.player.CreativeHandoffController
+import com.ooro.screenplayer.player.BrandedQrOfferCard
 import com.ooro.screenplayer.player.CreativeScaleBehavior
 import com.ooro.screenplayer.player.creativeScaleBehavior
 import com.ooro.screenplayer.player.decodeCreativeImage
@@ -93,6 +83,8 @@ import com.ooro.screenplayer.player.fittedContentBounds
 import com.ooro.screenplayer.player.usesSidebar80
 import com.ooro.screenplayer.player.usesSponsoredLayout
 import com.ooro.screenplayer.player.shouldRenderNewsTicker
+import com.ooro.screenplayer.player.threeZoneQrSupported
+import com.ooro.screenplayer.player.ThreeZoneResolutionNotice
 import com.ooro.screenplayer.player.PresentationPreference
 import com.ooro.screenplayer.player.PresentationPreferenceStore
 import com.ooro.screenplayer.player.geometryContractVersion
@@ -103,6 +95,7 @@ import com.ooro.screenplayer.layoutstudio.LayoutStudioInterpreter
 import com.ooro.screenplayer.layoutstudio.LayoutStudioRenderer
 import com.ooro.screenplayer.layoutstudio.LayoutStudioZone
 import com.ooro.screenplayer.layoutstudio.resolveCustomWidgetContent
+import com.ooro.screenplayer.map.ConfiguredMapStyleProvider
 import org.maplibre.android.annotations.Marker
 import org.maplibre.android.annotations.MarkerOptions
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -112,9 +105,7 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
 import kotlinx.coroutines.flow.flowOf
-import java.time.Duration
 import java.time.Instant
-import java.time.ZoneId
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -125,12 +116,8 @@ class MainActivity : ComponentActivity() {
     private val locationPermissionRequestGate = LocationPermissionRequestGate()
     private lateinit var permissionHistory: LocationPermissionHistory
     private lateinit var presentationPreferenceStore: PresentationPreferenceStore
+    private var clockChangeReceiver: BroadcastReceiver? = null
     private var presentationPreference by mutableStateOf(PresentationPreference.AUTO_FROM_MANIFEST)
-    private val scheduleTimeChangeReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: android.content.Context?, intent: Intent?) {
-            vm.onSystemClockChanged(intent?.action)
-        }
-    }
     private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         locationPermissionRequestGate.complete()
         if (result.values.any { it }) permissionHistory.recordGranted() else permissionHistory.recordDenied()
@@ -142,12 +129,16 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(state: android.os.Bundle?) {
         super.onCreate(state)
-        Log.i("OoroScreen", "activity created elapsedRealtimeMs=${android.os.SystemClock.elapsedRealtime()}")
-        // Start cached manifest restoration before the rest of Activity setup. On
-        // cold boot, kiosk/permission/preference initialization can consume much
-        // of the first-frame budget even though no network work is needed to show
-        // a valid cached creative.
-        val startupViewModel = vm
+        val clockFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_DATE_CHANGED)
+        }
+        clockChangeReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: Intent?) {
+                vm.onDeviceClockChanged(intent?.action)
+            }
+        }.also { androidx.core.content.ContextCompat.registerReceiver(this, it, clockFilter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED) }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enterFullscreen()
         OoroDeviceAdminReceiver.initialize(this, this)
@@ -155,10 +146,9 @@ class MainActivity : ComponentActivity() {
         refreshLocationState()
         presentationPreferenceStore = PresentationPreferenceStore(this)
         presentationPreference = presentationPreferenceStore.read()
-        Log.i("OoroScreen", "activity startup viewmodel ready elapsedRealtimeMs=${android.os.SystemClock.elapsedRealtime()}")
         setContent {
             OoroTheme {
-                Root(startupViewModel, locationPermissionGranted, locationPermissionMessage, locationPermissionState, ::requestLocationPermission, ::openAppSettings, presentationPreference) { selected ->
+                Root(vm, locationPermissionGranted, locationPermissionMessage, locationPermissionState, ::requestLocationPermission, ::openAppSettings, presentationPreference) { selected ->
                     presentationPreferenceStore.write(selected)
                     presentationPreference = selected
                 }
@@ -167,11 +157,8 @@ class MainActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
-        vm.onSystemClockChanged()
-        val resumedAt = android.os.SystemClock.elapsedRealtime()
-        RuntimeDiagnostics.markActivityResumed(resumedAt)
-        Log.i("OoroScreen", "activity resumed elapsedRealtimeMs=$resumedAt")
-        vm.playerActivityResumed(intent?.getStringExtra(com.ooro.screenplayer.sync.RESTART_PLAYER_COMMAND_EXTRA))
+        vm.onActivityResumed(intent?.getStringExtra(com.ooro.screenplayer.sync.RESTART_RESUME_EXTRA))
+        intent?.removeExtra(com.ooro.screenplayer.sync.RESTART_RESUME_EXTRA)
         if (::permissionHistory.isInitialized) {
             val previous = locationPermissionGranted
             refreshLocationState()
@@ -181,23 +168,14 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onStart() {
-        super.onStart()
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_TIME_CHANGED)
-            addAction(Intent.ACTION_DATE_CHANGED)
-            addAction(Intent.ACTION_TIMEZONE_CHANGED)
-        }
-        ContextCompat.registerReceiver(this, scheduleTimeChangeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-    }
-    override fun onStop() {
-        runCatching { unregisterReceiver(scheduleTimeChangeReceiver) }
-        super.onStop()
+    override fun onDestroy() {
+        clockChangeReceiver?.let { receiver -> runCatching { unregisterReceiver(receiver) } }
+        clockChangeReceiver = null
+        super.onDestroy()
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        vm.playerActivityResumed(intent.getStringExtra(com.ooro.screenplayer.sync.RESTART_PLAYER_COMMAND_EXTRA))
     }
     private fun hasLocationPermission() = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     private fun refreshLocationState() {
@@ -264,7 +242,7 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     colorScheme = darkColorScheme(primary = Yellow, onPrimary = Color(0xFF111316), background = Color(0xFF080A0D), onBackground = Color.White, surface = Panel, onSurface = Color.White, surfaceVariant = PanelRaised, onSurfaceVariant = Muted),
     content = content
 )
-@Composable private fun Root(vm: ScreenViewModel, locationGranted: Boolean, locationMessage: String?, locationState: OptionalLocationState, onRequestLocation: () -> Unit, onOpenAppSettings: () -> Unit, presentationPreference: PresentationPreference, onPresentationPreferenceChanged: (PresentationPreference) -> Unit) { SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.ROOT_COMPOSITION) }; val state by vm.state.collectAsState(); LaunchedEffect(state) { Log.i("OoroScreen", "root state=${state::class.simpleName} elapsedRealtimeMs=${android.os.SystemClock.elapsedRealtime()}") }; var taps by remember { mutableIntStateOf(0) }; var lastTap by remember { mutableLongStateOf(0L) }; Box(Modifier.fillMaxSize()) { when (state) { ScreenState.Preparing -> Message("Preparing screen…"); is ScreenState.Setup -> { val setup = state as ScreenState.Setup; Setup(vm, setup.message, setup.repair, locationGranted, locationMessage) }; is ScreenState.AuthRecovery -> AuthRecovery(vm, state as ScreenState.AuthRecovery, presentationPreference); is ScreenState.Player -> Player(vm, (state as ScreenState.Player).manifest, presentationPreference = presentationPreference); is ScreenState.Admin -> Admin(vm, (state as ScreenState.Admin).manifest, locationGranted, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged) }; Box(Modifier.size(96.dp).align(Alignment.TopStart).pointerInput(Unit) { detectTapGestures { val now = System.currentTimeMillis(); taps = if (now - lastTap < 2_500) taps + 1 else 1; lastTap = now; if (taps >= 7) { taps = 0; vm.showAdmin() } } }) } }
+@Composable private fun Root(vm: ScreenViewModel, locationGranted: Boolean, locationMessage: String?, locationState: OptionalLocationState, onRequestLocation: () -> Unit, onOpenAppSettings: () -> Unit, presentationPreference: PresentationPreference, onPresentationPreferenceChanged: (PresentationPreference) -> Unit) { SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.ROOT_COMPOSITION) }; val state by vm.state.collectAsState(); var taps by remember { mutableIntStateOf(0) }; var lastTap by remember { mutableLongStateOf(0L) }; Box(Modifier.fillMaxSize()) { when (state) { ScreenState.Preparing -> Message("Preparing screen…"); is ScreenState.Setup -> { val setup = state as ScreenState.Setup; Setup(vm, setup.message, setup.repair, locationGranted, locationMessage) }; is ScreenState.AuthRecovery -> AuthRecovery(vm, state as ScreenState.AuthRecovery, presentationPreference); is ScreenState.Player -> Player(vm, (state as ScreenState.Player).manifest, presentationPreference = presentationPreference); is ScreenState.Admin -> Admin(vm, (state as ScreenState.Admin).manifest, locationGranted, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged) }; Box(Modifier.size(96.dp).align(Alignment.TopStart).pointerInput(Unit) { detectTapGestures { val now = System.currentTimeMillis(); taps = if (now - lastTap < 2_500) taps + 1 else 1; lastTap = now; if (taps >= 7) { taps = 0; vm.showAdmin() } } }) } }
 @Composable private fun Message(text: String) { Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { Text("OORO\n$text", color = Color.White, fontSize = 28.sp) } }
 @Composable private fun Setup(vm: ScreenViewModel, message: String?, repair: Boolean = false, locationGranted: Boolean, locationMessage: String?) {
     var code by remember { mutableStateOf("") }
@@ -287,7 +265,7 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
                 Text("Connect this player to the screen already registered in your OORO workspace.", color = Muted, fontSize = 16.sp, lineHeight = 23.sp, modifier = Modifier.padding(top = 9.dp))
                 Spacer(Modifier.height(25.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SetupStep("01", "One-time code")
+                    SetupStep("01", "Screen recovery code")
                     SetupStep("02", "Secure pairing")
                     SetupStep("03", "Content sync")
                 }
@@ -297,9 +275,9 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
             }
             TechnicianCard(Modifier.weight(1f).padding(end = 24.dp), containerColor = Panel) {
                 Text("PAIR A DISPLAY", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
-                Text("Use an authorized one-time code", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 5.dp))
-                Text("Request a code from your OORO administrator. This screen keeps its registered identity after pairing.", color = Muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 4.dp, bottom = 16.dp))
-                OutlinedTextField(code, { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' }.take(32) }, label = { Text("One-time pairing code") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii), modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).semantics { contentDescription = "One-time pairing code" }, enabled = !pairing)
+                Text("Use the screen's recovery code", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 5.dp))
+                Text("Use this screen's code from Admin > Screens. The same code reconnects this display after reinstall.", color = Muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 4.dp, bottom = 16.dp))
+                OutlinedTextField(code, { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' }.take(32) }, label = { Text("Screen recovery code") }, singleLine = true, modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).semantics { contentDescription = "Screen recovery code" }, enabled = !pairing)
                 message?.let { SetupMessage(it) }
                 Button({ vm.pair(code) }, enabled = !pairing && code.isNotBlank(), modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(top = 12.dp)) { Text(if (pairing) "CONNECTING…" else if (repair) "CONTINUE REPAIR" else "CONNECT DISPLAY") }
                 Text("Pairing does not grant optional location access.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 12.dp))
@@ -307,9 +285,9 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
         } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center) {
             Text("OORO", color = Yellow, fontSize = 42.sp, fontWeight = FontWeight.Bold)
             Text(if (repair) "Repair this screen" else "Connect your display", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-            Text("Location is optional. Pairing and advertising playback work without it.", color = Color(0xFFB6C0CA), fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp))
+            Text("Use this screen's persistent recovery code from Admin > Screens. If offline, keep the same code and retry when internet is restored. Location is optional.", color = Color(0xFFB6C0CA), fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp))
             TechnicianCard {
-                OutlinedTextField(code, { code = it.uppercase().filter(Char::isLetterOrDigit).take(32) }, label = { Text("Pairing code") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii), modifier = Modifier.fillMaxWidth(), enabled = !pairing)
+                OutlinedTextField(code, { code = it.uppercase().take(32) }, label = { Text("Screen recovery code") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !pairing)
                 message?.let { Text(it, color = Color(0xFFFFC46B), fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
                 Button({ vm.pair(code) }, enabled = !pairing && code.isNotBlank(), modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(if (pairing) "CONNECTING…" else "CONNECT") }
             }
@@ -360,75 +338,55 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     val presentationItem by (vm?.currentCreative ?: flowOf<ManifestItem?>(null)).collectAsState(initial = null)
     val previewVerifiedIds = remember(preview?.itemId, preview?.sponsoredItemId) { setOfNotNull(preview?.itemId, preview?.sponsoredItemId) }
     val verifiedAssetFlow = vm?.verifiedAssetIds ?: remember(previewVerifiedIds) { flowOf(previewVerifiedIds) }
-    // Seed Compose from the ViewModel snapshot. An empty initial value here briefly
-    // made the full-screen empty fallback win even after cached startup had verified
-    // and selected its first offline creative.
-    val verifiedAssetIds by verifiedAssetFlow.collectAsState(initial = vm?.verifiedAssetIds?.value ?: previewVerifiedIds)
-    val scheduleEligibilityRevision by (vm?.scheduleEligibilityRevision ?: remember { flowOf(0L) }).collectAsState(
-        initial = vm?.scheduleEligibilityRevision?.value ?: 0L,
-    )
+    val verifiedAssetIds by verifiedAssetFlow.collectAsState(initial = previewVerifiedIds)
+    val cachedPlaybackFlow = vm?.cachedPlaybackAllowed ?: remember { flowOf(false) }
+    val cachedPlaybackAllowed by cachedPlaybackFlow.collectAsState(initial = false)
+    val authorizationFlow = vm?.authorizationValid ?: remember { flowOf(preview != null) }
+    val authorizationValid by authorizationFlow.collectAsState(initial = preview != null)
+    val diagnosticFlow = vm?.diagnostic ?: remember { flowOf("") }
+    val playerDiagnostic by diagnosticFlow.collectAsState(initial = "")
     val pairedScreenIdFlow = vm?.pairedScreenId ?: remember(preview, manifest.screenId) { flowOf(manifest.screenId.takeIf { preview != null }) }
-    val pairedScreenId by pairedScreenIdFlow.collectAsState(initial = vm?.pairedScreenId?.value ?: manifest.screenId.takeIf { preview != null })
-    var manifestExpired by remember(manifest.version, manifest.validUntil) {
-        mutableStateOf(!manifestIsAuthorizedAt(manifest, Instant.now()))
+    val pairedScreenId by pairedScreenIdFlow.collectAsState(initial = manifest.screenId.takeIf { preview != null })
+    // Local editor/render previews have no authenticated server clock. Use current local
+    // time for synthetic preview fixtures; production playback still uses the trusted VM clock.
+    val scheduleClockFlow = vm?.scheduleClock ?: remember(preview) { flowOf(if (preview != null) Instant.now() else Instant.EPOCH) }
+    val scheduleClock by scheduleClockFlow.collectAsState(initial = if (preview != null) Instant.now() else Instant.EPOCH)
+    val syncFailureFlow = vm?.manifestSyncFailure ?: remember { flowOf<String?>(null) }
+    val syncFailure by syncFailureFlow.collectAsState(initial = null)
+    val validatedInternetFlow = vm?.validatedInternet ?: remember { flowOf(false) }
+    val validatedInternet by validatedInternetFlow.collectAsState(initial = false)
+    val manifestExpired = preview == null && !authorizationValid
+    val scheduledItem = remember(manifest, playbackOffset, verifiedAssetIds, cachedPlaybackAllowed, scheduleClock, vm) {
+        vm?.currentItem(manifest, playbackOffset, verifiedAssetIds, allowCachedOffline = cachedPlaybackAllowed, now = scheduleClock)
     }
-    var v3SponsorClock by remember(manifest.version) { mutableStateOf(Instant.now()) }
-    LaunchedEffect(manifest.version, manifest.sponsorSlot, manifest.validUntil) {
-        while (true) { kotlinx.coroutines.delay(5_000L); v3SponsorClock = Instant.now() }
-    }
-    LaunchedEffect(manifest.version, manifest.validUntil) {
-        val expiresAt = manifest.validUntil
-        if (expiresAt == null) {
-            manifestExpired = true
-        } else {
-            val remainingMs = Duration.between(Instant.now(), expiresAt).toMillis()
-            if (remainingMs <= 0) manifestExpired = true
-            else { kotlinx.coroutines.delay(remainingMs); manifestExpired = true }
-        }
-    }
-    var primaryScheduleClock by remember(manifest.version) { mutableStateOf(Instant.now()) }
-    LaunchedEffect(scheduleEligibilityRevision) { primaryScheduleClock = Instant.now() }
-    val primaryScheduleZone = remember(manifest.timezone) {
-        runCatching { ZoneId.of(manifest.timezone) }.getOrDefault(ZoneId.of(BuildConfig.DEFAULT_TIMEZONE))
-    }
-    val scheduledItem = remember(manifest, playbackOffset, verifiedAssetIds, vm, primaryScheduleClock, scheduleEligibilityRevision) {
-        vm?.currentItem(manifest, playbackOffset, verifiedAssetIds)
-    }
-    val sponsorCandidate = manifest.sponsoredItem?.takeIf { !manifestExpired && it.id in verifiedAssetIds && it.type == CreativeType.IMAGE }
-    var sponsorClock by remember(manifest.version) { mutableStateOf(Instant.now()) }
-    LaunchedEffect(sponsorCandidate?.id, sponsorCandidate?.startAt, sponsorCandidate?.endAt, sponsorCandidate?.daysOfWeek, sponsorCandidate?.startTime, sponsorCandidate?.endTime, manifest.timezone) {
-        sponsorClock = Instant.now()
-        val item = sponsorCandidate ?: return@LaunchedEffect
-        val zone = runCatching { ZoneId.of(manifest.timezone) }.getOrDefault(ZoneId.of(BuildConfig.DEFAULT_TIMEZONE))
-        while (true) {
-            val boundary = nextScheduleBoundary(item, sponsorClock, zone) ?: return@LaunchedEffect
-            kotlinx.coroutines.delay(Duration.between(sponsorClock, boundary).toMillis().coerceAtLeast(1L))
-            sponsorClock = Instant.now()
-        }
-    }
-    val sponsoredItem = remember(sponsorCandidate, sponsorClock, verifiedAssetIds, manifest.layoutContractVersion, manifest.validUntil) { eligibleSponsoredItem(manifest, sponsorClock, verifiedAssetIds) }
-    val v3SponsorPresentation = remember(manifest, v3SponsorClock, verifiedAssetIds, manifestExpired) {
-        if (manifestExpired) null else manifest.v3SponsorPresentation(verifiedAssetIds, v3SponsorClock)
-    }
-    val v3SponsorItem = v3SponsorPresentation?.item
-    // The local setting affects presentation geometry only. Sponsor eligibility, lease,
-    // schedules, selection and proof attribution continue to use the unmodified manifest.
+    val sponsorCandidate = manifest.sponsoredItem?.takeIf { it.id in verifiedAssetIds && it.type == CreativeType.IMAGE }
+    val sponsoredItem = remember(sponsorCandidate, verifiedAssetIds, manifest.layoutContractVersion, authorizationValid) { if (preview != null || authorizationValid) eligibleSponsoredItem(manifest, scheduleClock, verifiedAssetIds) else null }
+    // The local setting affects presentation geometry only. Accepted manifest state and
+    // explicit per-display quota authorize cached delivery; timestamps are audit metadata.
     val geometryVersion = geometryContractVersion(manifest.layoutContractVersion, manifest.layout, presentationPreference)
     val item = preview?.let { state ->
-        val zone = runCatching { ZoneId.of(manifest.timezone) }.getOrDefault(ZoneId.of(BuildConfig.DEFAULT_TIMEZONE))
-        manifest.items.firstOrNull { it.id == state.itemId && it.isActive(Instant.now(), zone) }
+        manifest.items.firstOrNull { it.id == state.itemId }
     } ?: scheduledItem
-    LaunchedEffect(manifest.version, scheduleEligibilityRevision, manifest.timezone) {
-        while (true) {
-            val now = Instant.now()
-            val boundary = manifest.primaryPlaybackItems(now)
-                .mapNotNull { nextScheduleBoundary(it, now, primaryScheduleZone) }
-                .minOrNull() ?: return@LaunchedEffect
-            kotlinx.coroutines.delay(Duration.between(now, boundary).toMillis().coerceAtLeast(1L))
-            primaryScheduleClock = Instant.now()
+    val fallbackPlaybackMessage = offlineEmptyMessage(
+        manifest = manifest,
+        now = scheduleClock,
+        verifiedItemIds = verifiedAssetIds,
+        allowExpiredCachedManifest = cachedPlaybackAllowed,
+        networkValidated = validatedInternet,
+        syncFailure = syncFailure,
+        paired = pairedScreenId != null,
+        trustedTimeAvailable = authorizationValid || preview != null,
+    )
+    val emptyPlaybackMessage = if (manifestExpired) {
+        playerDiagnostic.takeIf { it.startsWith("Trusted time unavailable:") }
+            ?: fallbackPlaybackMessage
+    } else fallbackPlaybackMessage
+    val displayedOffer = if (preview != null) {
+        item?.takeIf { candidate ->
+            (candidate.startAt == null || !scheduleClock.isBefore(candidate.startAt)) &&
+                (candidate.endAt == null || scheduleClock.isBefore(candidate.endAt))
         }
-    }
-    val displayedOffer = if (preview != null) item else if (manifestExpired) null else presentationItem ?: item
+    } else if (manifestExpired) null else presentationItem ?: item
     val customLayoutParseResult = remember(manifest.layoutStudioContract) {
         manifest.layoutStudioContract?.let { LayoutStudioInterpreter.parse(it) }
     }
@@ -438,22 +396,45 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     val parsedCustomLayout = (customLayoutParseResult as? LayoutParseResult.Valid)?.contract
     // Production rendering requires the contract to arrive inside a device-authenticated,
     // screen-bound manifest. Preview-only callers are isolated and proof-suppressed.
-    val customLayout = parsedCustomLayout?.takeIf { pairedScreenId == manifest.screenId }
+    val runtimeMetrics = LocalContext.current.resources.displayMetrics
+    val threeZoneFitsResolution = threeZoneQrSupported(runtimeMetrics.widthPixels, runtimeMetrics.heightPixels, manifest.layoutConfig.minWidthPx.takeIf { it > 0 } ?: 1280, manifest.layoutConfig.minHeightPx.takeIf { it > 0 } ?: 720)
+    val runtimeFirmwareHash = remember { com.ooro.screenplayer.layoutstudio.MboxLayoutProfile.fingerprintHash(android.os.Build.FINGERPRINT) }
+    val customLayout = parsedCustomLayout?.takeIf { contract ->
+        com.ooro.screenplayer.layoutstudio.MboxLayoutProfile.matchesRuntime(contract, android.os.Build.MODEL, android.os.Build.VERSION.SDK_INT, android.os.Build.SUPPORTED_ABIS.toList(), runtimeMetrics.widthPixels, runtimeMetrics.heightPixels, android.os.Build.HARDWARE, runtimeFirmwareHash) &&
+        pairedScreenId == manifest.screenId && contract.zones.flatMap { it.rotationItems }.all { rotation ->
+            manifest.items.any { item -> item.creativeId == rotation.referenceId && item.id in verifiedAssetIds && item.hasAuthorizedDeliveryQuota && item.isCampaignDateEligibleAt(scheduleClock) }
+        }
+    }
     val rootModifier = if (preview == null) Modifier.fillMaxSize().background(Color.Black).clickable {
         taps++
         if (taps >= 7) { taps = 0; vm?.showAdmin() }
     } else Modifier.fillMaxSize().background(Color.Black).clipToBounds()
     Box(rootModifier) {
-        if (shouldShowFullScreenEmptyFallback(item != null, sponsoredItem != null || v3SponsorItem != null)) {
-            EmptyPlaybackFallback(emptyPlaybackMessage(manifest, verifiedAssetIds, Instant.now()))
+        if (shouldShowFullScreenEmptyFallback(item != null, sponsoredItem != null) && customLayout == null && preview == null) {
+            PrimaryAdRegion(vm, Modifier.fillMaxSize(), null, playbackOffset, preview, emptyPlaybackMessage)
         } else if (customLayout != null) {
-            CustomLayoutPlayer(vm, manifest, customLayout, item, playbackOffset, verifiedAssetIds, pairedScreenId, preview, manifestExpired)
+            CustomLayoutPlayer(vm, manifest, customLayout, item, playbackOffset, verifiedAssetIds, pairedScreenId, preview, manifestExpired, cachedPlaybackAllowed, scheduleClock, emptyPlaybackMessage)
+        } else if (manifest.layout == DisplayLayout.THREE_ZONE_AD_SPONSOR_QR_V1) {
+            if (!threeZoneFitsResolution) {
+                ThreeZoneResolutionNotice(
+                    runtimeMetrics.widthPixels,
+                    runtimeMetrics.heightPixels,
+                    manifest.layoutConfig.minWidthPx.takeIf { it > 0 } ?: 1280,
+                    manifest.layoutConfig.minHeightPx.takeIf { it > 0 } ?: 720,
+                )
+            } else Row(Modifier.fillMaxSize().clipToBounds()) {
+                Box(Modifier.weight(65f).fillMaxHeight().clipToBounds().testTag("three-zone-main")) { PrimaryAdRegion(vm, Modifier.fillMaxSize(), item, playbackOffset, preview, emptyPlaybackMessage) }
+                Column(Modifier.weight(35f).fillMaxHeight().clipToBounds()) {
+                    Box(Modifier.weight(manifest.layoutConfig.qrHeightPercent.coerceIn(70, 80).toFloat()).fillMaxWidth().clipToBounds().testTag("three-zone-qr")) { OfferPanel(displayedOffer, Modifier.fillMaxSize()) }
+                    Box(Modifier.weight(manifest.layoutConfig.sponsoredHeightPercent.coerceIn(20, 30).toFloat()).fillMaxWidth().clipToBounds().testTag("three-zone-sponsored")) { SponsoredAdRegion(vm, sponsoredItem, Modifier.fillMaxSize(), preview?.sponsoredAssetPath) }
+                }
+            }
         } else if (manifest.layout == DisplayLayout.FOUR_ZONE || manifest.layout == DisplayLayout.AD_NAV_OFFER) Row(Modifier.fillMaxSize().clipToBounds()) {
             val adWidth = if (usesSidebar80(manifest.layout, geometryVersion)) 80 else manifest.layoutConfig.safePrimaryWidth
             val sidebarSplit = if (usesSidebar80(manifest.layout, geometryVersion)) 50 else manifest.layoutConfig.safeQrHeight
             Column(Modifier.weight(adWidth.toFloat()).fillMaxHeight().clipToBounds()) {
                 val mainHeight = if (usesSponsoredLayout(manifest.layout, geometryVersion)) 85 else manifest.layoutConfig.safeAdHeight
-                Box(Modifier.weight(mainHeight.toFloat()).fillMaxWidth().clipToBounds().then(if (preview == null) Modifier else Modifier.semantics { contentDescription = "OoroV3Region:main-ad" }.onSizeChanged { Log.i("OoroRenderTest", "region=main-ad boundsPx=${it.width}x${it.height}") })) { PrimaryAdRegion(vm, Modifier.fillMaxSize(), item, playbackOffset, preview, emptyPlaybackMessage(manifest, verifiedAssetIds, Instant.now()), manifestVersion = manifest.version, scheduleTimezoneId = manifest.timezone) }
+                Box(Modifier.weight(mainHeight.toFloat()).fillMaxWidth().clipToBounds().then(if (preview == null) Modifier else Modifier.semantics { contentDescription = "OoroV3Region:main-ad" }.onSizeChanged { Log.i("OoroRenderTest", "region=main-ad boundsPx=${it.width}x${it.height}") })) { PrimaryAdRegion(vm, Modifier.fillMaxSize(), item, playbackOffset, preview, emptyPlaybackMessage) }
                 if (usesSponsoredLayout(manifest.layout, geometryVersion)) {
                     Box(Modifier.weight(15f).fillMaxWidth().clipToBounds().then(if (preview == null) Modifier else Modifier.semantics { contentDescription = "OoroV3Region:sponsored" }.onSizeChanged { Log.i("OoroRenderTest", "region=sponsored boundsPx=${it.width}x${it.height}") })) {
                         SponsoredAdRegion(vm, sponsoredItem, Modifier.fillMaxSize(), preview?.sponsoredAssetPath)
@@ -463,44 +444,15 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
                 }
             }
             Column(Modifier.weight((100 - adWidth).toFloat()).fillMaxHeight().clipToBounds()) {
-                Box(Modifier.weight(sidebarSplit.toFloat()).fillMaxWidth().clipToBounds().then(if (preview == null) Modifier else Modifier.semantics { contentDescription = "OoroV3Region:qr-offer" }.onSizeChanged { Log.i("OoroRenderTest", "region=qr-offer boundsPx=${it.width}x${it.height}") })) {
-                    if (preview == null && manifest.layoutVersion == 3) SponsorSlotRegion(vm, v3SponsorPresentation, Modifier.fillMaxSize(), manifest.version, manifest.timezone)
-                    else OfferPanel(displayedOffer, Modifier.fillMaxSize(), verticalV3 = geometryVersion >= 3)
-                }
+                Box(Modifier.weight(sidebarSplit.toFloat()).fillMaxWidth().clipToBounds().then(if (preview == null) Modifier else Modifier.semantics { contentDescription = "OoroV3Region:qr-offer" }.onSizeChanged { Log.i("OoroRenderTest", "region=qr-offer boundsPx=${it.width}x${it.height}") })) { OfferPanel(displayedOffer, Modifier.fillMaxSize()) }
                 Box(Modifier.weight((100 - sidebarSplit).toFloat()).fillMaxWidth().clipToBounds().then(if (preview == null) Modifier else Modifier.semantics { contentDescription = "OoroV3Region:navigation" }.onSizeChanged { Log.i("OoroRenderTest", "region=navigation boundsPx=${it.width}x${it.height}") })) { NavigationPanel(vm, preview, Modifier.fillMaxSize()) }
             }
         } else if (manifest.layout == DisplayLayout.SPLIT_50_25_25) Row(Modifier.fillMaxSize().clipToBounds()) {
-            Box(Modifier.weight(2f).fillMaxHeight().clipToBounds()) { PrimaryAdRegion(vm, Modifier.fillMaxSize(), item, playbackOffset, preview, emptyPlaybackMessage(manifest, verifiedAssetIds, Instant.now()), manifestVersion = manifest.version, scheduleTimezoneId = manifest.timezone) }
-            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) { NavigationPanel(vm, preview, Modifier.fillMaxSize()) }
-            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) { OfferPanel(displayedOffer, Modifier.fillMaxSize()) }
-        } else PrimaryAdRegion(vm, Modifier.fillMaxSize().clipToBounds(), item, playbackOffset, preview, emptyPlaybackMessage(manifest, verifiedAssetIds, Instant.now()), manifestVersion = manifest.version, scheduleTimezoneId = manifest.timezone)
-    }
-}
-
-/** Avoid mounting native map/video surfaces when no authorized creative is available. */
-internal fun shouldShowFullScreenEmptyFallback(hasPrimaryCreative: Boolean, hasSponsorCreative: Boolean): Boolean =
-    !hasPrimaryCreative && !hasSponsorCreative
-
-@Composable private fun OoroCreativePlaceholder() {
-    Box(Modifier.fillMaxSize().background(Color(0xFF101820)), contentAlignment = Alignment.Center) {
-        Image(
-            painter = painterResource(R.drawable.ooro_logo),
-            contentDescription = "OORO",
-            modifier = Modifier.size(112.dp),
-            contentScale = ContentScale.Fit,
-        )
-    }
-}
-
-@Composable private fun EmptyPlaybackFallback(message: String) {
-    Box(Modifier.fillMaxSize().background(Color(0xFF101820)).padding(32.dp), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text("OORO", color = Yellow, fontSize = 54.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-            Spacer(Modifier.height(18.dp))
-            Text("Screen ready", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(10.dp))
-            Text(message, color = Color(0xFFCFD8DC), fontSize = 20.sp)
-        }
+            Box(Modifier.weight(2f).fillMaxHeight().clipToBounds().testTag("split-main")) { PrimaryAdRegion(vm, Modifier.fillMaxSize(), item, playbackOffset, preview, emptyPlaybackMessage) }
+            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().testTag("split-navigation")) { NavigationPanel(vm, preview, Modifier.fillMaxSize()) }
+            // This is a tall quarter-width column, not the legacy short horizontal offer strip.
+            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().testTag("split-offer")) { OfferPanel(displayedOffer, Modifier.fillMaxSize()) }
+        } else PrimaryAdRegion(vm, Modifier.fillMaxSize().clipToBounds(), item, playbackOffset, preview, emptyPlaybackMessage)
     }
 }
 
@@ -514,12 +466,15 @@ internal fun shouldShowFullScreenEmptyFallback(hasPrimaryCreative: Boolean, hasS
     pairedScreenId: String?,
     preview: PlayerPreviewConfig?,
     manifestExpired: Boolean,
+    cachedPlaybackAllowed: Boolean,
+    scheduleClock: Instant,
+    emptyPlaybackMessage: String,
 ) {
     LayoutStudioRenderer(contract, Modifier.fillMaxSize().background(Color.Black).clipToBounds()) { zone ->
-        val resolved = remember(zone, manifest.version, manifest.validUntil, manifestExpired, pairedScreenId, verifiedAssetIds, currentMainItem?.id) {
-            resolveCustomWidgetContent(zone, manifest, pairedScreenId, verifiedAssetIds, currentMainItem, Instant.now(), authorizationExpired = manifestExpired)
+        val resolved = remember(zone, manifest.version, manifest.validUntil, manifestExpired, pairedScreenId, verifiedAssetIds, currentMainItem?.id, scheduleClock) {
+            resolveCustomWidgetContent(zone, manifest, pairedScreenId, verifiedAssetIds, currentMainItem, scheduleClock, authorizationExpired = manifestExpired, allowCachedOffline = cachedPlaybackAllowed)
         }
-        CustomLayoutZoneContent(vm, zone, resolved, playbackKey, preview, manifest.version, emptyPlaybackMessage(manifest, verifiedAssetIds, Instant.now()), manifest.timezone)
+        CustomLayoutZoneContent(vm, zone, resolved, playbackKey, preview, emptyPlaybackMessage)
     }
 }
 
@@ -529,15 +484,13 @@ internal fun shouldShowFullScreenEmptyFallback(hasPrimaryCreative: Boolean, hasS
     content: CustomWidgetContent,
     playbackKey: Int,
     preview: PlayerPreviewConfig?,
-    manifestVersion: Long,
     emptyMessage: String,
-    scheduleTimezoneId: String,
 ) {
     val fit = if (zone.fit == "CENTER_CROP") FitMode.CENTER_CROP else FitMode.FIT
     when (content) {
         is CustomWidgetContent.MainAd -> PrimaryAdRegion(
             vm, Modifier.fillMaxSize(), content.item, playbackKey, preview,
-            emptyMessage = emptyMessage, recordProof = preview == null, fitModeOverride = fit, manifestVersion = manifestVersion, scheduleTimezoneId = scheduleTimezoneId,
+            emptyMessage = emptyMessage, recordProof = preview == null, fitModeOverride = fit,
         )
         is CustomWidgetContent.Sponsor -> SponsoredAdRegion(
             vm, content.item, Modifier.fillMaxSize(), preview?.assetPaths?.get(content.item.id),
@@ -545,9 +498,9 @@ internal fun shouldShowFullScreenEmptyFallback(hasPrimaryCreative: Boolean, hasS
         )
         is CustomWidgetContent.DecorativeMedia -> PrimaryAdRegion(
             vm, Modifier.fillMaxSize(), content.item, playbackKey, preview,
-            emptyMessage = "Content unavailable", recordProof = false, fitModeOverride = fit, manifestVersion = manifestVersion, scheduleTimezoneId = scheduleTimezoneId,
+            emptyMessage = "Content unavailable", recordProof = false, fitModeOverride = fit,
         )
-        is CustomWidgetContent.Offer -> OfferPanel(content.item, Modifier.fillMaxSize(), verticalV3 = true)
+        is CustomWidgetContent.Offer -> OfferPanel(content.item, Modifier.fillMaxSize())
         is CustomWidgetContent.Text -> Box(Modifier.fillMaxSize().background(Color.Transparent).padding(8.dp), contentAlignment = Alignment.Center) {
             Text(content.value, color = Color.White, fontSize = 20.sp, maxLines = 4, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         }
@@ -596,32 +549,6 @@ internal fun shouldShowFullScreenEmptyFallback(hasPrimaryCreative: Boolean, hasS
     }
 }
 
-/** Renders only the server-authorized V3 reference; campaign SPONSORED playback stays in its own lane. */
-@Composable private fun SponsorSlotRegion(vm: ScreenViewModel?, presentation: com.ooro.screenplayer.model.V3SponsorPresentation?, modifier: Modifier, manifestVersion: Long, scheduleTimezoneId: String) {
-    if (presentation == null || vm == null) {
-        Box(modifier.background(Color(0xFF101418)).clipToBounds().semantics { contentDescription = "V3 sponsor slot neutral fallback" })
-        return
-    }
-    PrimaryAdRegion(vm, modifier, presentation.item, playbackLane = presentation.proofLane, manifestVersion = manifestVersion, scheduleTimezoneId = scheduleTimezoneId)
-}
-
-internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId): Instant? {
-    val candidates = buildList {
-        item.startAt?.takeIf { it.isAfter(now) }?.let(::add)
-        item.endAt?.takeIf { it.isAfter(now) }?.let(::add)
-        if (item.daysOfWeek.isNotEmpty() || item.startTime != null || item.endTime != null) {
-            val localDate = now.atZone(zone).toLocalDate()
-            for (offset in 0..8) {
-                val date = localDate.plusDays(offset.toLong())
-                if (item.daysOfWeek.isNotEmpty()) date.atStartOfDay(zone).toInstant().takeIf { it.isAfter(now) }?.let(::add)
-                item.startTime?.let { date.atTime(it).atZone(zone).toInstant().takeIf { instant -> instant.isAfter(now) }?.let(::add) }
-                item.endTime?.let { date.atTime(it).atZone(zone).toInstant().takeIf { instant -> instant.isAfter(now) }?.let(::add) }
-            }
-        }
-    }
-    return candidates.minOrNull()
-}
-
 @Composable private fun NewsTicker(news: NewsConfig, modifier: Modifier) {
     SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.TICKER_COMPOSITION) }
     val announcements = remember(news.announcements) { news.announcements.sortedWith(compareByDescending<NewsAnnouncement> { it.priority }.thenBy { it.id }) }
@@ -666,135 +593,42 @@ internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId
     }
 }
 
-@Composable private fun PrimaryAdRegion(
-    vm: ScreenViewModel?,
-    modifier: Modifier,
-    selectedItem: ManifestItem?,
-    playbackKey: Int = 0,
-    preview: PlayerPreviewConfig? = null,
-    emptyMessage: String = "No eligible creative",
-    recordProof: Boolean = true,
-    fitModeOverride: FitMode? = null,
-    playbackLane: String = "PRIMARY",
-    manifestVersion: Long = 0L,
-    scheduleTimezoneId: String = BuildConfig.DEFAULT_TIMEZONE,
-) {
-    val handoff = remember { CreativeHandoffController(selectedItem, playbackKey) }
-    var revision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(selectedItem?.id, playbackKey, preview) {
-        handoff.select(selectedItem, playbackKey)
-        revision++
-    }
-    val slots = remember(handoff, revision) { handoff.slots() }
-    val zone = remember(scheduleTimezoneId) {
-        runCatching { ZoneId.of(scheduleTimezoneId) }.getOrDefault(ZoneId.of(BuildConfig.DEFAULT_TIMEZONE))
-    }
-    LaunchedEffect(slots.visible?.slotKey, slots.incoming?.slotKey, zone) {
-        val outgoing = slots.visible ?: return@LaunchedEffect
-        val candidateSlotKey = slots.incoming?.slotKey ?: return@LaunchedEffect
-        while (handoff.slots().incoming?.slotKey == candidateSlotKey) {
-            val now = Instant.now()
-            if (!outgoing.item.isActive(now, zone)) {
-                if (handoff.expireVisible(outgoing.slotKey)) {
-                    Log.i("OoroScreen", "creative handoff outgoing expired before incoming readiness creativeId=${outgoing.item.creativeId}")
-                    revision++
-                }
-                return@LaunchedEffect
-            }
-            val boundary = nextScheduleBoundary(outgoing.item, now, zone) ?: return@LaunchedEffect
-            kotlinx.coroutines.delay(Duration.between(now, boundary).toMillis().coerceAtLeast(1L))
-        }
-    }
-
-    val renderSlots = if (selectedItem == null) emptyList() else
-        listOfNotNull(slots.incoming, slots.visible).distinctBy { it.slotKey }
-    if (renderSlots.isEmpty()) {
-        Box(modifier.background(Color.Black).clipToBounds(), contentAlignment = Alignment.Center) {
-            Text(emptyMessage, color = Color.White, fontSize = 24.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        }
-        return
-    }
-
-    Box(modifier.clipToBounds()) {
-        renderSlots.forEach { slot ->
-            key(slot.slotKey) {
-                val item = slot.item
-                val slotVisible = slots.visible?.slotKey == slot.slotKey || (slots.visible == null && slots.incoming?.slotKey == slot.slotKey)
-                CreativeSlotRegion(
-                    vm = vm,
-                    modifier = Modifier.fillMaxSize().zIndex(if (slotVisible) 1f else 0f),
-                    selectedItem = item,
-                    playbackKey = slot.playbackKey,
-                    preview = preview,
-                    emptyMessage = emptyMessage,
-                    recordProof = recordProof,
-                    fitModeOverride = fitModeOverride,
-                    playbackLane = playbackLane,
-                    manifestVersion = manifestVersion,
-                    isVisible = slotVisible,
-                    onAssetPrepared = {
-                        if (handoff.assetPrepared(slot.slotKey)) {
-                            Log.i("OoroScreen", "creative asset prepared source=${item.type} manifestVersion=$manifestVersion creativeId=${item.creativeId} itemId=${item.id}")
-                            revision++
-                        }
-                    },
-                    onFirstFrameReady = {
-                        if (!item.isActive(Instant.now(), zone)) {
-                            if (handoff.preparationFailed(slot.slotKey) != null) {
-                                Log.i("OoroScreen", "creative handoff candidate expired before ready manifestVersion=$manifestVersion creativeId=${item.creativeId} itemId=${item.id}")
-                                revision++
-                            }
-                        } else {
-                            handoff.firstFrameReady(slot.slotKey)?.let { swap ->
-                                Log.i("OoroScreen", "creative surface swapped outgoingCreativeId=${swap.outgoing?.item?.creativeId ?: "none"} incomingCreativeId=${swap.incoming.item.creativeId} source=${swap.incoming.item.type} manifestVersion=$manifestVersion")
-                                revision++
-                            }
-                        }
-                    },
-                    onPreparationFailed = { reason ->
-                        if (handoff.preparationFailed(slot.slotKey) != null) {
-                            Log.w("OoroScreen", "creative handoff preparation failed source=${item.type} reason=$reason manifestVersion=$manifestVersion creativeId=${item.creativeId}")
-                            vm?.markAssetUnavailable(item.id)
-                            revision++
-                        }
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable private fun CreativeSlotRegion(
-    vm: ScreenViewModel?, modifier: Modifier, selectedItem: ManifestItem?, playbackKey: Int = 0,
-    preview: PlayerPreviewConfig? = null, emptyMessage: String = "No eligible creative", recordProof: Boolean = true,
-    fitModeOverride: FitMode? = null, playbackLane: String = "PRIMARY", manifestVersion: Long = 0L,
-    isVisible: Boolean, onAssetPrepared: () -> Unit, onFirstFrameReady: () -> Unit,
-    onPreparationFailed: (String) -> Unit,
-) {
+@Composable private fun PrimaryAdRegion(vm: ScreenViewModel?, modifier: Modifier, selectedItem: ManifestItem?, playbackKey: Int = 0, preview: PlayerPreviewConfig? = null, emptyMessage: String = "No authorized campaign delivery is available\nCheck approval, campaign state, screen assignment, quota and verified assets.", recordProof: Boolean = true, fitModeOverride: FitMode? = null) {
     SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.AD_COMPOSITION) }
     val item = selectedItem
     val fitMode = fitModeOverride ?: item?.fitMode ?: FitMode.FIT
+    // Keep the last successfully decoded image on screen while the next asset is
+    // resolved and decoded. Otherwise the empty-state copy flashes between ads.
+    var lastReadyImage by remember { mutableStateOf<Pair<androidx.compose.ui.graphics.ImageBitmap, FitMode>?>(null) }
+    LaunchedEffect(item?.id) {
+        if (item == null) {
+            // A brief null selection can happen between playback completion and
+            // the next schedule selection. Keep the outgoing frame for that handoff,
+            // then restore the real empty state if nothing becomes eligible.
+            kotlinx.coroutines.delay(500)
+            lastReadyImage = null
+        }
+    }
     var path by remember(item?.id, playbackKey, preview) { mutableStateOf<String?>(null) }
-    var proofStarted by remember(item?.id, playbackKey) { mutableStateOf(false) }
-    val proofStartedState = rememberUpdatedState(proofStarted)
-    val visibleState = rememberUpdatedState(isVisible)
-    val failureReported = remember(item?.id, playbackKey) { AtomicBoolean(false) }
     LaunchedEffect(item?.id, playbackKey, preview?.itemId, preview?.assetPaths) {
-        val selectionAt = android.os.SystemClock.elapsedRealtime()
-        if (item != null) Log.i("OoroScreen", "creative selected creativeId=${item.creativeId} itemId=${item.id} manifestVersion=$manifestVersion activityResumeDeltaMs=${RuntimeDiagnostics.activityResumeDeltaMs()}")
-        Log.i("OoroScreen", "creative local asset resolution started itemId=${item?.id ?: "none"} activityResumeDeltaMs=${RuntimeDiagnostics.activityResumeDeltaMs()}")
         val resolved = item?.let { preview?.assetPaths?.get(it.id) ?: vm?.localFile(it) }
         path = resolved
-        Log.i("OoroScreen", "creative local asset resolution finished itemId=${item?.id ?: "none"} available=${resolved != null} durationMs=${android.os.SystemClock.elapsedRealtime() - selectionAt} activityResumeDeltaMs=${RuntimeDiagnostics.activityResumeDeltaMs()}")
-        if (item != null && resolved != null) onAssetPrepared()
-        if (item != null && resolved == null && preview == null) onPreparationFailed("VERIFIED_LOCAL_ASSET_UNAVAILABLE")
+        if (item != null && resolved == null && preview == null) vm?.markAssetUnavailable(item.id)
     }
     val measuredBounds = if (preview == null) Modifier else Modifier.onSizeChanged { size ->
         Log.i("OoroRenderTest", "region creativeId=${item?.creativeId} boundsPx=${size.width}x${size.height} fit=${item?.fitMode}")
     }
     Box(modifier.background(Color.Black).clipToBounds().then(measuredBounds), contentAlignment = Alignment.Center) {
-        if (item == null) Text(emptyMessage, color = Color.White, fontSize = 24.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        else if (path == null) OoroCreativePlaceholder()
+        if (item == null) {
+            val retained = lastReadyImage
+            if (retained != null) Image(retained.first, "OORO creative", Modifier.fillMaxSize().clipToBounds(), contentScale = retained.second.toContentScale())
+            else Text(emptyMessage, color = Color.White, fontSize = 24.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+        else if (path == null) {
+            val retained = lastReadyImage
+            if (retained != null) Image(retained.first, "OORO creative", Modifier.fillMaxSize().clipToBounds(), contentScale = retained.second.toContentScale())
+            else CreativeLoadPlaceholder("Verifying cached creative…", "creative-cache-pending")
+        }
         else if (item.type == CreativeType.IMAGE) {
             if (path != null) BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
                 val density = androidx.compose.ui.platform.LocalDensity.current
@@ -803,8 +637,6 @@ internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId
                 val decodeKey = remember(path, widthPx, heightPx) { CreativeImageDecodeKey(path!!, widthPx, heightPx) }
                 val bitmapState = remember(decodeKey) { mutableStateOf<Bitmap?>(null) }
                 val doneState = remember(decodeKey) { mutableStateOf(false) }
-                var imageFrameRendered by remember(decodeKey) { mutableStateOf(false) }
-                val imageFrameReported = remember(decodeKey) { AtomicBoolean(false) }
                 val bitmap = bitmapState.value
                 LaunchedEffect(decodeKey) {
                     bitmapState.value = null; doneState.value = false
@@ -820,90 +652,75 @@ internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId
                 // Compose may draw a retained display list after disposal. Recycling the
                 // bitmap synchronously can crash that frame; allow the bitmap to be GC'd.
                 val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
-                LaunchedEffect(item.id, playbackKey, path, widthPx, heightPx, imageFrameRendered, isVisible, recordProof) {
+                if (imageBitmap != null) SideEffect {
+                    if (lastReadyImage?.first !== imageBitmap || lastReadyImage?.second != fitMode) {
+                        lastReadyImage = imageBitmap to fitMode
+                    }
+                }
+                LaunchedEffect(item.id, playbackKey, path, widthPx, heightPx) {
                     val loaded = snapshotFlow { bitmapState.value to doneState.value }.first { it.first != null || it.second }
                     if (preview == null) {
                         if (loaded.first == null) {
-                            Log.w("OoroScreen", "creative image render failed manifestVersion=$manifestVersion creativeId=${item.creativeId} itemId=${item.id} activityResumeDeltaMs=${RuntimeDiagnostics.activityResumeDeltaMs()}")
-                            if (failureReported.compareAndSet(false, true)) onPreparationFailed("IMAGE_DECODE_FAILED")
-                        } else if (imageFrameRendered && isVisible && recordProof && !proofStarted) {
-                            proofStarted = true
-                            Log.i("OoroScreen", "creative proof started source=IMAGE lane=$playbackLane manifestVersion=$manifestVersion creativeId=${item.creativeId} itemId=${item.id}")
-                            vm?.creativeStarted(item, playbackLane)
+                            // An undecodable cached file was never rendered. Exclude it from
+                            // this process's verified set and do not create a playback proof.
+                            vm?.markAssetUnavailable(item.id)
+                        } else if (recordProof) {
+                            vm?.creativeStarted(item)
                             kotlinx.coroutines.delay(item.durationSeconds * 1000L)
-                            vm?.creativeFinished(item, item.durationSeconds * 1000L, true, playbackLane = playbackLane)
+                            vm?.creativeFinished(item, item.durationSeconds * 1000L, true)
                         }
                     }
                 }
-                if (imageBitmap != null) {
-                    Image(
-                    imageBitmap, "OORO creative", Modifier.fillMaxSize().clipToBounds().drawWithContent {
-                        drawContent()
-                        if (imageFrameReported.compareAndSet(false, true)) Handler(Looper.getMainLooper()).post {
-                            imageFrameRendered = true
-                            val firstAfterResume = RuntimeDiagnostics.markFirstVisibleFrameForActivity()
-                            val activityDelta = RuntimeDiagnostics.activityResumeDeltaMs()
-                            Log.i("OoroScreen", "visible frame rendered source=IMAGE startupFirstFrame=$firstAfterResume manifestVersion=$manifestVersion creativeId=${item.creativeId} itemId=${item.id} activityResumeDeltaMs=$activityDelta")
-                            Log.i("OoroScreen", "creative first frame ready source=IMAGE manifestVersion=$manifestVersion creativeId=${item.creativeId} itemId=${item.id}")
-                            onFirstFrameReady()
-                            if (firstAfterResume && (activityDelta ?: 0L) > 5_000L) Log.w("OoroScreen", "first visible frame startup slow source=IMAGE thresholdMs=5000 activityResumeDeltaMs=$activityDelta manifestVersion=$manifestVersion creativeId=${item.creativeId} itemId=${item.id}")
-                        }
-                    }.then(
+                if (imageBitmap != null) Image(
+                    imageBitmap, "OORO creative", Modifier.fillMaxSize().clipToBounds().then(
                         if (preview == null) Modifier else Modifier.onSizeChanged { bounds ->
                             val content = fittedContentBounds(bitmap!!.width, bitmap!!.height, bounds.width, bounds.height)
                             Log.i("OoroRenderTest", "image creativeId=${item.creativeId} sourcePx=${bitmap!!.width}x${bitmap!!.height} mediaPx=${content.width}x${content.height} viewportPx=${bounds.width}x${bounds.height} fit=${item.fitMode}")
                         }
                     ), contentScale = fitMode.toContentScale()
                 )
-                    if (keepsImagePlaceholderVisible(imageDecoded = true, firstDrawCompleted = imageFrameRendered)) OoroCreativePlaceholder()
+                else {
+                    val retained = lastReadyImage
+                    if (retained != null) Image(retained.first, "OORO creative", Modifier.fillMaxSize().clipToBounds(), contentScale = retained.second.toContentScale())
+                    else if (doneState.value) CreativeLoadPlaceholder("Cached creative unavailable · waiting for refresh", "creative-cache-invalid")
+                    else CreativeLoadPlaceholder("Loading cached creative…", "creative-cache-pending")
                 }
-                else OoroCreativePlaceholder()
-            } else Text("Preparing advertisement…", color = Color.White)
+            } else CreativeLoadPlaceholder("Verifying cached creative…", "creative-cache-pending")
         }
         else {
             val context = LocalContext.current
             val lifecycleOwner = LocalLifecycleOwner.current
             val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
-            var firstFrameState by remember(item.id, playbackKey) { mutableStateOf(FirstFrameState.WAITING) }
-            var videoSurfaceCallback by remember(item.id, playbackKey) { mutableStateOf<android.view.TextureView.SurfaceTextureListener?>(null) }
+            var videoFrameReady by remember(item.id, playbackKey) { mutableStateOf(false) }
             var videoSize by remember(item.id, playbackKey) { mutableStateOf(androidx.media3.common.VideoSize.UNKNOWN) }
             var videoViewport by remember(item.id, playbackKey) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
             val playerKey = remember(item.id, playbackKey, preview != null) { CreativePlaybackKey(item.id, playbackKey, preview != null) }
+            val playerViewRef = remember { arrayOfNulls<PlayerView>(1) }
             val creative = remember(playerKey) {
-                Log.i("OoroScreen", "media player created creativeId=${item.creativeId} itemId=${item.id} key=$playbackKey activityResumeDeltaMs=${RuntimeDiagnostics.activityResumeDeltaMs()}")
+                Log.i("OoroScreen", "media player created creativeId=${item.creativeId} itemId=${item.id} key=$playbackKey")
                 Media3CreativePlayer(
                     context.applicationContext,
-                    creativeId = item.creativeId,
-                    manifestVersion = manifestVersion,
-                    itemId = item.id,
-                    onStarted = {},
-                    onCompleted = { ms -> if (preview == null && recordProof && proofStartedState.value && visibleState.value) vm?.creativeFinished(item, ms, true, playbackLane = playbackLane) },
+                    onStarted = { if (preview == null && recordProof) vm?.creativeStarted(item) },
+                    onCompleted = { ms ->
+                        if (preview == null) {
+                            captureLastVideoFrame(playerViewRef[0], fitMode)?.let { lastReadyImage = it }
+                            if (recordProof) vm?.creativeFinished(item, ms, true)
+                        }
+                    },
                     onFailed = { e ->
-                        if (preview == null && proofStartedState.value && visibleState.value) vm?.creativeFinished(item, creativeDuration(item), false, e.message, playbackLane)
-                        else if (preview == null && failureReported.compareAndSet(false, true)) onPreparationFailed(e::class.java.simpleName)
+                        if (preview == null) {
+                            captureLastVideoFrame(playerViewRef[0], fitMode)?.let { lastReadyImage = it }
+                            if (recordProof) vm?.creativeFinished(item, creativeDuration(item), false, e.message)
+                        }
                     },
-                    onPosition = { position -> if (preview == null && proofStartedState.value && visibleState.value) vm?.creativePosition(item, position, playbackLane) },
+                    onPosition = { position -> if (preview == null && recordProof) vm?.creativePosition(item, position) },
                     onVideoSize = { size -> videoSize = size },
-                    onFramePending = { firstFrameState = FirstFrameState.WAITING },
-                    onFrameSlow = { firstFrameState = FirstFrameState.SLOW },
-                    onFirstFrame = {
-                        firstFrameState = FirstFrameState.RENDERED
-                        Log.i("OoroScreen", "creative first frame ready source=VIDEO manifestVersion=$manifestVersion creativeId=${item.creativeId} itemId=${item.id}")
-                        onFirstFrameReady()
-                    },
-                    onFrameFailed = {
-                        firstFrameState = FirstFrameState.FAILED
-                        if (preview == null && failureReported.compareAndSet(false, true)) onPreparationFailed("FIRST_FRAME_NOT_RENDERED")
+                    onFirstFrameRendered = {
+                        Log.i("OoroScreen", "creative handoff incoming video frame rendered")
+                        videoFrameReady = true
                     },
                     repeatOne = preview != null
                 )
-            }
-            LaunchedEffect(item.id, playbackKey, firstFrameState, isVisible, recordProof) {
-                if (preview == null && recordProof && isVisible && firstFrameState == FirstFrameState.RENDERED && !proofStarted) {
-                    proofStarted = true
-                    Log.i("OoroScreen", "creative proof started source=VIDEO lane=$playbackLane manifestVersion=$manifestVersion creativeId=${item.creativeId} itemId=${item.id}")
-                    vm?.creativeStarted(item, playbackLane)
-                }
             }
             LaunchedEffect(videoSize, videoViewport, preview) {
                 if (preview != null && videoSize.width > 0 && videoSize.height > 0 && videoViewport.width > 0 && videoViewport.height > 0) {
@@ -914,46 +731,30 @@ internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId
                     Log.i("OoroRenderTest", "video creativeId=${item.creativeId} sourcePx=${videoSize.width}x${videoSize.height} rotation=$rotation pixelRatio=${videoSize.pixelWidthHeightRatio} mediaPx=${content.width}x${content.height} viewportPx=${videoViewport.width}x${videoViewport.height} fit=${item.fitMode}")
                 }
             }
-            LaunchedEffect(lifecycleState, creative, isVisible, firstFrameState) {
-                if (lifecycleState == Lifecycle.State.RESUMED && isVisible) {
+            LaunchedEffect(lifecycleState, creative) {
+                if (lifecycleState == Lifecycle.State.RESUMED) {
                     if (creative.player.mediaItemCount > 0 && creative.player.playbackState != androidx.media3.common.Player.STATE_ENDED) creative.player.play()
-                } else {
-                    // Decode one frame while hidden, then hold it until the atomic slot
-                    // promotion. This prevents the candidate from consuming playback
-                    // time or emitting proof before it becomes visible.
-                    creative.player.pause()
-                }
+                } else creative.player.pause()
             }
             DisposableEffect(path, playbackKey) {
                 creative.play(path!!)
                 if (lifecycleState != Lifecycle.State.RESUMED) creative.player.pause()
                 onDispose {
-                    if (preview == null && recordProof && creative.player.isPlaying) vm?.creativeFinished(item, creative.player.currentPosition, false, "INTERRUPTED", playbackLane)
+                    if (preview == null && recordProof && creative.player.isPlaying) vm?.creativeFinished(item, creative.player.currentPosition, false, "INTERRUPTED")
                     creative.close()
                     Log.i("OoroScreen", "media player released creativeId=${item.creativeId} itemId=${item.id} key=$playbackKey")
                 }
             }
             AndroidView(
-                factory = { viewContext ->
-                    (android.view.LayoutInflater.from(viewContext)
-                        .inflate(R.layout.creative_player_view, null, false) as PlayerView).apply {
-                    resizeMode = fitMode.toResizeMode()
-                    Log.i("OoroScreen", "video surface created creativeId=${item.creativeId} itemId=${item.id}")
-                    // TextureView participates in Compose z-order. SurfaceView owns a
-                    // separate hardware layer and can cover the outgoing slot while a
-                    // second player is buffering beneath it.
-                    setEnableComposeSurfaceSyncWorkaround(true)
-                    val callback = object : android.view.TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(surface: android.graphics.SurfaceTexture, width: Int, height: Int) { creative.videoSurfaceCreated() }
-                        override fun onSurfaceTextureSizeChanged(surface: android.graphics.SurfaceTexture, width: Int, height: Int) = Unit
-                        override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean { creative.videoSurfaceDestroyed(); return true }
-                        override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) = Unit
-                    }
-                    (videoSurfaceView as? android.view.TextureView)?.surfaceTextureListener = callback
-                    videoSurfaceCallback = callback
-                } },
-                modifier = Modifier.fillMaxSize().clipToBounds().then(if (preview == null) Modifier else Modifier.onSizeChanged { bounds -> videoViewport = bounds }),
+                factory = { context -> (LayoutInflater.from(context).inflate(R.layout.creative_player_view, null, false) as PlayerView).apply { playerViewRef[0] = this; resizeMode = fitMode.toResizeMode(); Log.i("OoroScreen", "video surface created creativeId=${item.creativeId} itemId=${item.id}") } },
+                modifier = Modifier.fillMaxSize().clipToBounds()
+                    .then(if (preview == null) Modifier else Modifier.onSizeChanged { bounds -> videoViewport = bounds }),
                 update = { view ->
+                    // If a retained outgoing frame exists, keep the new PlayerView
+                    // hidden until its first frame so its shutter/artwork cannot cover
+                    // the outgoing image. Without a snapshot, let Media3 retain its
+                    // prior video surface during an in-place video-to-video reset.
+                    view.alpha = if (preview != null || videoFrameReady || lastReadyImage == null) 1f else 0f
                     if (needsIdentityBinding(view.player, creative.player)) {
                         Log.i("OoroScreen", "video surface rebound creativeId=${item.creativeId} itemId=${item.id}")
                         view.player = creative.player
@@ -961,18 +762,38 @@ internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId
                     val resizeMode = fitMode.toResizeMode()
                     if (view.resizeMode != resizeMode) view.resizeMode = resizeMode
                 },
-                onRelease = { view ->
-                    if (videoSurfaceCallback != null) (view.videoSurfaceView as? android.view.TextureView)?.surfaceTextureListener = null
-                    videoSurfaceCallback = null
-                    view.player = null
-                    Log.i("OoroScreen", "video surface released creativeId=${item.creativeId} itemId=${item.id}")
-                }
+                onRelease = { view -> if (playerViewRef[0] === view) playerViewRef[0] = null; view.player = null; Log.i("OoroScreen", "video surface released creativeId=${item.creativeId} itemId=${item.id}") }
             )
-            if (keepsVideoPlaceholderVisible(firstFrameState)) {
-                OoroCreativePlaceholder()
+            if (!videoFrameReady && preview == null) {
+                lastReadyImage?.let { retained -> Image(retained.first, "OORO creative", Modifier.fillMaxSize().clipToBounds(), contentScale = retained.second.toContentScale()) }
             }
         }
     }
+}
+
+@Composable
+private fun CreativeLoadPlaceholder(message: String, tag: String) {
+    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        Text(message, color = Color.LightGray, fontSize = 20.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(24.dp).testTag(tag))
+    }
+}
+
+private fun captureLastVideoFrame(view: PlayerView?, fitMode: FitMode): Pair<androidx.compose.ui.graphics.ImageBitmap, FitMode>? {
+    val surface = view?.videoSurfaceView
+    val texture = surface as? TextureView ?: run {
+        Log.w("OoroScreen", "creative handoff outgoing video frame unavailable surface=${surface?.javaClass?.simpleName ?: "missing"}")
+        return null
+    }
+    if (!texture.isAvailable || texture.width <= 0 || texture.height <= 0) {
+        Log.w("OoroScreen", "creative handoff outgoing video frame unavailable texture=${texture.isAvailable} size=${texture.width}x${texture.height}")
+        return null
+    }
+    val snapshot = runCatching { texture.getBitmap(texture.width, texture.height) }.getOrNull() ?: run {
+        Log.w("OoroScreen", "creative handoff outgoing video frame capture failed")
+        return null
+    }
+    Log.i("OoroScreen", "creative handoff outgoing video frame retained size=${snapshot.width}x${snapshot.height}")
+    return snapshot.asImageBitmap() to fitMode
 }
 private fun FitMode.toContentScale() = when (creativeScaleBehavior(this)) { CreativeScaleBehavior.CROP -> ContentScale.Crop; CreativeScaleBehavior.CONTAIN -> ContentScale.Fit }
 private fun FitMode.toResizeMode() = when (creativeScaleBehavior(this)) { CreativeScaleBehavior.CROP -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM; CreativeScaleBehavior.CONTAIN -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT }
@@ -1000,6 +821,14 @@ private fun creativeDuration(item: ManifestItem) = item.durationSeconds * 1000L
     SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.MAP_COMPOSITION) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val styleUri = remember { ConfiguredMapStyleProvider(BuildConfig.MAP_STYLE_URL).styleUri() }
+    if (styleUri == null) {
+        LaunchedEffect(Unit) { onMapHealth(false, "Map provider is not configured") }
+        Box(modifier.background(Color(0xFF263238)), contentAlignment = Alignment.Center) {
+            Text("Map unavailable · configure map style", color = Color.LightGray, fontSize = 13.sp)
+        }
+        return
+    }
     remember(context.applicationContext) {
         org.maplibre.android.MapLibre.getInstance(context.applicationContext, "", org.maplibre.android.WellKnownTileServer.MapLibre)
         true
@@ -1075,7 +904,7 @@ private fun creativeDuration(item: ManifestItem) = item.durationSeconds * 1000L
                             mapLoaded = true
                             mapError = null
                             onMapHealth(true, null)
-                            Log.i("OoroScreen", "MAP_TILE_LOADED operation=$operation provider=MapLibre source=OpenStreetMap")
+                            Log.i("OoroScreen", "MAP_TILE_LOADED operation=$operation provider=MapLibre configuredStyle=true")
                         }
                         TileOperation.Error -> {
                             mapLoaded = false
@@ -1094,8 +923,8 @@ private fun creativeDuration(item: ManifestItem) = item.durationSeconds * 1000L
                 }
                 createdMapView.getMapAsync { readyMap ->
                     map = readyMap
-                    readyMap.setStyle(Style.Builder().fromJson(OSM_STYLE)) {
-                        Log.i("OoroScreen", "MAP_STYLE_LOADED provider=MapLibre source=OpenStreetMap")
+                    readyMap.setStyle(Style.Builder().fromUri(styleUri)) {
+                        Log.i("OoroScreen", "MAP_STYLE_LOADED provider=MapLibre styleConfigured=true")
                         mapError = null
                     }
                 }
@@ -1112,11 +941,10 @@ private fun creativeDuration(item: ManifestItem) = item.durationSeconds * 1000L
                 vehicleMarker = null
             }
         )
-        if (latitude == null || longitude == null) Text("Locating…", color = Color.White, fontSize = 18.sp, modifier = Modifier.align(Alignment.Center))
-        else if (!mapLoaded && mapError != null) Text("Map tiles unavailable · GPS active", color = Color.LightGray, fontSize = 13.sp, modifier = Modifier.align(Alignment.BottomStart).background(Color(0xAA121820)).padding(6.dp))
+        if (latitude == null || longitude == null) Text("Map ready · location unavailable", color = Color.White, fontSize = 14.sp, modifier = Modifier.align(Alignment.Center).background(Color(0xAA121820)).padding(8.dp))
+        else if (!mapLoaded && mapError != null) Text("Map tiles unavailable", color = Color.LightGray, fontSize = 13.sp, modifier = Modifier.align(Alignment.BottomStart).background(Color(0xAA121820)).padding(6.dp))
     }
 }
-private const val OSM_STYLE = """{"version":8,"sources":{"osm":{"type":"raster","tiles":["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],"tileSize":256,"attribution":"© OpenStreetMap contributors"}},"layers":[{"id":"osm","type":"raster","source":"osm"}]}"""
 
 private fun distanceMeters(start: LatLng, end: LatLng): Double {
     val earthRadius = 6_371_000.0
@@ -1126,117 +954,8 @@ private fun distanceMeters(start: LatLng, end: LatLng): Double {
     return earthRadius * 2 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1 - a))
 }
 
-@Composable private fun OfferPanel(item: ManifestItem?, modifier: Modifier, verticalV3: Boolean = false) {
-    if (verticalV3) V3OfferPanel(item, modifier) else LegacyOfferPanel(item, modifier)
-}
-
-@Composable private fun LegacyOfferPanel(item: ManifestItem?, modifier: Modifier) {
-    SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.OFFER_COMPOSITION) }
-    val offer = item?.offer ?: OfferMetadata()
-    val brand = offer.brandName?.trim()?.takeIf(String::isNotBlank)
-    val message = (offer.promotionalText ?: offer.offerTitle ?: offer.offerSubtitle)?.trim()?.takeIf(String::isNotBlank)
-    BoxWithConstraints(modifier.background(Color(0xFF20252B)).clipToBounds().semantics { contentDescription = "OoroOfferState:legacy" }.padding(horizontal = 10.dp, vertical = 6.dp)) {
-        val size = minOf(maxWidth * 0.46f, maxHeight * 0.88f)
-        val pixels = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx().coerceIn(64, 512) }
-        val destination = offer.validQrUrl
-        val bitmap by produceState<Bitmap?>(null, destination, pixels) {
-            value = if (destination == null) null else withContext(Dispatchers.IO) { qrBitmap(destination, pixels) }
-        }
-        val image = remember(bitmap) { bitmap?.asImageBitmap() }
-        Row(Modifier.fillMaxSize().clipToBounds(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(0.48f).padding(end = 8.dp), verticalArrangement = Arrangement.Center) {
-                if (message != null) Text(message, color = Yellow, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                if (brand != null) Text(brand, color = Color.White, fontSize = 14.sp, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                if (image != null && !offer.ctaLabel.isNullOrBlank()) Text(offer.ctaLabel!!.trim(), color = Color(0xFFB8C0C8), fontSize = 11.sp, maxLines = 2, modifier = Modifier.padding(top = 5.dp))
-                if (brand == null && message == null) Text("OORO", color = Yellow, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            }
-            Box(Modifier.weight(0.52f).fillMaxHeight(), contentAlignment = Alignment.CenterEnd) {
-                if (image != null) Image(image, "Advertisement QR code", Modifier.size(size).background(Color.White).padding(5.dp), contentScale = ContentScale.Fit)
-            }
-        }
-    }
-}
-
-@Composable private fun V3OfferPanel(item: ManifestItem?, modifier: Modifier) {
-    SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.OFFER_COMPOSITION) }
-    val offer = item?.offer
-    val brandName = offer?.brandName?.trim()?.takeIf(String::isNotBlank)
-    val qrUrl = offer?.validQrUrl
-    // Brand content is shown only with a valid, server-supplied destination. No QR or offer is invented.
-    val hasAuthorizedOffer = item != null && brandName != null && qrUrl != null
-    val offerCopy = sequenceOf(offer?.promotionalText, offer?.offerTitle, offer?.offerSubtitle, offer?.offerValue)
-        .mapNotNull { it?.trim()?.takeIf(String::isNotBlank) }.firstOrNull()
-    BoxWithConstraints(
-        modifier.background(Color(0xFF101418)).clipToBounds().semantics {
-            contentDescription = if (hasAuthorizedOffer) "OoroOfferState:brand" else "OoroOfferState:fallback"
-        }
-    ) {
-        val compact = maxWidth < 190.dp || maxHeight < 270.dp
-        val contentPadding = if (compact) 7.dp else 10.dp
-        val qrSize = minOf(maxWidth - contentPadding * 2, maxHeight * if (compact) 0.37f else 0.42f)
-            .coerceAtLeast(minOf(64.dp, maxWidth - contentPadding * 2))
-        val density = androidx.compose.ui.platform.LocalDensity.current
-        val qrPixels = with(density) { qrSize.roundToPx().coerceIn(64, 512) }
-        val qrState = produceState<Bitmap?>(null, if (hasAuthorizedOffer) qrUrl else null, qrPixels) {
-            value = null
-            if (hasAuthorizedOffer && qrUrl != null) value = withContext(Dispatchers.IO) { qrBitmap(qrUrl, qrPixels) }
-        }
-        val qr = qrState.value
-        val qrImage = remember(qr) { qr?.asImageBitmap() }
-        val showBrand = hasAuthorizedOffer
-        Column(
-            modifier = Modifier.fillMaxSize().clipToBounds().padding(contentPadding),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            if (showBrand) {
-                Text(
-                    brandName.orEmpty(), color = Yellow,
-                    fontSize = if (compact) 15.sp else 18.sp,
-                    fontWeight = FontWeight.Bold, maxLines = 2,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-                if (offerCopy != null) {
-                    Spacer(Modifier.height(if (compact) 3.dp else 5.dp))
-                    Text(
-                        offerCopy, color = Color.White,
-                        fontSize = if (compact) 11.sp else 14.sp,
-                        fontWeight = FontWeight.Medium, maxLines = if (compact) 2 else 3,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                }
-                Spacer(Modifier.height(if (compact) 5.dp else 8.dp))
-                if (qrImage != null) {
-                    Image(
-                        bitmap = qrImage,
-                        contentDescription = "Brand offer QR code",
-                        modifier = Modifier.size(qrSize).background(Color.White).padding(if (compact) 5.dp else 8.dp),
-                        contentScale = ContentScale.Fit
-                    )
-                } else {
-                    Text("QR unavailable", color = Color(0xFFD7DDE3), fontSize = if (compact) 9.sp else 11.sp, modifier = Modifier.size(qrSize).background(Color.White), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                }
-                Spacer(Modifier.height(if (compact) 4.dp else 7.dp))
-                if (qrImage != null) Text(
-                    offer?.ctaLabel?.trim()?.takeIf(String::isNotBlank) ?: "SCAN FOR DETAILS",
-                    color = Color(0xFFD7DDE3), fontSize = if (compact) 9.sp else 11.sp,
-                    fontWeight = FontWeight.SemiBold, maxLines = 2,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-            } else {
-                Text("OORO", color = Yellow, fontSize = if (compact) 22.sp else 28.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-                Spacer(Modifier.height(if (compact) 5.dp else 9.dp))
-                Text("Advertise your business here", color = Color.White, fontSize = if (compact) 12.sp else 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                Spacer(Modifier.height(if (compact) 7.dp else 12.dp))
-                Text("+91 7981399132", color = Yellow, fontSize = if (compact) 14.sp else 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
-                Text("For advertisements", color = Color(0xFFD7DDE3), fontSize = if (compact) 10.sp else 12.sp, maxLines = 1)
-            }
-        }
-    }
+@Composable private fun OfferPanel(item: ManifestItem?, modifier: Modifier) {
+    BrandedQrOfferCard(item, modifier.fillMaxSize().clipToBounds())
 }
 
 private val qrBitmapCache = object : LruCache<String, Bitmap>(768) {
@@ -1431,7 +1150,6 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
     onRepair: () -> Unit
 ) {
     val context = LocalContext.current
-    val kioskStatus = remember(context) { readKioskRuntimeStatus(context) }
     val sectionScrollState = rememberScrollState()
     var thermalSensors by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(Unit) { thermalSensors = withContext(Dispatchers.IO) { readThermalSensors() } }
@@ -1445,14 +1163,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
         }
         when (section) {
             TechnicianSection.OVERVIEW -> {
-                val offlinePrimaryReady = diagnostics.cachedPlaybackDiagnosis?.let { diagnosis ->
-                    cachedPrimaryPlaybackEligible(diagnosis, hasServerIssuedLease = manifest?.validUntil != null)
-                } ?: (manifest?.let { vm.currentItem(it) != null } == true)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    StatusText("DEVICE", if (vm.online) "ONLINE" else "OFFLINE", vm.online)
-                    StatusText("API", if (apiOk) "CONNECTED" else "UNREACHABLE", apiOk)
-                    StatusText("PAIRING", if (vm.isPaired) "PAIRED" else "UNPAIRED", vm.isPaired)
-                }
+                val offlineAuthorized = vm.isOfflineAuthorizationValid()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TechnicianMetric("PAIRING", if (vm.isPaired) "Connected" else "Setup needed", vm.screenId, vm.isPaired, Modifier.weight(1f))
                     TechnicianMetric("NETWORK", if (network.internet) network.type else "Offline", network.ip ?: "No local address", network.internet, Modifier.weight(1f))
@@ -1473,8 +1184,29 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TechnicianMetric("OFFLINE MEDIA", if (offlinePrimaryReady) "Eligible" else "Unavailable", "${diagnostics.verifiedAssets} verified · ${diagnostics.missingAssets} missing", offlinePrimaryReady, Modifier.weight(1f))
+                    TechnicianMetric("OFFLINE MEDIA", if (offlineAuthorized && diagnostics.verifiedAssets > 0) "Authorized" else "Unavailable", "${diagnostics.verifiedAssets} verified · ${diagnostics.missingAssets} missing", offlineAuthorized && diagnostics.verifiedAssets > 0, Modifier.weight(1f))
                     TechnicianMetric("LAST SYNC", relativeTime(diagnostics.manifestLastSyncAt), "Heartbeat ${relativeTime(diagnostics.heartbeatLastSuccessAt)}", diagnostics.heartbeatLastSuccessAt != null, Modifier.weight(1f))
+                }
+                diagnostics.lastManifestAttempt?.let { attempt ->
+                    TechnicianCard {
+                        Text("LAST MANIFEST ATTEMPT", color = Yellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        TechnicianLine("Attempt", "${relativeTime(attempt.attemptedAtMillis)} · ${attempt.failureClass}")
+                        TechnicianLine("Failure stage", attempt.failureStage)
+                        TechnicianLine("Android validated", attempt.androidNetworkValidated?.toString() ?: "Unknown")
+                        if (attempt.exceptionClass != null) TechnicianLine("Exception class", attempt.exceptionClass)
+                        if (attempt.failureDetail != null) TechnicianLine("Failure detail", attempt.failureDetail)
+                        TechnicianLine("HTTP response", attempt.httpStatus?.toString() ?: "No response")
+                        TechnicianLine("Content type", attempt.contentType ?: "Unavailable")
+                        TechnicianLine("Client request ID", attempt.clientRequestId)
+                        TechnicianLine("Server request ID", attempt.requestId ?: "Unavailable")
+                        TechnicianLine("Server instance", attempt.serverInstanceId ?: "Unavailable")
+                        TechnicianLine("Trusted time", attempt.trustedTimeResult)
+                        if (attempt.authenticatedServerTimeUtc != null) TechnicianLine("Server UTC", attempt.authenticatedServerTimeUtc)
+                        if (attempt.expectedServerTimeUtc != null) TechnicianLine("Expected UTC", attempt.expectedServerTimeUtc)
+                        if (attempt.rollbackDeltaMillis != null) TechnicianLine("Time delta (ms)", attempt.rollbackDeltaMillis.toString())
+                        TechnicianLine("Manifest", attempt.manifestVersion?.toString() ?: "Not parsed")
+                        TechnicianLine("Items", attempt.manifestItemCount?.toString() ?: "Not parsed")
+                    }
                 }
                 if (diagnostics.probe != null && !apiOk) TechnicianNotice("Offline mode", "The player keeps using locally verified content while its authorization remains valid. Network recovery does not erase pairing or cached media.", Color(0xFFFFC46B))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1490,7 +1222,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                         Text(if (currentCreative != null) "Playing" else "Standby", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                         TechnicianLine("Current creative", currentCreative?.creativeId ?: "—")
                         TechnicianLine("Manifest", manifest?.version?.toString() ?: vm.manifestVersion)
-                        TechnicianLine("Refresh lease", manifest?.validUntil?.toString() ?: "Unavailable")
+                        TechnicianLine("Authorization", manifest?.validUntil?.toString() ?: "Unavailable")
                         TechnicianLine("Verified assets", diagnostics.verifiedAssets.toString())
                         TechnicianLine("Missing assets", diagnostics.missingAssets.toString())
                     }
@@ -1498,10 +1230,10 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                         Text("SLOT STATUS", color = Yellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(10.dp))
                         TechnicianLine("Main ad", if (currentCreative != null) "Active" else if (diagnostics.verifiedAssets > 0) "Cached" else "Waiting")
-                        TechnicianLine("Sponsored slot", when { manifest?.sponsoredItem == null -> "Neutral fallback"; manifest.sponsoredItem.endAt?.isBefore(java.time.Instant.now()) == true -> "Expired"; else -> "Manifest assigned" })
+                        TechnicianLine("Sponsored slot", when { manifest?.sponsoredItem == null -> "Neutral fallback"; else -> "Manifest assigned" })
                         TechnicianLine("Cached playlist", "${diagnostics.verifiedAssets} verified assets")
                         TechnicianLine("Last manifest sync", relativeTime(diagnostics.manifestLastSyncAt))
-                        TechnicianLine("Playback rule", "Main cache follows schedule and checksum; sponsor needs a current lease")
+                        TechnicianLine("Authorization rule", "Playback stops at expiry")
                     }
                 }
                 if (diagnostics.missingAssets > 0) TechnicianNotice("Some media is unavailable", "${diagnostics.missingAssets} manifest asset(s) failed local verification. The player will skip assets that are not verified.", Color(0xFFFFC46B))
@@ -1527,7 +1259,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                             else OutlinedButton(onClick = { onPresentationPreferenceChanged(PresentationPreference.OORO_V3_PRESENTATION) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("OORO V3") }
                         }
                         Spacer(Modifier.height(8.dp))
-                        Text("This device-local choice changes presentation geometry only. The server still controls creative selection, schedule, approval, expiry and proof attribution.", color = Color(0xFFB6C0CA), fontSize = 13.sp)
+                        Text("This device-local choice changes presentation geometry only. The server controls creative authorization, campaign state, quota and proof attribution.", color = Color(0xFFB6C0CA), fontSize = 13.sp)
                     }
                 }
                 TechnicianCard {
@@ -1574,12 +1306,6 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                         TechnicianLine("Backend", backendEnvironment())
                         TechnicianLine("Mock backend", if (BuildConfig.USE_MOCK_BACKEND) "Enabled" else "Disabled")
                         TechnicianLine("DeviceOS Agent", if (agentInstalled) "Installed" else "Not detected")
-                    TechnicianLine("HOME handler", kioskStatus.homeHandler)
-                    TechnicianLine("Device Owner status", if (kioskStatus.screenPlayerIsDeviceOwner) "Screen Player owns device" else "Screen Player is not Device Owner")
-                    TechnicianLine("Device Owner identity", kioskStatus.ownerIdentity)
-                    TechnicianLine("Screen Player Lock Task allowlist", if (kioskStatus.screenPlayerAllowlisted) "Allowed" else "Not allowed")
-                    TechnicianLine("Lock Task active", if (kioskStatus.lockTaskActive) "Yes" else "No")
-                    TechnicianLine("APK installation", "Unsupported here · use managed DeviceOS Agent")
                         Text("THERMAL SENSORS", color = Color(0xFF9AA4AE), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 7.dp))
                         if (thermalSensors.isEmpty()) Text("No readable system sensors", color = Color(0xFFB6C0CA), fontSize = 11.sp)
                         else thermalSensors.forEach { Text(it, color = Color(0xFFB6C0CA), fontSize = 11.sp, maxLines = 1) }
@@ -1703,3 +1429,5 @@ private fun readThermalSensors(): List<String> = runCatching {
 @Composable private fun Line(label: String, value: String) { Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(label, color = Color.LightGray, fontSize = 13.sp); Text(value, color = Color.White, fontSize = 13.sp) } }
 @Composable private fun StatusText(label: String, value: String, ok: Boolean) { Column { Text(label, color = Color.Gray, fontSize = 10.sp); Text(value, color = if (ok) Color(0xFF63D68A) else Color(0xFFFFB74D), fontSize = 12.sp) } }
 private fun passFail(value: Boolean?) = when (value) { true -> "PASS"; false -> "FAIL"; null -> "N/A" }
+
+internal fun shouldShowFullScreenEmptyFallback(hasPrimaryCreative: Boolean, hasSponsorCreative: Boolean): Boolean = !hasPrimaryCreative && !hasSponsorCreative

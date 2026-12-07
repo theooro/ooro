@@ -4,6 +4,12 @@ on:
     paths:
       - "app/**"
       - "components/**"
+      - "tests/layout-studio/**"
+      - "tests/fixtures/layout-studio-entry.tsx"
+      - "scripts/layout-studio-test-server.mjs"
+      - "playwright.layout-studio.config.ts"
+      - "src/**"
+      - "tests/e2e/**"
       - "lib/**"
       - "public/**"
       - "apps/api/**"
@@ -46,6 +52,10 @@ jobs:
       ADMIN_WEB_BASE_URL: http://localhost:3000
       NEXT_PUBLIC_API_URL: http://localhost:3001
       OORO_ADMIN_AUTH_INTEGRATION_TESTS: "true"
+      OORO_LAYOUT_STUDIO_INTEGRATION_TESTS: "true"
+      OORO_DEVICEOS_INTEGRATION_TESTS: "true"
+      OORO_DEVICEOS_ALLOW_DISPOSABLE_TCP_DB: "true"
+      OORO_DISPLAY_SPONSOR_INTEGRATION_TESTS: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -71,10 +81,32 @@ jobs:
         run: pnpm --filter @ooro/api test
       - name: DeviceOS deployment form validation tests
         run: pnpm --filter @ooro/api exec node --test --import tsx ../../lib/admin/deviceos-deployment-form.test.ts
+      - name: Layout Studio model and browser workflows (local fixtures only)
+        run: |
+          pnpm --filter @ooro/api exec node --test --import tsx ../../lib/admin/layout-studio-model.test.ts
+          pnpm exec playwright install --with-deps chromium
+          pnpm exec playwright test --config playwright.layout-studio.config.ts
       - name: Production builds
         run: pnpm build
+      - name: Homepage and SEO production browser checks
+        env:
+          SEO_PUBLISH_SECRET: ci-only-seo-publish-test-secret-1234567890
+          SEO_TEST_PUBLISH_SECRET: ci-only-seo-publish-test-secret-1234567890
+          SEO_INDEXNOW_ENABLED: "false"
+          PLAYWRIGHT_BASE_URL: http://127.0.0.1:3137
+        run: |
+          pnpm exec next start -p 3137 > /tmp/ooro-public-browser-server.log 2>&1 &
+          public_server_pid=$!
+          trap 'kill "$public_server_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 40); do
+            if curl --fail --silent http://127.0.0.1:3137/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:3137/ > /dev/null
+          pnpm exec playwright test tests/e2e/seo-engine.spec.ts tests/e2e/homepage.spec.ts tests/e2e/homepage-hero-orbit.spec.ts tests/e2e/homepage-restoration.spec.ts tests/e2e/bengaluru-search-landing.spec.ts --workers=1
       - name: Separate disposable operations database
         run: |
           PGPASSWORD=postgres psql -h 127.0.0.1 -p 55432 -U postgres -d postgres -c 'CREATE DATABASE ooro_audit'
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_audit?schema=public" pnpm --filter @ooro/api exec prisma migrate deploy
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_audit?schema=public" OORO_INTEGRATION_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/operations.integration.test.ts
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_audit?schema=public" OORO_INTEGRATION_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/three-zone-layout.integration.test.ts

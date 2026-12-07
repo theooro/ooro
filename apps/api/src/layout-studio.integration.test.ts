@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { app } from './server.js'
 import { prisma } from './prisma.js'
 import { issueTokens } from './http.js'
-import { standardV3Draft } from './domain/layout-studio.js'
+import { MBOX_PROFILE_ID } from './domain/layout-studio.js'
+import { deliverableLayoutContract } from './domain/layout-manifest.js'
+import { standardV3Draft, type LayoutDraft } from './domain/layout-studio.js'
 
 const enabled = process.env.OORO_LAYOUT_STUDIO_INTEGRATION_TESTS === 'true'
   && /@127\.0\.0\.1:55432\/ooro_test(?:\?|$)/.test(process.env.DATABASE_URL ?? '')
@@ -47,17 +49,27 @@ test('Layout Studio persists drafts, enforces Super Admin publication and keeps 
     assert.equal(assignment.statusCode, 409)
     assert.equal(assignment.json().error.code, 'LAYOUT_ASSIGNMENT_DISABLED')
 
-    const customDraft = {
-      ...standardV3Draft(),
-      mode: 'CUSTOM' as const,
-      preset: 'CUSTOM_CANVAS' as const,
-      profileId: 'OORO_PREMIUM' as const,
-      zones: [{
-        id: 'custom-image', type: 'IMAGE' as const, label: 'Custom media', schemaVersion: 1 as const,
-        geometry: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 }, zIndex: 0,
-        fit: 'FIT' as const, contentBinding: { kind: 'NONE' as const }, visible: true,
-      }],
+    const rotationCampaign = await prisma.campaign.create({
+      data: {
+        name: `Scheduler ownership fixtures ${suffix}`, status: 'ACTIVE', commercialFundingStatus: 'PAID',
+        creatives: { create: [
+          { name: 'Approved image A', status: 'APPROVED', type: 'IMAGE', asset: { create: { fileName: 'scheduler-a.png', storageKey: `layout-test/${suffix}-a.png`, url: 'https://example.com/scheduler-a.png', checksum: 'c'.repeat(64), mimeType: 'image/png', active: true } } },
+        ] },
+      },
+      include: { creatives: true },
+    })
+    const customDraft: LayoutDraft = {
+      ...standardV3Draft(), mode: 'CUSTOM', preset: 'CUSTOM_CANVAS', profileId: 'OORO_PREMIUM',
+      zones: [{ id: 'custom-image', type: 'IMAGE', label: 'Scheduler media slot', schemaVersion: 1,
+        geometry: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 }, zIndex: 0, fit: 'FIT',
+        contentBinding: { kind: 'NONE' }, visible: true }],
     }
+    const boundDraft = structuredClone(customDraft)
+    boundDraft.zones[0]!.contentBinding = { kind: 'APPROVED_CREATIVE', referenceId: rotationCampaign.creatives[0]!.id }
+    const rejectedBinding = await app.inject({ method: 'POST', url: '/api/admin/layout-studio', headers: superHeaders, payload: { name: 'Bound custom layout', contract: boundDraft } })
+    assert.equal(rejectedBinding.statusCode, 422)
+    assert.match(rejectedBinding.body, /Scheduler supplies eligible content|Scheduler owns/i)
+
     const customCreated = await app.inject({ method: 'POST', url: '/api/admin/layout-studio', headers: superHeaders, payload: { name: `Uncertified draft ${suffix}`, contract: customDraft } })
     assert.equal(customCreated.statusCode, 201, customCreated.body)
     const customId = customCreated.json().data.id as string
@@ -67,7 +79,38 @@ test('Layout Studio persists drafts, enforces Super Admin publication and keeps 
     assert.ok(customValidation.json().data.issues.some((issue: { code: string }) => issue.code === 'CAPABILITY_PROFILE_UNVERIFIED'))
     const customSave = await app.inject({ method: 'PUT', url: `/api/admin/layout-studio/${customId}/draft`, headers: superHeaders, payload: { expectedRowVersion: 1, name: `Uncertified draft saved ${suffix}`, contract: customDraft } })
     assert.equal(customSave.statusCode, 200, customSave.body)
-    assert.equal(customSave.json().data.rowVersion, 2)
+    assert.deepEqual(customSave.json().data.draftContract.zones[0].contentBinding, { kind: 'NONE' })
+
+    const proofsBefore = await prisma.proofOfPlay.count({ where: { campaignId: rotationCampaign.id } })
+    const mboxDraft: LayoutDraft = { ...customDraft, profileId: MBOX_PROFILE_ID, capabilityProfileVersion: 1, screenType: 'AUTO_SCREEN' }
+    const emptyDraft = await app.inject({ method: 'POST', url: '/api/admin/layout-studio', headers: superHeaders, payload: { name: `Empty draft ${suffix}`, contract: { ...mboxDraft, zones: [] } } })
+    assert.equal(emptyDraft.statusCode, 201)
+    const emptyCheck = await app.inject({ method: 'POST', url: `/api/admin/layout-studio/${emptyDraft.json().data.id}/validate`, headers: superHeaders, payload: { expectedRowVersion: 1 } })
+    assert.ok(emptyCheck.json().data.issues.some((issue: { code: string }) => issue.code === 'NO_VISIBLE_ZONES'))
+    const mboxCreated = await app.inject({ method: 'POST', url: '/api/admin/layout-studio', headers: superHeaders, payload: { name: `MBOX candidate ${suffix}`, contract: mboxDraft } })
+    assert.equal(mboxCreated.statusCode, 201, mboxCreated.body)
+    const mboxId = mboxCreated.json().data.id as string
+    const readBack = await app.inject({ method: 'GET', url: `/api/admin/layout-studio/${mboxId}`, headers: superHeaders })
+    assert.equal(readBack.json().data.profileId, MBOX_PROFILE_ID)
+    assert.deepEqual(readBack.json().data.draftContract, JSON.parse(JSON.stringify(mboxDraft)))
+    const checked = await app.inject({ method: 'POST', url: `/api/admin/layout-studio/${mboxId}/validate`, headers: superHeaders, payload: { expectedRowVersion: 1 } })
+    assert.equal(checked.statusCode, 200)
+    assert.equal(checked.json().data.valid, false)
+    assert.ok(checked.json().data.issues.some((issue: { code: string }) => issue.code === 'WIDGET_CERTIFICATION_REQUIRED'))
+    assert.ok(checked.json().data.issues.some((issue: { code: string }) => issue.code === 'PROFILE_RESOURCE_BUDGET_UNVERIFIED'))
+    await prisma.layoutTemplate.update({ where: { id: mboxId }, data: { state: 'VALIDATED' } })
+    const blockedPublish = await app.inject({ method: 'POST', url: `/api/admin/layout-studio/${mboxId}/publish`, headers: superHeaders, payload: { expectedRowVersion: 1 } })
+    assert.equal(blockedPublish.statusCode, 422)
+    assert.equal(await prisma.layoutRevision.count({ where: { templateId: mboxId } }), 0)
+    assert.equal(deliverableLayoutContract(mboxDraft), null)
+    const catalog = await app.inject({ method: 'GET', url: '/api/admin/layout-studio/content', headers: superHeaders })
+    assert.equal(catalog.statusCode, 200)
+    assert.ok(catalog.json().data.creatives.some((creative: { id: string; previewUrl?: string }) => creative.id === rotationCampaign.creatives[0]!.id && creative.previewUrl))
+    const wrongTarget = await app.inject({ method: 'POST', url: '/api/admin/layout-studio', headers: superHeaders, payload: { name: 'Wrong profile target', contract: { ...mboxDraft, target: { width: 720, height: 1280 } } } })
+    assert.equal(wrongTarget.statusCode, 422)
+    const proofsAfter = await prisma.proofOfPlay.count({ where: { campaignId: rotationCampaign.id } })
+    assert.equal(proofsAfter, proofsBefore)
+
   } finally {
     await app.close()
     await prisma.$disconnect()

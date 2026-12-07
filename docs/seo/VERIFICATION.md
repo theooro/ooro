@@ -1,5 +1,7 @@
 # SEO engine delivery verification
 
+> Historical report for the 6 December SEO-only implementation. The subsequent full-source integration is recorded in [the 7 December merge report](../release/ALL_LOCAL_MERGE_20261207.md).
+
 Repository: `/home/varneeth/Documents/oodo`  
 Branch: `sprint16/driver-real-app`  
 Starting commit: `46cae78`  

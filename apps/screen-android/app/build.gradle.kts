@@ -8,7 +8,8 @@ kapt { correctErrorTypes = true }
 
 android { namespace = "com.ooro.screenplayer"; compileSdk = 35
     sourceSets["test"].resources.srcDir("../../../packages/shared-types/fixtures")
-    defaultConfig { applicationId = "com.ooro.screenplayer"; minSdk = 26; targetSdk = 35; versionCode = 1; versionName = "0.1.0"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "com.ooro.screenplayer"; minSdk = 26; targetSdk = 35; versionCode = 9; versionName = "0.3.4-staging.layouts"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
@@ -17,12 +18,14 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
         ?: System.getenv("OORO_REPAIR_ACCESS_CODE"))?.trim().orEmpty()
     val debugRepairAccessCode = configuredRepairAccessCode
     val releaseApiUrl = (project.findProperty("deviceApiBaseUrl")?.toString() ?: System.getenv("OORO_DEVICE_API_URL"))?.trim()?.trimEnd('/').orEmpty()
+    val mapStyleUrl = (project.findProperty("mapStyleUrl")?.toString() ?: System.getenv("OORO_MAP_STYLE_URL"))?.trim().orEmpty()
     val signingStore = System.getenv("OORO_ANDROID_SIGNING_STORE_FILE")?.trim().orEmpty()
     val signingAlias = System.getenv("OORO_ANDROID_SIGNING_KEY_ALIAS")?.trim().orEmpty()
     val signingStorePassword = System.getenv("OORO_ANDROID_SIGNING_STORE_PASSWORD").orEmpty()
     val signingKeyPassword = System.getenv("OORO_ANDROID_SIGNING_KEY_PASSWORD").orEmpty()
     val releaseTaskRequested = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
     if (releaseTaskRequested) {
+
         require(releaseApiUrl.startsWith("https://")) { "Release requires deviceApiBaseUrl/OORO_DEVICE_API_URL pointing to the HTTPS device API" }
         require(signingStore.isNotBlank() && signingAlias.isNotBlank() && signingStorePassword.isNotBlank() && signingKeyPassword.isNotBlank()) {
             "Release requires OORO_ANDROID_SIGNING_STORE_FILE, OORO_ANDROID_SIGNING_KEY_ALIAS, OORO_ANDROID_SIGNING_STORE_PASSWORD, and OORO_ANDROID_SIGNING_KEY_PASSWORD"
@@ -52,12 +55,14 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
             buildConfigField("String", "REPAIR_ACCESS_CODE", "\"$debugRepairAccessCode\"")
             buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\"")
             buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15")
+            buildConfigField("String", "MAP_STYLE_URL", "\"${mapStyleUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
             val syncIntervalSeconds = (project.findProperty("syncIntervalSeconds")?.toString()
                 ?: System.getenv("OORO_SYNC_INTERVAL_SECONDS")
                 ?: "90").toIntOrNull()?.coerceIn(5, 300) ?: 90
             buildConfigField("int", "SYNC_INTERVAL_SECONDS", syncIntervalSeconds.toString())
         }
-        release { if (signingStore.isNotBlank()) signingConfig = signingConfigs.getByName("ooroRelease"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")); manifestPlaceholders["allowCleartext"] = false; buildConfigField("String", "API_BASE_URL", "\"$releaseApiUrl\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "false"); buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "false"); buildConfigField("String", "REPAIR_ACCESS_CODE", "\"$configuredRepairAccessCode\""); buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\""); buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15"); buildConfigField("int", "SYNC_INTERVAL_SECONDS", "90") }
+        release { if (signingStore.isNotBlank()) signingConfig = signingConfigs.getByName("ooroRelease"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")); manifestPlaceholders["allowCleartext"] = false; buildConfigField("String", "API_BASE_URL", "\"$releaseApiUrl\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "false"); buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "false"); buildConfigField("String", "REPAIR_ACCESS_CODE", "\"$configuredRepairAccessCode\""); buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\""); buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15"); buildConfigField("int", "SYNC_INTERVAL_SECONDS", "90"); buildConfigField("String", "MAP_STYLE_URL", "\"${mapStyleUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"") }
+
     }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
@@ -89,6 +94,8 @@ dependencies {
     testImplementation("androidx.room:room-testing:2.6.1")
     testImplementation("androidx.work:work-testing:2.10.0")
     testImplementation("org.robolectric:robolectric:4.14.1")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:core:1.6.1")

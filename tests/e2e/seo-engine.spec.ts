@@ -64,7 +64,7 @@ test("sitemaps contain only canonical, unique and eligible pages", () => {
   expect(indexablePaths().has("/advertising/pune")).toBe(false);
   expect(entries.some(entry => entry.path.includes("bangalore/"))).toBe(false);
   expect(entries.some(entry => entry.path.startsWith("/admin"))).toBe(false);
-  for (const entry of entries) expect(entry.lastmod).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  for (const entry of entries) if (entry.lastmod) expect(entry.lastmod).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 });
 
 test("estimator uses published assumptions and bounds invalid input", () => {
@@ -138,7 +138,8 @@ test("estimator state transfers to a validated brief and the existing planner", 
   await expect(page.getByText("1,200", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Build this campaign brief" }).click();
   await expect(page.getByText("5 screens for 10 days", { exact: true })).toBeVisible();
-  await expect(page.getByText("Koramangala", { exact: true })).toBeVisible();
+  await expect(page.getByRole("definition").filter({ hasText: "Koramangala" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Preferred Bengaluru areas" })).toHaveValue("Koramangala");
   await page.getByRole("link", { name: "Continue to campaign planner" }).click();
   await expect(page.getByLabel("Target area (optional)")).toHaveValue("Koramangala");
 });

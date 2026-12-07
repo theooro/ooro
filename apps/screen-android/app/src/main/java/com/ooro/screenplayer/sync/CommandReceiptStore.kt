@@ -1,88 +1,76 @@
 package com.ooro.screenplayer.sync
 
 import android.content.Context
-import android.content.SharedPreferences
 import com.ooro.screenplayer.api.CommandResult
 import org.json.JSONObject
 import java.time.Instant
 
-internal data class StoredCommandReceipt(
+internal enum class CommandReceiptPhase { RECEIVED, RUNNING, WAITING_RESUME, ACK_PENDING, ACKED }
+
+internal data class CommandReceipt(
     val commandId: String,
-    val phase: String,
-    val receivedAt: Instant,
-    val startedAt: Instant?,
-    val result: CommandResult?,
-    val commandType: String? = null,
+    val commandType: String,
+    val deviceId: String,
+    val phase: CommandReceiptPhase,
+    val expiresAt: Instant?,
+    val result: CommandResult? = null,
+    val updatedAt: Long = System.currentTimeMillis(),
 )
 
-/** Durable local command receipts let duplicate delivery retry only the acknowledgement. */
-internal class CommandReceiptStore(context: Context) {
-    private val prefs: SharedPreferences = context.getSharedPreferences("ooro_commands", Context.MODE_PRIVATE)
+/** Small durable journal for the bounded, idempotent screen-command set. */
+internal class CommandReceiptStore(context: Context, private val maxEntries: Int = 200) {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
-    fun get(commandId: String): StoredCommandReceipt? = prefs.getString(key(commandId), null)?.let(::decode)
-
-    fun pendingAcknowledgements(): List<StoredCommandReceipt> = prefs.all
-        .filterKeys { it.startsWith(PREFIX) }
-        .values.mapNotNull { (it as? String)?.let(::decode) }
-        .filter { it.phase == PHASE_RESULT && it.result != null }
-        .sortedBy { it.receivedAt }
-
-    fun startedReceipts(): List<StoredCommandReceipt> = prefs.all
-        .filterKeys { it.startsWith(PREFIX) }
-        .values.mapNotNull { (it as? String)?.let(::decode) }
-        .filter { it.phase == PHASE_STARTED }
-        .sortedBy { it.receivedAt }
-
-    fun markStarted(commandId: String, commandType: String, receivedAt: Instant, startedAt: Instant): Boolean =
-        save(StoredCommandReceipt(commandId, PHASE_STARTED, receivedAt, startedAt, null, commandType))
-
-    fun markWaitingForResume(commandId: String, commandType: String, receivedAt: Instant, startedAt: Instant): Boolean =
-        save(StoredCommandReceipt(commandId, PHASE_WAITING_FOR_RESUME, receivedAt, startedAt, null, commandType))
-
-    fun saveResult(result: CommandResult, commandType: String? = null): Boolean {
-        val previous = get(result.commandId)
-        return save(StoredCommandReceipt(result.commandId, PHASE_RESULT, previous?.receivedAt ?: result.receivedAt, previous?.startedAt ?: result.startedAt, result, previous?.commandType ?: commandType))
+    fun get(commandId: String): CommandReceipt? = synchronized(lock) {
+        prefs.getString(commandId, null)?.let(::decode)
     }
 
-    fun markAcknowledged(commandId: String): Boolean {
-        val previous = get(commandId) ?: return false
-        return save(previous.copy(phase = PHASE_ACKED))
+    fun forDevice(deviceId: String): List<CommandReceipt> = synchronized(lock) {
+        prefs.all.values.mapNotNull { (it as? String)?.let(::decode) }
+            .filter { it.deviceId == deviceId }
+            .sortedBy { it.updatedAt }
     }
 
-    private fun save(receipt: StoredCommandReceipt): Boolean {
-        val committed = prefs.edit().putString(key(receipt.commandId), encode(receipt)).commit()
-        if (committed) pruneAcknowledged()
-        return committed
+    fun put(receipt: CommandReceipt) = synchronized(lock) {
+        val encoded = encode(receipt)
+        check(prefs.edit().putString(receipt.commandId, encoded).commit()) { "Could not persist command receipt" }
+        pruneLocked()
     }
 
-    private fun pruneAcknowledged() {
-        val rows = prefs.all.filterKeys { it.startsWith(PREFIX) }
-            .values.mapNotNull { (it as? String)?.let(::decode) }
-            .sortedBy { it.receivedAt }
-        val excess = (rows.size - MAX_RECEIPTS).coerceAtLeast(0)
-        if (excess == 0) return
-        val removable = rows.filter { it.phase == PHASE_ACKED }.take(excess)
-        if (removable.isNotEmpty()) prefs.edit().also { edit -> removable.forEach { edit.remove(key(it.commandId)) } }.commit()
+    private fun pruneLocked() {
+        val decoded = prefs.all.mapNotNull { (key, value) ->
+            if (value !is String) null else decode(value)?.let { key to it }
+        }
+        val invalidKeys = prefs.all.keys - decoded.map { it.first }.toSet()
+        val removableTerminal = decoded.filter { it.second.phase == CommandReceiptPhase.ACKED }
+            .sortedByDescending { it.second.updatedAt }
+            .drop(maxEntries.coerceAtLeast(1))
+            .map { it.first }
+        val remove = invalidKeys + removableTerminal
+        if (remove.isNotEmpty()) prefs.edit().also { editor -> remove.forEach { key -> editor.remove(key) } }.commit()
     }
 
-    private fun encode(receipt: StoredCommandReceipt): String = JSONObject()
+    private fun encode(receipt: CommandReceipt) = JSONObject()
         .put("commandId", receipt.commandId)
-        .put("phase", receipt.phase)
-        .put("receivedAt", receipt.receivedAt.toString())
-        .put("startedAt", receipt.startedAt?.toString())
         .put("commandType", receipt.commandType)
+        .put("deviceId", receipt.deviceId)
+        .put("phase", receipt.phase.name)
+        .put("expiresAt", receipt.expiresAt?.toString())
+        .put("updatedAt", receipt.updatedAt)
         .put("result", receipt.result?.let(::encodeResult))
         .toString()
 
-    private fun decode(value: String): StoredCommandReceipt? = runCatching {
+    private fun decode(value: String): CommandReceipt? = runCatching {
         val json = JSONObject(value)
-        StoredCommandReceipt(
+        val result = json.optJSONObject("result")?.let(::decodeResult)
+        CommandReceipt(
             commandId = json.getString("commandId"),
-            phase = json.getString("phase"),
-            receivedAt = Instant.parse(json.getString("receivedAt")),
-            startedAt = json.optString("startedAt").takeIf { it.isNotBlank() && it != "null" }?.let(Instant::parse),
-            result = json.optJSONObject("result")?.let(::decodeResult),
-            commandType = json.optString("commandType").takeIf { it.isNotBlank() && it != "null" },
+            commandType = json.getString("commandType"),
+            deviceId = json.getString("deviceId"),
+            phase = CommandReceiptPhase.valueOf(json.getString("phase")),
+            expiresAt = json.optString("expiresAt").takeIf { it.isNotBlank() && it != "null" }?.let(Instant::parse),
+            result = result,
+            updatedAt = json.optLong("updatedAt", 0L),
         )
     }.getOrNull()
 
@@ -107,14 +95,8 @@ internal class CommandReceiptStore(context: Context) {
         errorMessage = json.optString("errorMessage").takeIf { it.isNotBlank() && it != "null" },
     )
 
-    private fun key(commandId: String) = "$PREFIX$commandId"
-
     companion object {
-        private const val PREFIX = "receipt:"
-        private const val MAX_RECEIPTS = 200
-        const val PHASE_STARTED = "STARTED"
-        const val PHASE_WAITING_FOR_RESUME = "WAITING_FOR_RESUME"
-        const val PHASE_RESULT = "RESULT"
-        const val PHASE_ACKED = "ACKED"
+        private const val PREFERENCES = "ooro_command_receipts_v1"
+        private val lock = Any()
     }
 }

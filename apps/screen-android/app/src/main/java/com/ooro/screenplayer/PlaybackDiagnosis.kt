@@ -77,7 +77,7 @@ internal fun diagnoseCachedPlayback(
 }
 
 internal fun cachedPlaybackDiagnosisMessage(diagnosis: CachedPlaybackDiagnosis): String = when {
-    diagnosis.clock == DeviceClockStatus.SKEWED -> "DEVICE_CLOCK_SKEW · device time differs from trusted API time; schedule checks use device time"
+    diagnosis.clock == DeviceClockStatus.SKEWED -> "DEVICE_CLOCK_SKEW · device time differs from trusted API time; delivery requires authenticated schedule time"
     diagnosis.manifest == CachedManifestStatus.MISSING -> "NO_CACHED_MANIFEST · no accepted manifest is stored"
     diagnosis.manifest == CachedManifestStatus.UNPAIRED -> "UNPAIRED · cached content cannot be selected without a paired screen identity"
     diagnosis.manifest == CachedManifestStatus.SCREEN_MISMATCH -> "SCREEN_IDENTITY_MISMATCH · cached manifest does not match the paired screen"
@@ -85,13 +85,13 @@ internal fun cachedPlaybackDiagnosisMessage(diagnosis: CachedPlaybackDiagnosis):
     diagnosis.schedule == CachedScheduleStatus.INACTIVE -> "SCHEDULE_INACTIVE · no cached campaign is active at the device time"
     diagnosis.assets == CachedAssetsStatus.MISSING_OR_UNVERIFIED -> "CACHED_ASSET_UNVERIFIED · active campaigns have no verified local asset"
     diagnosis.refresh == CachedRefreshStatus.REFRESH_OVERDUE -> "CACHED_MANIFEST_STALE · last accepted manifest is older than two refresh intervals"
-    diagnosis.refreshLease == CachedLeaseStatus.EXPIRED -> "REFRESH_LEASE_EXPIRED · cached primary playback remains governed by campaign schedule and verified assets"
+    diagnosis.refreshLease == CachedLeaseStatus.EXPIRED -> "REFRESH_LEASE_EXPIRED · cached delivery is blocked until authenticated authorization is renewed"
     else -> "CACHED_PLAYBACK_DIAGNOSIS_RECORDED · inspect individual manifest, schedule, asset, lease, and clock fields"
 }
 
-/** Cached primary playback remains eligible after the refresh lease ends when its schedule and assets pass. */
+/** Diagnostic eligibility never extends the authenticated server authorization lease. */
 internal fun cachedPrimaryPlaybackEligible(diagnosis: CachedPlaybackDiagnosis, hasServerIssuedLease: Boolean): Boolean =
-    hasServerIssuedLease &&
+    hasServerIssuedLease && diagnosis.refreshLease == CachedLeaseStatus.CURRENT && diagnosis.clock != DeviceClockStatus.SKEWED &&
         diagnosis.manifest == CachedManifestStatus.PRESENT &&
         diagnosis.schedule == CachedScheduleStatus.ACTIVE &&
         diagnosis.assets == CachedAssetsStatus.VERIFIED

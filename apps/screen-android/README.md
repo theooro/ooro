@@ -27,6 +27,10 @@ The Gradle configuration intentionally requires an explicit API URL; it does not
 
 The device UUID and encrypted device token are persisted. Pairing stores the device session, manifests are activated only after required assets are cached, and the last valid manifest remains available during network loss. Images and videos are rendered from the local creative cache through Media3 for video playback. Fine/coarse location permission is requested for telemetry only; denying it does not block pairing or playback. While the player is active, heartbeats are sent about every 15 seconds when moving and 90 seconds when stationary; location fixes are requested at a 10-second/75-meter provider interval. No background-location permission is requested.
 
+The manifest refreshes every three minutes while Android reports validated internet. Map rendering uses MapLibre with a provider-neutral style URL configured at build time through `-PmapStyleUrl=https://...` or `OORO_MAP_STYLE_URL`. Configure a production tile provider whose license and usage limits cover the deployment. The player does not use the public OpenStreetMap tile endpoint as a production service; without a configured HTTPS style, the map zone shows a non-blocking unavailable message and advertising playback continues.
+
+Offline playback requires the active screen identity, a previously authenticated manifest, a locally checksum-verified asset, and an explicit API `deliveryQuota.unlimited=true` grant. That grant permits cached creatives to keep looping through process restart and cold reboot without local per-play reservations. After a reboot invalidates the monotonic trusted-time lease, campaign date eligibility is frozen at the manifest's authenticated `generatedAt` instant; the client does not invent a trusted current timestamp. Proofs produced without a live authenticated time anchor are tagged `timingVerified=false` and remain non-billable (`UNVERIFIED_TIME`) on the API until reconciled. The current server manifest remains authoritative for campaign state, dates, assignments, approvals, funding, and creative order as soon as validated connectivity returns. Bounded exhausted grants do not receive offline looping. Campaign start and end calendar dates are inclusive in Asia/Kolkata; the API represents that as a UTC start-inclusive, next-midnight-exclusive window. Proof rows remain queued locally until the API acknowledges their stable event IDs. Confirmed unpair invalidates the screen-bound offline grant while retaining cached files and queued proof history.
+
 ## Kiosk and boot
 
 `BootReceiver` starts paired devices after boot and package replacement. Without Device Owner, the player uses immersive fullscreen only. When provisioned as Device Owner, the app configures Lock Task and starts it from the display activity. Provision managed test hardware after a factory reset with:
@@ -67,10 +71,10 @@ and proof attribution still apply.
 must carry a future lease and expired responses are rejected. An already
 accepted Room manifest can continue its main-campaign creatives offline after
 that lease expires, while paired-screen identity, verified local checksums,
-campaign dates, and schedules remain enforced. The lease is never extended on
+campaign dates remain governed by the authenticated server grant and the offline policy described above. The lease is never extended on
 device. V3 sponsor placement is separate and becomes blank when its lease or
-authorization is invalid. A missing manifest, empty approved playlist, stale
-device clock that makes schedules ineligible, or missing/corrupt assets is
+authorization is invalid. A missing manifest, empty approved playlist, missing authenticated
+schedule-time authorization, or missing/corrupt assets is
 reported as a blocked playback reason rather than an automatic-resume promise.
 
 While the player is active, a paired device checks for a manifest update every

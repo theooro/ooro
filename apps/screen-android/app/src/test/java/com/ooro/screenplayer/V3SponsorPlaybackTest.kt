@@ -27,7 +27,7 @@ class V3SponsorPlaybackTest {
 
         val tracker = PlaybackStateTracker()
         val session = PlaybackSession("proof-fixture", presentation!!.item.id, presentation.item.campaignId,
-            presentation.item.creativeId, presentation.item.assetId, now, 10_000, presentation.proofLane)
+            presentation.item.creativeId, presentation.item.assetId, now, 10_000, slotId = presentation.proofLane)
         assertTrue(tracker.start(session))
         val ended = tracker.finish(presentation.item.id, presentation.proofLane)
         assertEquals("fixture-campaign", ended?.campaignId)

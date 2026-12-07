@@ -27,6 +27,7 @@ export function ContentSettings() {
   const [sponsorOptions, setSponsorOptions] = useState<SponsorOption[]>([]);
   const [sponsorAuthorization, setSponsorAuthorization] = useState<SponsorAuthorization>(null);
   const [sponsorSelection, setSponsorSelection] = useState("");
+
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
   const [loading, setLoading] = useState(true);
@@ -61,6 +62,7 @@ export function ContentSettings() {
 
   useEffect(() => {
     let active = true;
+
     setZone(initialZone);
     setSavedContractVersion(null);
     setSponsorOptions([]);
@@ -68,6 +70,7 @@ export function ContentSettings() {
     setSponsorSelection("");
     if (!screenId) return () => { active = false; };
     setLoadingScreen(true);
+
     setError("");
     setSaved("");
     fetch(`/api/admin/screens/${screenId}/zones`, { cache: "no-store" }).then(async zoneResponse => {
@@ -82,6 +85,7 @@ export function ContentSettings() {
     }).catch(caught => {
       if (active) setError(caught instanceof Error ? caught.message : "Screen configuration could not be loaded.");
     }).finally(() => { if (active) setLoadingScreen(false); });
+
     return () => { active = false; };
   }, [screenId]);
 
@@ -126,7 +130,7 @@ export function ContentSettings() {
     const response = await fetch(`/api/admin/screens/${screenId}/zones`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
     const body = await response.json();
     if (!response.ok) { setError(body.error?.message || "Screen layout could not be saved."); return; }
-    setSavedContractVersion(zone.layoutContractVersion);
+    setSavedContractVersion(body.data.layoutContractVersion);
     setSaved("Layout saved. The screen will receive it on its next manifest sync.");
   }
 
@@ -140,7 +144,7 @@ export function ContentSettings() {
       const body = await response.json();
       if (!response.ok) throw new Error(body.error?.message || "Sponsor placement could not be saved.");
       setSponsorAuthorization(selected ? { campaignId: selected.campaignId, creativeId: selected.creativeId, contractVersion: 1, slotId: "V3_SPONSOR" } : null);
-      setSaved(selected ? "Sponsor placement saved. Server eligibility is checked again when the manifest is built." : "Sponsor authorization cleared; the slot stays blank until an eligible creative is assigned.");
+      setSaved(selected ? "Sponsor placement saved. Server eligibility is checked again when the manifest is built." : "Explicit sponsor selection cleared; separately assigned eligible sponsored content can still play.");
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Sponsor placement could not be saved."); }
     finally { setSavingSponsor(false); }
   }
@@ -151,8 +155,9 @@ export function ContentSettings() {
     <PageHeader eyebrow="Admin / Display content" title="Display content" description="Manage the screen layout and the content that appears in each zone." />
     <AdminSubnav />
     <section className="rounded-2xl border border-white/10 bg-[#191f24] p-5 sm:p-6" aria-labelledby="sponsored-placement-title">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"><div><p className="app-eyebrow">Screen placement</p><h2 id="sponsored-placement-title" className="mt-2 text-lg font-semibold text-neutral-100">Campaign sponsored playback and V3 sponsor placement are separate</h2><p className="mt-2 max-w-3xl text-sm leading-6 text-neutral-400">Campaign sponsored playback remains in its scheduled playback lane. The V3 sponsor reference is a separate upper-right placement and is emitted only while its creative remains authorized and eligible.</p></div><span className={`inline-flex w-fit shrink-0 items-center rounded-full border px-3 py-1.5 text-xs font-semibold ${isV3 && canActivateSponsoredSlot ? "border-lime-400/30 bg-lime-400/10 text-lime-200" : "border-amber-400/30 bg-amber-400/10 text-amber-200"}`}>{isV3Active ? "V3 configuration saved" : isV3 && !canActivateSponsoredSlot ? "V3 selected · player support unverified" : isV3 ? "V3 selected · save to activate" : "Legacy layout active"}</span></div>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"><div><p className="app-eyebrow">Screen placement</p><h2 id="sponsored-placement-title" className="mt-2 text-lg font-semibold text-neutral-100">V3 sponsored placement</h2><p className="mt-2 max-w-3xl text-sm leading-6 text-neutral-400">Choose an eligible approved image for the screen’s sponsored region. Approval, funding, verified assets and player capability are checked again at delivery. A separately assigned sponsored image is used when no explicit placement is selected.</p></div><span className={`inline-flex w-fit shrink-0 items-center rounded-full border px-3 py-1.5 text-xs font-semibold ${isV3 && canActivateSponsoredSlot ? "border-lime-400/30 bg-lime-400/10 text-lime-200" : "border-amber-400/30 bg-amber-400/10 text-amber-200"}`}>{isV3Active ? "V3 configuration saved" : isV3 && !canActivateSponsoredSlot ? "V3 selected · player support unverified" : isV3 ? "V3 selected · save to activate" : "Legacy layout active"}</span></div>
       {!v3Supported && <p className="mt-4 rounded-lg border border-amber-400/20 bg-amber-400/[.06] px-4 py-3 text-xs leading-5 text-amber-100">This API has not reported a layout contract for this screen. V3 controls remain locked until the screen and API report compatible support.</p>}
+
     </section>
     <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.2fr)_minmax(340px,.8fr)]">
       <SectionCard title="Legacy news ticker" description="Global and city announcements are delivered according to the existing manifest eligibility rules.">
@@ -170,6 +175,7 @@ export function ContentSettings() {
           {!isV3 && <div className="mt-4 grid gap-3 sm:grid-cols-2">{([ ["primaryWidthPercent", "Primary area width (%)"], ["adHeightPercent", "Main creative height (%)"], ["qrHeightPercent", "QR area height (%)"], ["newsScrollSpeed", "Legacy ticker speed"] ] as const).map(([key, label]) => <label className="block text-sm font-medium" key={key}>{label}<input type="number" value={zone[key]} onChange={event => setZone(current => ({ ...current, [key]: Number(event.target.value) || 0 }))} className={fieldClass} /></label>)}</div>}
           {isV3 && <><p className="mt-4 rounded-lg border border-[#dfff00]/20 bg-[#dfff00]/[.05] p-4 text-sm leading-6 text-neutral-200">V3 sponsor placement uses a separate reference in the manifest. It does not replace campaign-level sponsored playback or invent creative, campaign, or QR data.</p><SectionCard title="V3 sponsor placement" description="The API lists approved, eligible creatives and revalidates authorization and schedule before manifest delivery."><label className="block text-sm font-medium">Eligible campaign creative<select value={sponsorSelection} onChange={event => setSponsorSelection(event.target.value)} disabled={loadingScreen || savingSponsor} className={fieldClass}><option value="">No sponsor assigned — keep slot blank</option>{sponsorOptions.map(option => <option key={sponsorKey(option)} value={sponsorKey(option)}>{option.campaignName} — {option.creativeName} ({option.type})</option>)}</select></label>{sponsorAuthorization && !currentAuthorizationIsEligible && <p role="status" className="mt-3 text-sm text-amber-200">The saved assignment is no longer eligible and will not be emitted in the manifest.</p>}{!canActivateSponsoredSlot && <p role="status" className="mt-3 text-sm text-amber-200">The API has not reported this screen’s player capability. The authorization can be configured, but this interface cannot confirm the device will render it.</p>}<button type="button" onClick={() => void saveSponsorPlacement()} disabled={loadingScreen || savingSponsor} className={`${primaryButton} mt-4`}>{savingSponsor ? "Saving…" : "Save sponsor placement"}</button></SectionCard></>}
           <button type="button" onClick={() => void saveZone()} className={`${primaryButton} mt-5`}>Save layout</button>
+
         </>}
       </SectionCard>
     </div>

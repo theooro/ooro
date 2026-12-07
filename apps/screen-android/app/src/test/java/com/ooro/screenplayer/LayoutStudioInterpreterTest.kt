@@ -2,6 +2,7 @@ package com.ooro.screenplayer
 
 import com.ooro.screenplayer.layoutstudio.LayoutParseResult
 import com.ooro.screenplayer.layoutstudio.LayoutStudioInterpreter
+import com.ooro.screenplayer.layoutstudio.nextLayoutRotationIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -9,7 +10,7 @@ import org.junit.Test
 
 class LayoutStudioInterpreterTest {
     private fun contract(zones: String = """
-        [{"id":"hero","type":"IMAGE","label":"Hero","schemaVersion":1,"geometry":{"x":0,"y":0,"width":0.8,"height":1},"zIndex":0,"fit":"FIT","contentBinding":{"kind":"APPROVED_CREATIVE","referenceId":"asset-1"},"visible":true},
+        [{"id":"hero","type":"IMAGE","label":"Hero","schemaVersion":1,"geometry":{"x":0,"y":0,"width":0.8,"height":1},"zIndex":0,"fit":"FIT","contentBinding":{"kind":"NONE"},"visible":true},
          {"id":"copy","type":"TEXT","label":"Offer","schemaVersion":1,"geometry":{"x":0.8,"y":0,"width":0.2,"height":1},"zIndex":1,"fit":"FIT","contentBinding":{"kind":"NONE"},"visible":true}]
     """.trimIndent()) = """{"contractVersion":1,"mode":"CUSTOM","preset":"CUSTOM_CANVAS","profileId":"OORO_PREMIUM","target":{"width":1280,"height":720},"zones":$zones}"""
 
@@ -21,12 +22,23 @@ class LayoutStudioInterpreterTest {
         assertEquals(1536, LayoutStudioInterpreter.toPixelRect(hero, 1920, 1080).width)
     }
 
-    @Test fun `main campaign ad is a supported slot but does not grant eligibility`() {
-        val mainAd = """[{"id":"main","type":"MAIN_AD","label":"Main ad","schemaVersion":1,"geometry":{"x":0,"y":0,"width":1,"height":1},"zIndex":0,"fit":"FIT","contentBinding":{"kind":"APPROVED_CREATIVE","referenceId":"creative-ref"},"visible":true}]"""
+    @Test fun `rejects creative rotation references because Scheduler owns ordering`() {
+        val rotating = """[{"id":"hero","type":"IMAGE","label":"Hero","schemaVersion":1,"geometry":{"x":0,"y":0,"width":0.8,"height":1},"zIndex":0,"fit":"FIT","contentBinding":{"kind":"NONE"},"rotation":{"version":1,"mode":"SEQUENTIAL","items":[{"referenceId":"creative-a","durationSeconds":3},{"referenceId":"creative-b","durationSeconds":3600}]},"visible":true}]"""
+        assertEquals("SCHEDULER_OWNS_SLOT_CONTENT", (LayoutStudioInterpreter.parse(contract(rotating)) as LayoutParseResult.Invalid).code)
+    }
+
+    @Test fun `sequential rotation wraps indices and empty rotation stays safe`() {
+        assertEquals(1, nextLayoutRotationIndex(0, 2))
+        assertEquals(0, nextLayoutRotationIndex(1, 2))
+        assertEquals(0, nextLayoutRotationIndex(0, 0))
+    }
+
+    @Test fun `main campaign ad is a geometry-only slot and creative identifiers are rejected`() {
+        val mainAd = """[{"id":"main","type":"MAIN_AD","label":"Main ad","schemaVersion":1,"geometry":{"x":0,"y":0,"width":1,"height":1},"zIndex":0,"fit":"FIT","contentBinding":{"kind":"NONE"},"visible":true}]"""
         val parsed = LayoutStudioInterpreter.parse(contract(mainAd))
         assertTrue(parsed is LayoutParseResult.Valid)
-        // The interpreter only carries the binding reference; campaign eligibility remains outside layout parsing.
-        assertEquals("APPROVED_CREATIVE", (parsed as LayoutParseResult.Valid).contract.zones.single().bindingKind)
+        val pinned = mainAd.replace("\"kind\":\"NONE\"", "\"kind\":\"APPROVED_CREATIVE\",\"referenceId\":\"creative-ref\"")
+        assertEquals("SCHEDULER_OWNS_SLOT_CONTENT", (LayoutStudioInterpreter.parse(contract(pinned)) as LayoutParseResult.Invalid).code)
     }
 
     @Test fun `schema widgets without a native implementation fail closed`() {
@@ -46,14 +58,14 @@ class LayoutStudioInterpreterTest {
     @Test fun `optional widgets require explicit capabilities`() {
         val zones = """[{"id":"ticker","type":"TICKER","label":"Ticker","schemaVersion":1,"geometry":{"x":0,"y":0,"width":1,"height":0.1},"zIndex":0,"fit":"FIT","contentBinding":{"kind":"NONE"},"visible":true}]"""
         val rejected = LayoutStudioInterpreter.parse(contract(zones)) as LayoutParseResult.Invalid
-        assertEquals("WIDGET_CAPABILITY_REQUIRED", rejected.code)
-        assertTrue(LayoutStudioInterpreter.parse(contract(zones), setOf("TICKER")) is LayoutParseResult.Valid)
+        assertEquals("WIDGET_PROVIDER_UNAVAILABLE", rejected.code)
+        assertEquals("WIDGET_PROVIDER_UNAVAILABLE", (LayoutStudioInterpreter.parse(contract(zones), setOf("TICKER")) as LayoutParseResult.Invalid).code)
     }
 
     @Test fun `capability widgets remain within per-layout resource budgets`() {
         val maps = """[{"id":"map-a","type":"NAVIGATION_MAP","label":"Map A","schemaVersion":1,"geometry":{"x":0,"y":0,"width":0.5,"height":1},"zIndex":0,"contentBinding":{"kind":"NONE"},"visible":true},{"id":"map-b","type":"NAVIGATION_MAP","label":"Map B","schemaVersion":1,"geometry":{"x":0.5,"y":0,"width":0.5,"height":1},"zIndex":1,"contentBinding":{"kind":"NONE"},"visible":true}]"""
         val result = LayoutStudioInterpreter.parse(contract(maps), setOf("NAVIGATION_MAP")) as LayoutParseResult.Invalid
-        assertEquals("WIDGET_BUDGET_EXCEEDED", result.code)
+        assertEquals("WIDGET_PROVIDER_UNAVAILABLE", result.code)
     }
 
     @Test fun `invalid bounds overlap and multiple video zones fail closed`() {
@@ -63,22 +75,22 @@ class LayoutStudioInterpreterTest {
         assertEquals("VIDEO_DECODER_BUDGET_EXCEEDED", (LayoutStudioInterpreter.parse(contract(video)) as LayoutParseResult.Invalid).code)
     }
 
-    @Test fun `unbound sponsor never passes validation`() {
+    @Test fun `sponsor geometry does not require a pinned creative identifier`() {
         val sponsor = """[{"id":"s","type":"SPONSORED_AD","label":"Sponsor","schemaVersion":1,"geometry":{"x":0,"y":0,"width":1,"height":1},"zIndex":0,"fit":"FIT","contentBinding":{"kind":"NONE"},"visible":true}]"""
-        assertEquals("SPONSOR_AUTHORIZATION_REQUIRED", (LayoutStudioInterpreter.parse(contract(sponsor)) as LayoutParseResult.Invalid).code)
+        assertTrue(LayoutStudioInterpreter.parse(contract(sponsor)) is LayoutParseResult.Valid)
     }
 
     @Test fun `main ad plus a video widget is rejected because runtime main media may itself be video`() {
-        val zones = """[{"id":"main","type":"MAIN_AD","label":"Main","schemaVersion":1,"geometry":{"x":0,"y":0,"width":0.6,"height":1},"zIndex":0,"fit":"FIT","contentBinding":{"kind":"NONE"},"visible":true},{"id":"video","type":"VIDEO","label":"Video","schemaVersion":1,"geometry":{"x":0.6,"y":0,"width":0.4,"height":1},"zIndex":1,"fit":"FIT","contentBinding":{"kind":"APPROVED_CREATIVE","referenceId":"creative"},"visible":true}]"""
+        val zones = """[{"id":"main","type":"MAIN_AD","label":"Main","schemaVersion":1,"geometry":{"x":0,"y":0,"width":0.6,"height":1},"zIndex":0,"fit":"FIT","contentBinding":{"kind":"NONE"},"visible":true},{"id":"video","type":"VIDEO","label":"Video","schemaVersion":1,"geometry":{"x":0.6,"y":0,"width":0.4,"height":1},"zIndex":1,"fit":"FIT","contentBinding":{"kind":"NONE"},"visible":true}]"""
         val result = LayoutStudioInterpreter.parse(contract(zones)) as LayoutParseResult.Invalid
         assertEquals("VIDEO_DECODER_BUDGET_EXCEEDED", result.code)
     }
 
-    @Test fun `destination and creative bindings are restricted to compatible widget types`() {
+    @Test fun `creative and destination identifiers are rejected for every widget type`() {
         val textCreative = """[{"id":"copy","type":"TEXT","label":"Copy","schemaVersion":1,"geometry":{"x":0,"y":0,"width":1,"height":1},"zIndex":0,"fit":"FIT","contentBinding":{"kind":"APPROVED_CREATIVE","referenceId":"creative"},"visible":true}]"""
-        assertEquals("CREATIVE_SLOT_MISMATCH", (LayoutStudioInterpreter.parse(contract(textCreative)) as LayoutParseResult.Invalid).code)
+        assertEquals("SCHEDULER_OWNS_SLOT_CONTENT", (LayoutStudioInterpreter.parse(contract(textCreative)) as LayoutParseResult.Invalid).code)
         val imageDestination = """[{"id":"image","type":"IMAGE","label":"Image","schemaVersion":1,"geometry":{"x":0,"y":0,"width":1,"height":1},"zIndex":0,"fit":"FIT","contentBinding":{"kind":"AUTHORIZED_DESTINATION","referenceId":"destination"},"visible":true}]"""
-        assertEquals("DESTINATION_SLOT_MISMATCH", (LayoutStudioInterpreter.parse(contract(imageDestination)) as LayoutParseResult.Invalid).code)
+        assertEquals("SCHEDULER_OWNS_SLOT_CONTENT", (LayoutStudioInterpreter.parse(contract(imageDestination)) as LayoutParseResult.Invalid).code)
     }
 
     @Test fun `malformed JSON returns safe error`() {

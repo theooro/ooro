@@ -1,82 +1,95 @@
 package com.ooro.screenplayer
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
 import com.ooro.screenplayer.api.CommandResult
-import com.ooro.screenplayer.sync.CommandReceiptAction
+import com.ooro.screenplayer.sync.CommandReceipt
+import com.ooro.screenplayer.sync.CommandReceiptPhase
 import com.ooro.screenplayer.sync.CommandReceiptStore
-import com.ooro.screenplayer.sync.commandReceiptAction
-import com.ooro.screenplayer.sync.deviceCommandExpired
-import com.ooro.screenplayer.sync.playerResumeMayAcknowledge
-import com.ooro.screenplayer.sync.validDeviceCommandId
-import com.ooro.screenplayer.sync.validDeviceCommandPayload
-import org.json.JSONObject
+import com.ooro.screenplayer.sync.ReceiptRecovery
+import com.ooro.screenplayer.sync.commandIdIsValid
+import com.ooro.screenplayer.sync.commandIsExpired
+import com.ooro.screenplayer.sync.receiptRecovery
+import com.ooro.screenplayer.sync.sanitizedCommandError
+import com.ooro.screenplayer.sync.supportedDeviceCommand
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
+import org.robolectric.RuntimeEnvironment
 import java.time.Instant
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29])
 class CommandProcessorPolicyTest {
-    private val context = ApplicationProvider.getApplicationContext<Context>()
-    private val now = Instant.parse("2026-11-16T10:00:00Z")
-
-    @Test fun commandIdExpiryAndPayloadAreValidatedBeforeExecution() {
-        assertTrue(validDeviceCommandId("123e4567-e89b-12d3-a456-426614174000"))
-        assertFalse(validDeviceCommandId("bad/id"))
-        assertTrue(deviceCommandExpired(now, now))
-        assertFalse(deviceCommandExpired(now.plusSeconds(1), now))
-        assertFalse(deviceCommandExpired(null, now)) // UNPAIR has no expiry in the API contract.
-        assertTrue(validDeviceCommandPayload("REFRESH_MANIFEST", JSONObject().put("manifestVersion", 42)))
-        assertFalse(validDeviceCommandPayload("REFRESH_MANIFEST", JSONObject().put("manifestVersion", -1)))
-        assertFalse(validDeviceCommandPayload("RESTART_PLAYER", JSONObject().put("shell", "not supported")))
-        assertTrue(validDeviceCommandPayload("REBOOT", JSONObject().put("confirmation", true)))
-        assertFalse(validDeviceCommandPayload("REBOOT", JSONObject()))
+    @Test fun commandValidationRejectsMalformedIdsAndUnknownOrInstallCommands() {
+        assertTrue(commandIdIsValid("00000000-0000-0000-0000-000000000001"))
+        assertFalse(commandIdIsValid("not-a-command-id"))
+        assertTrue(supportedDeviceCommand("SYNC_MANIFEST"))
+        assertTrue(supportedDeviceCommand("RESTART_PLAYER"))
+        assertFalse(supportedDeviceCommand("INSTALL_RELEASE"))
+        assertFalse(supportedDeviceCommand("SHELL"))
     }
 
-    @Test fun terminalAcknowledgementSurvivesReceiptStoreRecreationAndDuplicateDeliveryOnlyRetriesAck() {
-        val id = "command-fixture-1"
-        val received = now.minusSeconds(5)
-        val started = now.minusSeconds(4)
-        val original = CommandResult(id, "device-fixture", "SUCCEEDED", received, started, now)
-        val firstProcess = CommandReceiptStore(context)
-        assertTrue(firstProcess.markStarted(id, "REFRESH_MANIFEST", received, started))
-        assertTrue(firstProcess.saveResult(original))
-
-        val afterProcessRestart = CommandReceiptStore(context)
-        val receipt = afterProcessRestart.get(id)
-        assertEquals(original, receipt?.result)
-        assertEquals(CommandReceiptAction.RETRY_ACKNOWLEDGEMENT, commandReceiptAction(receipt))
-        assertEquals(listOf(id), afterProcessRestart.pendingAcknowledgements().map { it.commandId })
-
-        // A repeated command after the server accepted the result is acknowledged locally;
-        // a still later duplicate must not execute the side effect again.
-        assertTrue(afterProcessRestart.markAcknowledged(id))
-        assertEquals(CommandReceiptAction.SKIP_ACKNOWLEDGED, commandReceiptAction(afterProcessRestart.get(id)))
-        assertTrue(afterProcessRestart.pendingAcknowledgements().isEmpty())
-        context.getSharedPreferences("ooro_commands", Context.MODE_PRIVATE).edit().clear().commit()
+    @Test fun expiryIsEnforcedAtExclusiveBoundary() {
+        val now = Instant.parse("2026-11-16T00:00:00Z")
+        assertFalse(commandIsExpired(now.plusSeconds(1), now))
+        assertTrue(commandIsExpired(now, now))
+        assertTrue(commandIsExpired(now.minusSeconds(1), now))
+        assertFalse(commandIsExpired(null, now)) // Null expiry is used by API-owned reconciliation commands.
     }
 
-    @Test fun processInterruptionIsReportedInsteadOfRepeatingAnUncertainSideEffect() {
-        val store = CommandReceiptStore(context)
-        val id = "command-interrupted-fixture"
-        assertTrue(store.markStarted(id, "RESTART_PLAYER", now.minusSeconds(2), now.minusSeconds(1)))
-        assertEquals(CommandReceiptAction.REPORT_INTERRUPTED, commandReceiptAction(store.get(id)))
-        val afterProcessRestart = CommandReceiptStore(context)
-        assertEquals(listOf(id), afterProcessRestart.startedReceipts().map { it.commandId })
-        assertEquals(CommandReceiptAction.REPORT_INTERRUPTED, commandReceiptAction(afterProcessRestart.get(id)))
-        assertEquals(CommandReceiptAction.WAIT_FOR_PLAYER_RESUME, commandReceiptAction(
-            store.get(id)?.copy(phase = CommandReceiptStore.PHASE_WAITING_FOR_RESUME),
-        ))
-        val waiting = store.get(id)!!.copy(phase = CommandReceiptStore.PHASE_WAITING_FOR_RESUME)
-        assertFalse(playerResumeMayAcknowledge("another-command", waiting))
-        assertFalse(playerResumeMayAcknowledge(id, store.get(id)))
-        assertTrue(playerResumeMayAcknowledge(id, waiting))
-        context.getSharedPreferences("ooro_commands", Context.MODE_PRIVATE).edit().clear().commit()
+    @Test fun receiptRecoveryRetriesAcknowledgementButNeverRepeatsInterruptedSideEffects() {
+        assertEquals(ReceiptRecovery.RETRY_ACK, receiptRecovery(CommandReceiptPhase.ACK_PENDING, expired = false))
+        assertEquals(ReceiptRecovery.FAIL_INTERRUPTED, receiptRecovery(CommandReceiptPhase.RUNNING, expired = false))
+        assertEquals(ReceiptRecovery.REPLAY_NOT_STARTED, receiptRecovery(CommandReceiptPhase.RECEIVED, expired = false))
+        assertEquals(ReceiptRecovery.FAIL_EXPIRED, receiptRecovery(CommandReceiptPhase.RECEIVED, expired = true))
+        assertEquals(ReceiptRecovery.WAIT_FOR_RESUME, receiptRecovery(CommandReceiptPhase.WAITING_RESUME, expired = false))
+        assertEquals(ReceiptRecovery.FAIL_EXPIRED, receiptRecovery(CommandReceiptPhase.WAITING_RESUME, expired = true))
+        assertEquals(ReceiptRecovery.NONE, receiptRecovery(CommandReceiptPhase.ACKED, expired = false))
+    }
+
+    @Test fun diagnosticsErrorsAreSanitizedAndBounded() {
+        assertEquals("Auth token=[redacted]", sanitizedCommandError("Auth token=secret-value"))
+        assertTrue(sanitizedCommandError("x".repeat(300)).length <= 180)
+    }
+
+    @Test fun commandReceiptAndAcknowledgementSurviveStoreRecreation() {
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("ooro_command_receipts_v1", 0).edit().clear().commit()
+        val id = "00000000-0000-0000-0000-000000000002"
+        val now = Instant.parse("2026-11-16T00:00:00Z")
+        val result = CommandResult(id, "device-a", "SUCCEEDED", now, now, now)
+        CommandReceiptStore(context).put(CommandReceipt(id, "SYNC_MANIFEST", "device-a", CommandReceiptPhase.ACK_PENDING, now.plusSeconds(30), result, now.toEpochMilli()))
+
+        val restored = CommandReceiptStore(context).get(id)
+        assertNotNull(restored)
+        assertEquals(CommandReceiptPhase.ACK_PENDING, restored?.phase)
+        assertEquals("device-a", restored?.deviceId)
+        assertEquals(result, restored?.result)
+    }
+
+    @Test fun missingReceiptRemainsUnknownAndIsNotTreatedAsAcknowledged() {
+        val context = RuntimeEnvironment.getApplication()
+        assertNull(CommandReceiptStore(context).get("00000000-0000-0000-0000-000000000003"))
+    }
+
+    @Test fun receiptCleanupRemovesOldAcknowledgedRowsButKeepsPendingResults() {
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("ooro_command_receipts_v1", 0).edit().clear().commit()
+        val store = CommandReceiptStore(context, maxEntries = 1)
+        val now = Instant.parse("2026-11-16T00:00:00Z")
+        val oldId = "00000000-0000-0000-0000-000000000004"
+        val recentId = "00000000-0000-0000-0000-000000000005"
+        val pendingId = "00000000-0000-0000-0000-000000000006"
+        fun receipt(id: String, phase: CommandReceiptPhase, at: Long) = CommandReceipt(id, "HEALTH_CHECK", "device-a", phase, null,
+            CommandResult(id, "device-a", "SUCCEEDED", now, now, now), at)
+        store.put(receipt(oldId, CommandReceiptPhase.ACKED, 1))
+        store.put(receipt(recentId, CommandReceiptPhase.ACKED, 2))
+        store.put(receipt(pendingId, CommandReceiptPhase.ACK_PENDING, 3))
+        assertNull(store.get(oldId))
+        assertNotNull(store.get(recentId))
+        assertEquals(CommandReceiptPhase.ACK_PENDING, store.get(pendingId)?.phase)
     }
 }

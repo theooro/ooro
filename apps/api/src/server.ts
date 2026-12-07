@@ -4,6 +4,7 @@ import { deliverOtp } from './domain/otp-delivery.js'
 import { registerNetworkOperations } from './network-operations.js'
 import { registerOperations } from './operations.js'
 import { registerAdminManagement } from './admin-management.js'
+import { registerAssetRoutes } from './asset-routes.js'
 import { Prisma } from '@prisma/client'
 import cors from '@fastify/cors'
 import helmet from '@fastify/helmet'
@@ -11,12 +12,16 @@ import { z } from 'zod'
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
 import { config } from './config.js'
 import { prisma } from './prisma.js'
+import { registerPartnerRuntime } from './partner-runtime.js'
 import { ApiError, forbidden, notFound, unauthorized } from './errors.js'
 import { authenticateDeviceOs, authenticateDisplay, hashSecret, issueTokens, randomSecret, requireAuth, requirePermission, requireRoles, response } from './http.js'
+import { createDisplayRecoveryCode, decryptDisplayRecoveryCode, encryptDisplayRecoveryCode } from './domain/display-recovery-code.js'
 import { assertRideTransition, stateForEvent } from './domain/ride-state.js'
 import { verifyRide } from './domain/verification.js'
 import { calculateEarnings } from './domain/earnings.js'
-import { buildDisplayManifest, deviceManifestPayload, eligibleV3SponsorEditorOptions } from './domain/campaign-eligibility.js'
+import { mboxProfile, profileOptions, publicationIssueCodes } from './domain/layout-studio.js'
+import { buildDisplayManifest, hasVerifiedAssetMetadata, eligibleV3SponsorEditorOptions } from './domain/campaign-eligibility.js'
+
 import { campaignPackages } from './domain/campaign-packages.js'
 import { guestOrderInput, normalizePhone, createRazorpayOrder, verifyCheckoutSignature, verifyWebhookSignature, markOrderPaid, packageFor, createGuestOrder, attachRazorpayOrder, findGuestOrder, findGuestOrderByRazorpayOrder, listGuestOrders, markOrderFailed, updateGuestOrder, isMongoError } from './domain/guest-orders.js'
 import { RazorpayWebhookEventModel } from './models/razorpay-webhook-event.js'
@@ -24,14 +29,17 @@ import { connectMongo } from './lib/mongodb.js'
 import { sendOrderConfirmation } from './domain/transactional-email.js'
 import { receiptPdf } from './domain/receipt.js'
 import { boundedLocationLimit, shouldRecordDisplayLocation, validDisplayLocation } from './domain/display-location.js'
-import { getDisplayConnectivity } from './domain/display-health.js'
+import { getDisplayConnectivity, isVerifiedCurrentPlayback } from './domain/display-health.js'
+import { pairingStateAfterAdminRecoveryRequest, pairingStateAfterAuthenticatedHeartbeat } from './domain/display-pairing-state.js'
+import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand } from './domain/display-command.js'
 import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay } from './domain/proof-policy.js'
 import { adminRoles, deviceOsDeploymentRoles, deviceOsReleaseRoles, deviceOsWriteRoles } from './domain/admin-auth.js'
 import { asDeviceOsJson } from './domain/deviceos-http.js'
-import { assertSigningCertificateContinuity, decodeApkBase64, inspectApk } from './domain/apk-release.js'
+import { assertApprovedScreenPlayerRelease, assertHttpsDownloadUrl, assertSigningCertificateContinuity, decodeApkBase64, inspectApk } from './domain/apk-release.js'
 import { deviceOsStorage, parseDeviceOsRange, sliceDeviceOsContent, verifyLocalDownloadSignature } from './domain/deviceos-storage.js'
 import { campaignHealthGate, createDeviceOsCampaign, deploymentTargetingModes, isWithinMaintenanceWindow, pauseDeviceOsCampaign, resumeDeviceOsCampaign } from './domain/deviceos-deployment.js'
-import { hasDeviceOwnerInstallCapability, installerCapabilityFingerprint, isHealthyInstallationReportValid, isInstallerCapabilityVerified, mergeReportedDeviceCapabilities, retryDelayMs, validateDeviceOsEventTransition } from './domain/deviceos.js'
+import { hasDeviceOwnerInstallCapability, installerCapabilityFingerprint, isHealthyInstallationReportValid, isManagedDeviceReleaseCompatible, isInstallerCapabilityVerified, mergeReportedDeviceCapabilities, retryDelayMs, validateDeviceOsEventTransition } from './domain/deviceos.js'
+
 import { assertAdminUser, clearAdminLoginRateLimit, consumePasswordToken, enforceAdminLoginRateLimit, findAdminByEmail, issuePasswordReset, markAdminLoginFailure, normalizeAdminEmail, resetAdminLoginFailures, validateAdminPassword, verifyPassword } from './domain/admin-password-auth.js'
 import { MOBILITY_EVENT_TYPES, MOBILITY_PROVIDERS, classifyEvidence, isApprovedNotificationSource } from './domain/mobility-contract.js'
 import { getDriverActivationEligibility } from './domain/driver-activation.js'
@@ -41,7 +49,8 @@ import { documentScanner } from './domain/document-scanner.js'
 import { driverEmailOtpHash, normalizeDriverEmail, verifyGoogleIdToken } from './domain/driver-auth.js'
 import { sendDriverEmailOtp } from './domain/transactional-email.js'
 import { normalizeIndianPhone } from './domain/phone.js'
-import { creativeTypeMatchesWidget, layoutDraftSchema, standardV3Draft, validateLayoutDraft, type LayoutDraft } from './domain/layout-studio.js'
+import { layoutDraftSchema, standardV3Draft, validateLayoutDraft, type LayoutDraft } from './domain/layout-studio.js'
+import { readTrustedDatabaseTime, trustedServerInstanceId } from './domain/trusted-server-time.js'
 
 const app = Fastify({ logger: true })
 const deviceOsUploadBodyLimit = Math.ceil(config.deviceOsMaxApkBytes * 4 / 3) + 1024 * 1024
@@ -92,37 +101,12 @@ const bodyOf = <T>(request: any, schema: z.ZodType<T>) => {
   if (!parsed.success) throw new ApiError('VALIDATION_ERROR', parsed.error.issues.map((issue) => issue.message).join('; '), 422)
   return parsed.data
 }
-const validateLayoutBindings = async (draft: LayoutDraft, db: typeof prisma | Prisma.TransactionClient = prisma) => {
-  const issues: Array<{ code: string; message: string; zoneId?: string }> = []
-  for (const zone of draft.zones) {
-    const binding = zone.contentBinding
-    if (binding.kind === 'NONE') continue
-    if (!binding.referenceId) { issues.push({ code: 'BINDING_REFERENCE_REQUIRED', zoneId: zone.id, message: `${zone.label} needs a valid existing content reference.` }); continue }
-    if ((binding.kind === 'APPROVED_SPONSOR' && zone.type !== 'SPONSORED_AD') || (zone.type === 'SPONSORED_AD' && binding.kind !== 'APPROVED_SPONSOR') || (binding.kind === 'AUTHORIZED_DESTINATION' && !['QR_OFFER', 'STATIC_QR', 'EXTERNAL_DESTINATION'].includes(zone.type))) {
-      issues.push({ code: 'CONTENT_SLOT_MISMATCH', zoneId: zone.id, message: `${zone.label} must use a content binding that matches its independent delivery slot.` }); continue
-    }
-    if (!z.string().uuid().safeParse(binding.referenceId).success) { issues.push({ code: 'INVALID_CONTENT_REFERENCE', zoneId: zone.id, message: `${zone.label} must reference an existing OORO record ID.` }); continue }
-    if (binding.kind === 'AUTHORIZED_DESTINATION') {
-      const link = await db.campaignTrackingLink.findUnique({ where: { id: binding.referenceId }, select: { active: true, expiresAt: true } })
-      if (!link?.active || (link.expiresAt && link.expiresAt <= new Date())) issues.push({ code: 'DESTINATION_NOT_AUTHORIZED', zoneId: zone.id, message: `${zone.label} must reference an active, unexpired authorized destination.` })
-      continue
-    }
-    const creative = await db.creative.findUnique({ where: { id: binding.referenceId }, select: { status: true, type: true, campaign: { select: { deliverySlot: true } }, asset: { select: { active: true, url: true } } } })
-    const approvedAndAvailable = creative?.status === 'APPROVED' && creative.asset?.active && Boolean(creative.asset.url)
-    const sponsorSlot = creative?.campaign.deliverySlot === 'SPONSORED'
-    const creativeType = creative?.type ?? ''
-    const slotMatches = binding.kind === 'APPROVED_SPONSOR' ? sponsorSlot : !sponsorSlot
-    const widgetTypeMatches = creativeTypeMatchesWidget(zone.type, creativeType)
-    if (!approvedAndAvailable || !slotMatches || !widgetTypeMatches) issues.push({ code: 'CONTENT_REFERENCE_INELIGIBLE', zoneId: zone.id, message: `${zone.label} must reference an approved, available creative from the matching delivery slot and media type.` })
-  }
-  return issues
-}
 // Capability certification gates validation/publication, not saving work in
 // progress. Draft authors must be able to persist an unsupported profile while
 // the compatibility review is pending; all structural and binding checks stay
 // enforced on every save.
 const layoutDraftSaveIssues = (draft: LayoutDraft) =>
-  validateLayoutDraft(draft).issues.filter((issue) => issue.code !== 'CAPABILITY_PROFILE_UNVERIFIED')
+  validateLayoutDraft(draft).issues.filter((issue) => !publicationIssueCodes.has(issue.code))
 const asJson = (value: unknown): any => JSON.parse(JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item.toString() : item))
 const driverFrom = async (auth: { driverId?: string }) => {
   if (!auth.driverId) throw forbidden('Driver account required')
@@ -134,6 +118,43 @@ const driverFrom = async (auth: { driverId?: string }) => {
 const hashOtp = (phone: string, code: string) => createHash('sha256').update(`${phone}:${code}`).digest('hex')
 const driverAuthResponse = (user: { id: string; phone: string | null; email: string | null; name: string | null }, driver: { id: string; onboardingStatus: string }, tokens: { accessToken: string; refreshToken: string }) => ({ ...tokens, user: { id: user.id, phone: user.phone, email: user.email, name: user.name, role: 'DRIVER' }, driver: { id: driver.id, onboardingStatus: driver.onboardingStatus } })
 const generatePairingCode = () => { const alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; const bytes = randomBytes(6); return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join('') }
+
+async function getOrCreateDisplayRecoveryCode(displayId: string, rotate = false) {
+  const existing = await prisma.displayRecoveryCode.findUnique({ where: { displayId } })
+  if (existing && !rotate && !existing.revokedAt) return { code: decryptDisplayRecoveryCode(existing.encryptedCode, config.documentStorageKey), row: existing, created: false }
+  if (existing?.revokedAt && !rotate) throw new ApiError('RECOVERY_CODE_REVOKED', 'Recovery code was revoked. An authorized admin must explicitly rotate it.', 409)
+  const code = createDisplayRecoveryCode()
+  const data = { codeHash: hashSecret(code), encryptedCode: encryptDisplayRecoveryCode(code, config.documentStorageKey), codeLast4: code.slice(-4), revokedAt: null, rotatedAt: new Date() }
+  if (!existing) {
+    try {
+      const row = await prisma.displayRecoveryCode.create({ data: { displayId, ...data } })
+      return { code, row, created: true }
+    } catch (error) {
+      const raced = await prisma.displayRecoveryCode.findUnique({ where: { displayId } })
+      if (!raced) throw error
+      return { code: decryptDisplayRecoveryCode(raced.encryptedCode, config.documentStorageKey), row: raced, created: false }
+    }
+  }
+  const row = await prisma.displayRecoveryCode.update({ where: { displayId }, data })
+  return { code, row, created: true }
+}
+
+async function checkPairingRateLimit(ip: string) {
+  const key = hashSecret(`screen-pair:${ip || 'unknown'}`)
+  const now = new Date()
+  const bucket = await prisma.pairingAttemptBucket.findUnique({ where: { key } })
+  if (bucket?.blockedUntil && bucket.blockedUntil > now) throw new ApiError('PAIRING_RATE_LIMITED', 'Too many pairing attempts. Wait before trying again.', 429)
+}
+
+async function recordPairingFailure(ip: string) {
+  const key = hashSecret(`screen-pair:${ip || 'unknown'}`)
+  const now = new Date()
+  const bucket = await prisma.pairingAttemptBucket.findUnique({ where: { key } })
+  const reset = !bucket || now.getTime() - bucket.windowStart.getTime() >= 15 * 60_000
+  await prisma.pairingAttemptBucket.upsert({ where: { key }, create: { key, attempts: 1, windowStart: now }, update: reset ? { attempts: 1, windowStart: now, blockedUntil: null } : { attempts: { increment: 1 } } })
+  const updated = await prisma.pairingAttemptBucket.findUniqueOrThrow({ where: { key } })
+  if (updated.attempts >= 10 && !updated.blockedUntil) await prisma.pairingAttemptBucket.update({ where: { key }, data: { blockedUntil: new Date(now.getTime() + 30 * 60_000) } })
+}
 const authStoreError = (error: unknown) => {
   if (error instanceof ApiError) return error
   if (error instanceof Prisma.PrismaClientInitializationError) return new ApiError('AUTH_STORE_UNAVAILABLE', 'Authentication is temporarily unavailable', 503)
@@ -168,20 +189,21 @@ app.get('/api/health/db', async (request, reply) => {
 app.get('/api/admin/layout-studio', async (request, reply) => {
   await requirePermission(request, 'device:read')
   const layouts = await prisma.layoutTemplate.findMany({ orderBy: { updatedAt: 'desc' }, include: { revisions: { orderBy: { revision: 'desc' }, take: 1, select: { id: true, revision: true, contractHash: true, publishedAt: true } } } })
-  return ok(request, { templates: [{ key: 'OORO_STANDARD_V3', name: 'OORO Standard V3', mode: 'STANDARD', locked: true, contract: standardV3Draft() }], layouts: asJson(layouts), liveAssignmentEnabled: false }, reply)
+  return ok(request, { templates: [{ key: 'OORO_STANDARD_V3', name: 'OORO Standard V3', mode: 'STANDARD', locked: true, contract: standardV3Draft() }], layouts: asJson(layouts), liveAssignmentEnabled: false, profiles: profileOptions, mboxProfile }, reply)
 })
 app.get('/api/admin/layout-studio/content', async (request, reply) => {
   await requirePermission(request, 'campaign:read')
   const [creatives, destinations] = await Promise.all([
-    prisma.creative.findMany({ where: { status: 'APPROVED', asset: { is: { active: true, url: { not: '' } } } }, orderBy: [{ campaign: { name: 'asc' } }, { displayOrder: 'asc' }], take: 500, select: { id: true, name: true, type: true, campaign: { select: { id: true, name: true, deliverySlot: true } } } }),
-    prisma.campaignTrackingLink.findMany({ where: { active: true, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, orderBy: { createdAt: 'desc' }, take: 200, select: { id: true, ctaType: true, campaign: { select: { name: true } } } }),
+    prisma.creative.findMany({ where: { status: 'APPROVED' }, orderBy: [{ campaign: { name: 'asc' } }, { displayOrder: 'asc' }], take: 500, select: { id: true, name: true, type: true, asset: { select: { active: true, url: true, checksum: true, mimeType: true } }, campaign: { select: { id: true, name: true, deliverySlot: true } } } }),
+    prisma.campaignTrackingLink.findMany({ where: { active: true, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }], campaign: { status: 'ACTIVE', commercialFundingStatus: { in: ['INTERNAL_TEST', 'PAID', 'FUNDED'] }, startsAt: { lte: new Date() }, endsAt: { gt: new Date() } }, creative: { status: 'APPROVED', asset: { is: { active: true } } } }, orderBy: { createdAt: 'desc' }, take: 200, select: { id: true, token: true, ctaType: true, destinationUrl: true, campaign: { select: { id: true, name: true, metadata: true } }, creative: { select: { id: true, name: true, brandName: true, promotionalText: true, qrLabel: true, asset: { select: { active: true, url: true, checksum: true } } } } } }),
   ])
-  return ok(request, { creatives: asJson(creatives), destinations: asJson(destinations), note: 'Approval and active assets are required for selection. Layout binding does not itself authorize scheduled delivery.' }, reply)
+  const safeDestinations = destinations.filter(item => hasVerifiedAssetMetadata(item.creative.asset) && (() => { try { const url = new URL(item.destinationUrl); return url.protocol === 'https:' && !['api.theooro.com', 'api-staging.theooro.com', 'staging.theooro.com'].includes(url.hostname.toLowerCase()) } catch { return false } })()).map(item => { const metadata = item.campaign.metadata && typeof item.campaign.metadata === 'object' && !Array.isArray(item.campaign.metadata) ? item.campaign.metadata as Record<string, unknown> : {}; const offer = metadata.offer && typeof metadata.offer === 'object' && !Array.isArray(metadata.offer) ? metadata.offer as Record<string, unknown> : metadata; return { id: item.id, ctaType: item.ctaType, campaign: item.campaign, creative: item.creative, consumerUrl: `https://theooro.com/go/${item.token}`, destinationUrl: item.destinationUrl, brandName: item.creative.brandName ?? offer.brandName ?? offer.brand ?? null, offerTitle: offer.offerTitle ?? offer.title ?? item.creative.promotionalText ?? null, promotionalText: item.creative.promotionalText, offerSubtitle: offer.offerSubtitle ?? null, offerValue: offer.offerValue ?? offer.value ?? null, ctaLabel: item.creative.qrLabel ?? offer.ctaLabel ?? null } })
+  return ok(request, { creatives: asJson(creatives.filter(creative => hasVerifiedAssetMetadata(creative.asset)).map(({ asset, ...creative }) => ({ ...creative, previewUrl: asset?.url, mimeType: asset?.mimeType }))), unavailableCreatives: creatives.filter(creative => !hasVerifiedAssetMetadata(creative.asset)).map(creative => ({ id: creative.id, name: creative.name, reason: 'Approved creative lacks an active asset URL and valid SHA-256 checksum.' })), destinations: asJson(safeDestinations), note: 'Approval, active assets, campaign state, screen assignment, and explicit delivery quota are required for selection. Layout binding does not itself authorize delivery.' }, reply)
 })
 app.post('/api/admin/layout-studio', async (request, reply) => {
   const auth = await requirePermission(request, 'device:write')
   const input = bodyOf(request, z.object({ name: z.string().trim().min(1).max(100), contract: layoutDraftSchema }).strict())
-  const issues = [...layoutDraftSaveIssues(input.contract), ...await validateLayoutBindings(input.contract)]
+  const issues = layoutDraftSaveIssues(input.contract)
   if (issues.length) throw new ApiError('LAYOUT_VALIDATION_FAILED', issues.map(issue => issue.message).join(' '), 422)
   const created = await prisma.$transaction(async tx => {
     const layout = await tx.layoutTemplate.create({ data: { name: input.name, mode: input.contract.mode, preset: input.contract.preset, profileId: input.contract.profileId, draftContract: input.contract as any, createdBy: auth.userId, updatedBy: auth.userId } })
@@ -203,7 +225,7 @@ app.put('/api/admin/layout-studio/:layoutId/draft', async (request, reply) => {
   const { layoutId } = request.params as { layoutId: string }
   if (!z.string().uuid().safeParse(layoutId).success) throw new ApiError('VALIDATION_ERROR', 'Invalid layout ID', 422)
   const input = bodyOf(request, z.object({ expectedRowVersion: z.number().int().positive(), name: z.string().trim().min(1).max(100), contract: layoutDraftSchema }).strict())
-  const issues = [...layoutDraftSaveIssues(input.contract), ...await validateLayoutBindings(input.contract)]
+  const issues = layoutDraftSaveIssues(input.contract)
   if (issues.length) throw new ApiError('LAYOUT_VALIDATION_FAILED', issues.map(issue => issue.message).join(' '), 422)
   const layout = await prisma.$transaction(async tx => {
     const changed = await tx.layoutTemplate.updateMany({ where: { id: layoutId, rowVersion: input.expectedRowVersion, state: { not: 'ARCHIVED' } }, data: { name: input.name, mode: input.contract.mode, preset: input.contract.preset, profileId: input.contract.profileId, draftContract: input.contract as any, state: 'DRAFT', rowVersion: { increment: 1 }, updatedBy: auth.userId } })
@@ -223,7 +245,7 @@ app.post('/api/admin/layout-studio/:layoutId/validate', async (request, reply) =
   if (!layout) throw notFound('Layout not found')
   if (layout.state === 'PUBLISHED' || layout.state === 'ARCHIVED') throw new ApiError('LAYOUT_REVISION_CONFLICT', 'Published layouts are immutable. Save a new draft revision before validating again.', 409)
   const result = validateLayoutDraft(layout.draftContract)
-  const issues = [...result.issues, ...await validateLayoutBindings(layout.draftContract as LayoutDraft)]
+  const issues = result.issues
   if (layout.rowVersion !== input.expectedRowVersion) throw new ApiError('LAYOUT_REVISION_CONFLICT', 'This draft changed during validation. Reload it before continuing.', 409)
   if (issues.length) return ok(request, { valid: false, issues, rowVersion: layout.rowVersion, warnings: ['Publishing a layout does not approve or authorize advertising media. Live screen assignment is disabled by default.'] }, reply)
   if (layout.state === 'VALIDATED') return ok(request, { valid: true, issues: [], rowVersion: layout.rowVersion, state: layout.state, warnings: ['Publishing a layout does not approve or authorize advertising media. Live screen assignment is disabled by default.'] }, reply)
@@ -245,7 +267,7 @@ app.post('/api/admin/layout-studio/:layoutId/publish', async (request, reply) =>
     if (!layout) throw notFound('Layout not found')
     if (layout.rowVersion !== input.expectedRowVersion || layout.state !== 'VALIDATED') throw new ApiError('LAYOUT_REVISION_CONFLICT', 'Validate the current draft before Super Admin approval and publication.', 409)
     const result = validateLayoutDraft(layout.draftContract)
-    const issues = [...result.issues, ...await validateLayoutBindings(layout.draftContract as LayoutDraft, tx)]
+    const issues = result.issues
     if (issues.length) throw new ApiError('LAYOUT_VALIDATION_FAILED', issues.map(issue => issue.message).join(' '), 422)
     const contract = JSON.stringify(layout.draftContract)
     const contractHash = createHash('sha256').update(contract).digest('hex')
@@ -309,11 +331,58 @@ app.get('/go/:token', async (request, reply) => {
   await prisma.qrScan.create({ data: { eventId: randomUUID(), trackingLinkId: link.id, campaignId: link.campaignId, creativeId: link.creativeId, displayId: link.displayId } })
   return reply.code(302).header('Location', destination.toString()).send()
 })
+const publicOfferSelect = { id: true, name: true, type: true, status: true, brandName: true, promotionalText: true, qrLabel: true, campaignId: true, campaign: { select: { id: true, name: true, status: true, startsAt: true, endsAt: true, commercialFundingStatus: true, metadata: true } }, asset: { select: { active: true, url: true, checksum: true } } } as const
+const publicCampaignIsEligible = (campaign: { status: string; startsAt: Date | null; endsAt: Date | null; commercialFundingStatus: string }, now: Date) => campaign.status === 'ACTIVE' && ['INTERNAL_TEST', 'PAID', 'FUNDED'].includes(campaign.commercialFundingStatus) && Boolean(campaign.startsAt && campaign.endsAt && campaign.startsAt <= now && now < campaign.endsAt)
+const publicCreativeIsEligible = (creative: { status: string; asset: { active: boolean; url: string; checksum: string | null } | null }) => creative.status === 'APPROVED' && hasVerifiedAssetMetadata(creative.asset)
+const publicDestinationIsEligible = (value: string) => { try { const url = new URL(value); const host = url.hostname.toLowerCase(); return url.protocol === 'https:' && !url.username && !url.password && !host.includes(':') && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) && host !== 'localhost' && !host.endsWith('.localhost') && !host.endsWith('.local') && !host.endsWith('.internal') && !['api.theooro.com', 'api-staging.theooro.com', 'staging.theooro.com'].includes(host) } catch { return false } }
+const offerMetadata = (campaign: { metadata: unknown }) => { const value = campaign.metadata && typeof campaign.metadata === 'object' && !Array.isArray(campaign.metadata) ? campaign.metadata as Record<string, unknown> : {}; const nested = value.offer && typeof value.offer === 'object' && !Array.isArray(value.offer) ? value.offer as Record<string, unknown> : value; return nested }
+app.get('/api/public/qr-offers/:token', async (request, reply) => {
+  const token = String((request.params as { token?: string }).token ?? '')
+  if (!/^[A-Za-z0-9_-]{32}$/.test(token)) return ok(request, { state: 'UNAVAILABLE', offer: null }, reply)
+  const link = await prisma.campaignTrackingLink.findUnique({ where: { token }, include: { campaign: { select: { id: true, name: true, status: true, startsAt: true, endsAt: true, commercialFundingStatus: true, metadata: true } }, creative: { select: publicOfferSelect } } })
+  if (!link) return ok(request, { state: 'UNAVAILABLE', offer: null }, reply)
+  const now = new Date()
+  const expired = Boolean(link.expiresAt && link.expiresAt <= now) || Boolean(link.campaign.endsAt && link.campaign.endsAt <= now)
+  const eligible = link.active && !expired && publicCampaignIsEligible(link.campaign, now) && publicCreativeIsEligible(link.creative) && publicDestinationIsEligible(link.destinationUrl)
+  const offer = eligible ? (() => { const metadata = offerMetadata(link.campaign); return { id: link.creative.id, campaignId: link.campaign.id, creativeId: link.creative.id, campaignName: link.campaign.name, name: link.creative.name, brandName: link.creative.brandName ?? metadata.brandName ?? metadata.brand ?? null, offerTitle: metadata.offerTitle ?? metadata.title ?? link.creative.promotionalText ?? null, promotionalText: link.creative.promotionalText, offerSubtitle: metadata.offerSubtitle ?? null, offerValue: metadata.offerValue ?? metadata.value ?? null, ctaLabel: link.creative.qrLabel ?? metadata.ctaLabel ?? 'Explore offer', consumerUrl: `https://theooro.com/go/${link.token}`, destinationUrl: link.destinationUrl, state: 'ACTIVE' } })() : null
+  return ok(request, { state: eligible ? 'ACTIVE' : expired ? 'EXPIRED' : 'UNAVAILABLE', offer }, reply)
+})
+app.get('/api/public/offers', async (request, reply) => {
+  const now = new Date()
+  const creatives = await prisma.creative.findMany({ where: { status: 'APPROVED', campaign: { status: 'ACTIVE', commercialFundingStatus: { in: ['INTERNAL_TEST', 'PAID', 'FUNDED'] }, startsAt: { lte: now }, endsAt: { gt: now } }, asset: { is: { active: true } } }, include: { campaign: { select: { id: true, name: true, metadata: true, status: true, startsAt: true, endsAt: true, commercialFundingStatus: true } }, asset: { select: { active: true, url: true, checksum: true } }, trackingLinks: { where: { active: true, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }, orderBy: { createdAt: 'desc' }, take: 1 } }, orderBy: [{ campaign: { priority: 'desc' } }, { displayOrder: 'asc' }], take: 100 })
+  const offers = creatives.filter(publicCreativeIsEligible).filter(item => item.trackingLinks.length > 0 && publicDestinationIsEligible(item.trackingLinks[0]!.destinationUrl)).map(item => { const link = item.trackingLinks[0]!; const metadata = offerMetadata(item.campaign); return { id: item.id, campaignId: item.campaign.id, creativeId: item.id, campaignName: item.campaign.name, name: item.name, brandName: item.brandName ?? metadata.brandName ?? metadata.brand ?? null, offerTitle: metadata.offerTitle ?? metadata.title ?? item.promotionalText ?? null, promotionalText: item.promotionalText, offerSubtitle: metadata.offerSubtitle ?? null, offerValue: metadata.offerValue ?? metadata.value ?? null, ctaLabel: item.qrLabel ?? metadata.ctaLabel ?? 'Explore offer', consumerUrl: `https://theooro.com/go/${link.token}`, destinationUrl: link.destinationUrl, state: 'ACTIVE' } })
+  return ok(request, { offers }, reply)
+})
+app.post('/api/public/now-playing', async (request, reply) => {
+  const body = bodyOf(request, z.object({ location: z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }).strict().refine(point => Math.abs(point.latitude * 10 - Math.round(point.latitude * 10)) < 1e-7 && Math.abs(point.longitude * 10 - Math.round(point.longitude * 10)) < 1e-7, 'Location must be rounded to one decimal place.').optional() }).strict())
+  const now = new Date()
+  const displays = await prisma.display.findMany({ where: { state: { notIn: ['DISABLED', 'BLOCKED', 'MAINTENANCE'] }, pairingStatus: 'PAIRED', deviceTokenHash: { not: null }, currentPlaybackState: 'PLAYING', lastHeartbeatAt: { gte: new Date(now.getTime() - config.heartbeatOnlineSeconds * 1000), lte: new Date(now.getTime() + 30_000) }, currentCampaignId: { not: null }, currentCreativeId: { not: null } }, include: { vehicle: { select: { city: true } } }, take: 500 })
+  const items = [] as Array<{ campaignName: string; creativeName: string; brandName: string; city: string | null; area: string | null; lastReportedAt: string }>
+  for (const display of displays) {
+    const [campaign, creative, proof] = await Promise.all([
+      prisma.campaign.findUnique({ where: { id: display.currentCampaignId! }, select: { id: true, name: true, status: true, startsAt: true, endsAt: true, commercialFundingStatus: true } }),
+      prisma.creative.findUnique({ where: { id: display.currentCreativeId! }, select: { id: true, name: true, brandName: true, status: true, asset: { select: { active: true, url: true, checksum: true } } } }),
+      prisma.proofOfPlay.findFirst({ where: { displayId: display.id, campaignId: display.currentCampaignId!, creativeId: display.currentCreativeId!, playbackCompleted: true, status: 'VALID', playbackStartedAt: { gte: new Date(now.getTime() - 5 * 60_000), lte: new Date(now.getTime() + 30_000) } }, orderBy: { playbackStartedAt: 'desc' }, select: { playbackStartedAt: true } }),
+    ])
+    if (!campaign || !creative || !proof || !publicCampaignIsEligible(campaign, now) || !publicCreativeIsEligible(creative)) continue
+    if (!display.currentPlaybackStartedAt || Math.abs(proof.playbackStartedAt.getTime() - display.currentPlaybackStartedAt.getTime()) > 30_000) continue
+    const city = display.vehicle?.city ?? null
+    if (body.location) {
+      if (display.lastLatitude == null || display.lastLongitude == null || !display.lastLocationAt || now.getTime() - display.lastLocationAt.getTime() > 30 * 60_000 || display.lastLocationAt.getTime() > now.getTime() + 30_000) continue
+      const lat = Math.round(body.location.latitude * 10) / 10; const lon = Math.round(body.location.longitude * 10) / 10
+      const toRad = (value: number) => value * Math.PI / 180; const dLat = toRad(display.lastLatitude - lat); const dLon = toRad(display.lastLongitude - lon)
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat)) * Math.cos(toRad(display.lastLatitude)) * Math.sin(dLon / 2) ** 2
+      if (6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) > 20) continue
+    }
+    items.push({ campaignName: campaign.name, creativeName: creative.name, brandName: creative.brandName ?? 'OORO partner', city: body.location ? city : null, area: null, lastReportedAt: display.lastHeartbeatAt!.toISOString() })
+  }
+  return ok(request, { items, nearby: Boolean(body.location) }, reply)
+})
 app.get('/api/admin/campaigns/:campaignId/qr-analytics', async (request, reply) => {
   await requireRoles(request, adminRoles)
   const { campaignId } = request.params as { campaignId: string }
   const [completedPlays, qrScans] = await Promise.all([
-    prisma.proofOfPlay.count({ where: { campaignId, playbackCompleted: true } }),
+    prisma.proofOfPlay.count({ where: { campaignId, playbackCompleted: true, status: 'VALID' } }),
     prisma.qrScan.count({ where: { campaignId } }),
   ])
   return ok(request, { completedPlays, qrScans, scanRate: completedPlays === 0 ? null : (qrScans / completedPlays) * 100 }, reply)
@@ -535,7 +604,25 @@ app.post('/api/auth/admin/login', async (request, reply) => {
     await Promise.all([resetAdminLoginFailures(user.id), clearAdminLoginRateLimit(email)])
     const tokens = await issueTokens(user.id, user.role, undefined, { userAgent: request.headers['user-agent'], ipAddress: request.ip })
     return ok(request, { ...tokens, user: { id: user.id, email: user.email, role: user.role, name: user.name } }, reply)
-  } catch (error) { throw authStoreError(error) }
+  } catch (error) {
+    // Log only safe Prisma identifiers for this 503; never log credentials,
+    // request bodies, SQL text, connection strings, or raw error messages.
+    if (error instanceof Prisma.PrismaClientInitializationError) {
+      request.log.error({
+        authStoreFailure: 'prisma_initialization',
+        prismaErrorCode: error.errorCode ?? 'UNKNOWN',
+      }, 'admin authentication store unavailable')
+    } else if (error instanceof Prisma.PrismaClientKnownRequestError && ['P1001', 'P2022'].includes(error.code)) {
+      const meta = error.meta ?? {}
+      request.log.error({
+        authStoreFailure: 'prisma_known_request',
+        prismaCode: error.code,
+        modelName: typeof meta.modelName === 'string' ? meta.modelName : undefined,
+        column: typeof meta.column === 'string' ? meta.column : undefined,
+      }, 'admin authentication store unavailable')
+    }
+    throw authStoreError(error)
+  }
 })
 
 app.post('/api/auth/admin/request-password-reset', async (request, reply) => {
@@ -701,32 +788,104 @@ app.get('/api/vehicles', async (request, reply) => { const auth = await requireA
 app.get('/api/vehicles/:vehicleId', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const { vehicleId } = request.params as { vehicleId: string }; const v = await prisma.vehicle.findFirst({ where: { id: vehicleId, driverId: d.id }, include: { displays: true } }); if (!v) throw notFound('Vehicle not found'); return ok(request, v, reply) })
 app.patch('/api/vehicles/:vehicleId', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const { vehicleId } = request.params as { vehicleId: string }; const v = await prisma.vehicle.findFirst({ where: { id: vehicleId, driverId: d.id } }); if (!v) throw notFound('Vehicle not found'); return ok(request, await prisma.vehicle.update({ where: { id: vehicleId }, data: bodyOf(request, vehicleSchema.partial()) }), reply) })
 
+app.get('/api/displays/:displayId/recovery-code', async (request, reply) => {
+  const auth = await requirePermission(request, 'device:write')
+  const { displayId } = z.object({ displayId: z.string().uuid() }).parse(request.params)
+  reply.header('Cache-Control', 'no-store')
+  const row = await prisma.displayRecoveryCode.findUnique({ where: { displayId } })
+  if (!row) return ok(request, null, reply)
+  if (row.revokedAt) return ok(request, { displayId, pairingCode: null, status: 'REVOKED', createdAt: row.createdAt, expiresAt: null }, reply)
+  const code = decryptDisplayRecoveryCode(row.encryptedCode, config.documentStorageKey)
+  await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'SCREEN_RECOVERY_CODE_REVEALED', entityType: 'Display', entityId: displayId, after: { codeLast4: row.codeLast4 }, requestId: request.id } })
+  return ok(request, { displayId, pairingCode: code, status: 'ACTIVE', createdAt: row.createdAt, expiresAt: null }, reply)
+})
 app.post('/api/displays/pairing-code', async (request, reply) => {
-  const input = bodyOf(request, z.object({ displayId: z.string().uuid().optional(), deviceId: z.string().min(1).optional(), name: z.string().default('OORO Display'), ownershipType: z.string().optional(), purpose: z.enum(['SCREEN_PAIRING', 'DEVICEOS_ENROLLMENT']).default('SCREEN_PAIRING') }))
-  const auth = input.purpose === 'DEVICEOS_ENROLLMENT'
-    ? await requireRoles(request, deviceOsWriteRoles)
-    : await requireAuth(request)
-  if (input.purpose === 'DEVICEOS_ENROLLMENT' && !input.displayId) throw new ApiError('EXISTING_SCREEN_REQUIRED', 'DeviceOS enrollment codes must target an existing paired screen', 422)
-  const display = input.displayId ? await prisma.display.findFirst({ where: { id: input.displayId, ...(input.purpose === 'DEVICEOS_ENROLLMENT' ? { deviceTokenHash: { not: null } } : {}) } }) : await prisma.display.create({ data: { deviceId: input.deviceId ?? `pending-${randomSecret(8)}`, name: input.name, ownershipType: input.ownershipType } })
+  reply.header('Cache-Control', 'no-store')
+  const auth = await requirePermission(request, 'device:write'); const input = bodyOf(request, z.object({ displayId: z.string().uuid() }))
+  const display = await prisma.display.findFirst({ where: { id: input.displayId } })
+
   if (!display) throw notFound('Display not found')
-  const code = generatePairingCode(); const expiresAt = new Date(Date.now() + 10 * 60 * 1000)
-  await prisma.displayPairingCode.create({ data: { displayId: display.id, purpose: input.purpose, codeHash: hashSecret(code), codeLast4: code.slice(-4), expiresAt } })
-  if (input.purpose === 'DEVICEOS_ENROLLMENT') await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DEVICEOS_ENROLLMENT_CODE_ISSUED', entityType: 'Display', entityId: display.id, after: { purpose: input.purpose, expiresAt: expiresAt.toISOString() }, requestId: request.id } })
-  return ok(request, { displayId: display.id, purpose: input.purpose, pairingCode: code, expiresAt }, reply)
+  const storedRecovery = await prisma.displayRecoveryCode.findUnique({ where: { displayId: display.id } })
+  if (storedRecovery?.revokedAt) return ok(request, { displayId: display.id, pairingCode: null, codeLast4: storedRecovery.codeLast4, status: 'REVOKED', createdAt: storedRecovery.createdAt, expiresAt: null }, reply)
+  const recovery = await getOrCreateDisplayRecoveryCode(display.id)
+  const pairingStatus = pairingStateAfterAdminRecoveryRequest(display.pairingStatus)
+  await prisma.display.update({ where: { id: display.id }, data: { pairingStatus, pairedAt: null } })
+  await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'SCREEN_RECOVERY_REQUESTED', entityType: 'Display', entityId: display.id, after: { pairingStatus, codeLast4: recovery.row.codeLast4 }, requestId: request.id } })
+  if (recovery.created) await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'SCREEN_RECOVERY_CODE_ISSUED', entityType: 'Display', entityId: display.id, after: { codeLast4: recovery.row.codeLast4 }, requestId: request.id } })
+  await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'SCREEN_RECOVERY_CODE_REVEALED', entityType: 'Display', entityId: display.id, after: { codeLast4: recovery.row.codeLast4 }, requestId: request.id } })
+  return ok(request, { displayId: display.id, pairingCode: recovery.code, codeLast4: recovery.row.codeLast4, status: 'ACTIVE', createdAt: recovery.row.createdAt, expiresAt: null }, reply)
+})
+app.post('/api/displays/:displayId/recovery-code/rotate', async (request, reply) => {
+  const auth = await requirePermission(request, 'device:write'); const { displayId } = request.params as { displayId: string }
+  const display = await prisma.display.findUnique({ where: { id: displayId }, select: { id: true } }); if (!display) throw notFound('Display not found')
+  const previous = await prisma.displayRecoveryCode.findUnique({ where: { displayId } }); const recovery = await getOrCreateDisplayRecoveryCode(displayId, true)
+  await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'SCREEN_RECOVERY_CODE_ROTATED', entityType: 'Display', entityId: displayId, before: previous ? { codeLast4: previous.codeLast4 } : undefined, after: { codeLast4: recovery.row.codeLast4 }, requestId: request.id } })
+  return ok(request, { displayId, pairingCode: recovery.code, codeLast4: recovery.row.codeLast4, status: 'ACTIVE', createdAt: recovery.row.createdAt, expiresAt: null }, reply)
+})
+app.post('/api/displays/:displayId/recovery-code/revoke', async (request, reply) => {
+  const auth = await requirePermission(request, 'device:write'); const { displayId } = request.params as { displayId: string }
+  const row = await prisma.displayRecoveryCode.findUnique({ where: { displayId } }); if (!row || row.revokedAt) throw notFound('Active recovery code not found')
+  const now = new Date(); await prisma.displayRecoveryCode.update({ where: { displayId }, data: { revokedAt: now } })
+  await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'SCREEN_RECOVERY_CODE_REVOKED', entityType: 'Display', entityId: displayId, before: { codeLast4: row.codeLast4 }, after: { revoked: true }, requestId: request.id } })
+  return ok(request, { displayId, status: 'REVOKED', revokedAt: now }, reply)
+
 })
 app.post('/api/displays/pair', async (request, reply) => {
   const auth = await requireAuth(request); const d = await driverFrom(auth)
   if (d.onboardingStatus !== 'APPROVED' || d.user.accountStatus !== 'ACTIVE') throw forbidden('Approved driver account required')
   const input = bodyOf(request, z.object({ pairingCode: z.string().min(6), vehicleId: z.string().uuid(), ownershipType: z.string().optional() }))
   const v = await prisma.vehicle.findFirst({ where: { id: input.vehicleId, driverId: d.id, status: { in: ['VERIFIED', 'ACTIVE'] } } }); if (!v) throw notFound('Verified vehicle not found')
-  const p = await prisma.displayPairingCode.findFirst({ where: { purpose: 'SCREEN_PAIRING', codeHash: hashSecret(input.pairingCode.toUpperCase()), consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, include: { display: { select: { id: true, vehicleId: true, state: true } } } }); if (!p) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or expired', 400)
+  const p = await prisma.displayPairingCode.findFirst({ where: { codeHash: hashSecret(input.pairingCode.toUpperCase()), purpose: 'SCREEN_PLAYER', consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, include: { display: { select: { id: true, vehicleId: true, state: true } } } }); if (!p) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or expired', 400)
+
   if (p.display.vehicleId && p.display.vehicleId !== v.id) throw forbidden('Display is assigned to another vehicle')
   const display = await prisma.$transaction(async (tx) => { await tx.displayPairingCode.update({ where: { id: p.id }, data: { consumedAt: new Date() } }); const updated = await tx.display.update({ where: { id: p.displayId }, data: { vehicleId: v.id, ownershipType: input.ownershipType ?? v.type, state: 'PAIRING' } }); await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DISPLAY_PAIRED_BY_DRIVER', entityType: 'Display', entityId: updated.id, before: { vehicleId: p.display.vehicleId, state: p.display.state }, after: { vehicleId: v.id, state: updated.state }, requestId: request.id } }); return updated })
   return ok(request, { displayId: display.id, vehicleId: v.id, state: display.state, pairedAt: new Date() }, reply)
 })
 app.get('/api/displays/:displayId/status', async (request, reply) => { const auth = await requireAuth(request); const { displayId } = request.params as { displayId: string }; const display = await prisma.display.findUnique({ where: { id: displayId }, include: { vehicle: true, heartbeats: { orderBy: { receivedAt: 'desc' }, take: 1 } } }); if (!display) throw notFound('Display not found'); if (display.vehicle && auth.driverId !== display.vehicle.driverId && !['ADMIN','SUPER_ADMIN','OPERATIONS'].includes(auth.role)) throw forbidden(); const hb = display.heartbeats[0]; const state = getDisplayConnectivity(hb?.receivedAt, new Date(), config.heartbeatOnlineSeconds, config.heartbeatDegradedSeconds); const connectivity = state === 'STALE' ? 'DEGRADED' : state; const { deviceTokenHash: _tokenHash, lastLatitude: _latitude, lastLongitude: _longitude, lastLocationAccuracy: _accuracy, lastLocationAt: _locationAt, ...safeDisplay } = display; const safeHeartbeat = hb ? { ...hb, ...(adminRoles.includes(auth.role) ? {} : { latitude: undefined, longitude: undefined, accuracyMeters: undefined, speedMps: undefined, headingDegrees: undefined, locationOccurredAt: undefined }) } : null; return ok(request, { ...asJson({ ...safeDisplay, ...(adminRoles.includes(auth.role) ? { lastLatitude: display.lastLatitude, lastLongitude: display.lastLongitude, lastLocationAccuracy: display.lastLocationAccuracy, lastLocationAt: display.lastLocationAt } : {}) }), connectivity, lastHeartbeat: safeHeartbeat ? asJson(safeHeartbeat) : null }, reply) })
 
-app.post('/api/device/pair', async (request, reply) => { const input = bodyOf(request, z.object({ pairingCode: z.string().min(6), deviceId: z.string().min(1), deviceName: z.string().optional(), manufacturer: z.string().optional(), model: z.string().optional(), androidVersion: z.string().optional(), appVersion: z.string().optional() })); const p = await prisma.displayPairingCode.findFirst({ where: { purpose: 'SCREEN_PAIRING', codeHash: hashSecret(input.pairingCode.toUpperCase()), consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } } }); if (!p) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or expired', 400); const token = randomSecret(); const display = await prisma.$transaction(async (tx) => { await tx.displayPairingCode.update({ where: { id: p.id }, data: { consumedAt: new Date() } }); return tx.display.update({ where: { id: p.displayId }, data: { deviceId: input.deviceId, name: input.deviceName ?? 'OORO Screen', deviceTokenHash: hashSecret(token), state: 'READY', appVersion: input.appVersion } }) }); return ok(request, { success: true, deviceToken: token, screenId: display.id, displayId: display.id, workspaceId: 'default', deviceName: display.name }, reply) })
+app.post('/api/device/pair', async (request, reply) => {
+  const input = bodyOf(request, z.object({ pairingCode: z.string().trim().min(6).max(32), deviceId: z.string().min(1).max(200), deviceName: z.string().optional(), manufacturer: z.string().optional(), model: z.string().optional(), androidVersion: z.string().optional(), appVersion: z.string().optional() }))
+  await checkPairingRateLimit(request.ip)
+  const submittedCodeHash = hashSecret(input.pairingCode.toUpperCase())
+  const recovery = await prisma.displayRecoveryCode.findFirst({ where: { codeHash: submittedCodeHash, revokedAt: null }, select: { displayId: true } })
+  const legacy = recovery ? null : await prisma.displayPairingCode.findFirst({ where: { codeHash: submittedCodeHash, purpose: 'SCREEN_PLAYER', consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, select: { id: true, displayId: true } })
+  const displayId = recovery?.displayId ?? legacy?.displayId
+  if (!displayId) { await recordPairingFailure(request.ip); throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or revoked', 400) }
+  const token = recovery ? createHmac('sha256', config.documentStorageKey).update(JSON.stringify(['screen-recovery-v1', displayId, submittedCodeHash, input.deviceId])).digest('base64url') : randomSecret()
+  const display = await prisma.$transaction(async tx => {
+    if (recovery) { const stillActive = await tx.displayRecoveryCode.findFirst({ where: { displayId, codeHash: submittedCodeHash, revokedAt: null }, select: { id: true } }); if (!stillActive) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or revoked', 400) }
+    const owner = await tx.display.findUnique({ where: { deviceId: input.deviceId }, select: { id: true, state: true, pairingStatus: true, deviceTokenHash: true } })
+    if (owner && owner.id !== displayId) {
+      const safelyReleased = owner.state === 'DELETED' && owner.pairingStatus === 'UNPAIRED' && owner.deviceTokenHash === null
+      // Admin removal can remain pending forever when the player has already
+      // lost its credential and therefore cannot acknowledge UNPAIR. A valid,
+      // display-bound recovery code is explicit authorization to repair this
+      // screen. In that case, finalize only the prior Admin-requested removal,
+      // revoke its stale credential, and preserve the old display/history row.
+      const adminRemovalPending = Boolean(recovery) && owner.pairingStatus === 'REMOVAL_PENDING' && ['DISABLED', 'UNPAIRED'].includes(owner.state)
+      if (!safelyReleased && !adminRemovalPending) throw new ApiError('DEVICE_ALREADY_PAIRED', 'This device is already registered to another screen', 409)
+      await tx.display.update({ where: { id: owner.id }, data: { deviceId: 'deleted:' + owner.id + ':' + randomUUID(), deviceTokenHash: null, state: 'DELETED', pairingStatus: 'UNPAIRED', pairedAt: null } })
+      await tx.displayCommand.updateMany({ where: { displayId: owner.id, commandType: 'UNPAIR', status: { in: ['QUEUED', 'DELIVERED', 'PROCESSING'] } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_SCREEN_RECOVERY' } })
+      await tx.auditLog.create({ data: { actorRole: 'SCREEN_PLAYER', action: safelyReleased ? 'SCREEN_DEVICE_ID_RECLAIMED_FROM_DELETED_RECORD' : 'SCREEN_DEVICE_ID_RECLAIMED_AFTER_ADMIN_REMOVAL', entityType: 'Display', entityId: owner.id, before: { state: owner.state, pairingStatus: owner.pairingStatus, hadDeviceCredential: owner.deviceTokenHash !== null }, after: { state: 'DELETED', pairingStatus: 'UNPAIRED', credentialRevoked: owner.deviceTokenHash !== null, reassignedToDisplayId: displayId }, requestId: request.id } })
+    }
+    if (legacy) { const consumed = await tx.displayPairingCode.updateMany({ where: { id: legacy.id, consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, data: { consumedAt: new Date() } }); if (consumed.count !== 1) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or revoked', 400) }
+    await tx.displayCommand.updateMany({ where: { displayId, commandType: 'UNPAIR', status: { in: ['QUEUED', 'DELIVERED', 'PROCESSING'] } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_SCREEN_REPAIR' } })
+    const updated = await tx.display.update({ where: { id: displayId }, data: { deviceId: input.deviceId, deviceTokenHash: hashSecret(token), state: 'READY', pairingStatus: 'PAIRING_PENDING', pairedAt: null, appVersion: input.appVersion, manufacturer: input.manufacturer, model: input.model, androidVersion: input.androidVersion } })
+    await tx.auditLog.create({ data: { actorRole: 'SCREEN_PLAYER', action: 'SCREEN_PLAYER_RECOVERY_ACCEPTED', entityType: 'Display', entityId: updated.id, after: { pairingStatus: updated.pairingStatus, appVersion: input.appVersion }, requestId: request.id } })
+    return updated
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+  return ok(request, { success: true, pairingStatus: 'PAIRING_PENDING', deviceToken: token, screenId: display.id, displayId: display.id, workspaceId: 'default', deviceName: display.name }, reply)
+})
+
+app.post('/api/device/pairing-failed', async (request, reply) => {
+  const display = await authenticateDisplay(request)
+  const input = bodyOf(request, z.object({ failureStage: z.enum(['REVOCATION_MARKER', 'NETWORK_VALIDATION', 'API_REQUEST', 'CREDENTIAL_PERSISTENCE', 'AUTHORIZATION_RESET']), exceptionClass: z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,79}$/).optional(), sqliteCode: z.number().int().min(0).max(255).optional() }))
+  if (!['RECOVERY_REQUESTED', 'PAIRING_PENDING', 'PAIRING_FAILED'].includes(display.pairingStatus)) throw new ApiError('PAIRING_NOT_PENDING', 'No screen recovery is pending', 409)
+  const updated = await prisma.display.update({ where: { id: display.id }, data: { pairingStatus: 'PAIRING_FAILED', pairedAt: null } })
+  await prisma.auditLog.create({ data: { actorRole: 'SCREEN_PLAYER', action: 'SCREEN_PLAYER_RECOVERY_FAILED', entityType: 'Display', entityId: display.id, after: { pairingStatus: updated.pairingStatus, failureStage: input.failureStage, exceptionClass: input.exceptionClass, sqliteCode: input.sqliteCode }, requestId: request.id } })
+  return ok(request, { displayId: display.id, pairingStatus: updated.pairingStatus }, reply)
+})
+
 
 app.post('/api/deviceos/enroll', async (request, reply) => {
   const input = bodyOf(request, z.object({
@@ -739,12 +898,13 @@ app.post('/api/deviceos/enroll', async (request, reply) => {
     capabilities: z.record(z.string(), z.unknown()).optional(),
   }))
   const now = new Date()
-  const pairing = await prisma.displayPairingCode.findFirst({ where: { purpose: 'DEVICEOS_ENROLLMENT', codeHash: hashSecret(input.pairingCode.toUpperCase()), consumedAt: null, revokedAt: null, expiresAt: { gt: now } }, select: { id: true, displayId: true } })
+  const pairing = await prisma.displayPairingCode.findFirst({ where: { codeHash: hashSecret(input.pairingCode.toUpperCase()), purpose: 'DEVICEOS', consumedAt: null, revokedAt: null, expiresAt: { gt: now } }, select: { id: true, displayId: true } })
+
   if (!pairing) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or expired', 400)
   const token = randomSecret()
   const credentialId = randomUUID()
   const managedDevice = await prisma.$transaction(async (tx) => {
-    const consumed = await tx.displayPairingCode.updateMany({ where: { id: pairing.id, consumedAt: null, revokedAt: null, expiresAt: { gt: now } }, data: { consumedAt: now } })
+    const consumed = await tx.displayPairingCode.updateMany({ where: { id: pairing.id, purpose: 'DEVICEOS', consumedAt: null, revokedAt: null, expiresAt: { gt: now } }, data: { consumedAt: now } })
     if (consumed.count !== 1) throw new ApiError('PAIRING_CODE_ALREADY_USED', 'Pairing code is no longer available', 409)
     const device = await tx.managedDevice.upsert({
       where: { displayId: pairing.displayId },
@@ -881,6 +1041,21 @@ app.get('/api/admin/deviceos/devices', async (request, reply) => {
   await requireRoles(request, adminRoles)
   const devices = await prisma.managedDevice.findMany({ include: { display: { select: { id: true, name: true, deviceId: true, state: true, vehicle: { select: { registrationNumber: true, city: true } } } }, _count: { select: { inventory: true, deploymentTargets: true } } }, orderBy: { updatedAt: 'desc' } })
   return ok(request, asDeviceOsJson(devices), reply)
+})
+
+app.post('/api/admin/deviceos/displays/:displayId/enrollment-code', async (request, reply) => {
+  const auth = await requireRoles(request, deviceOsWriteRoles)
+  const { displayId } = request.params as { displayId: string }
+  if (!z.string().uuid().safeParse(displayId).success) throw new ApiError('VALIDATION_ERROR', 'A valid screen ID is required', 422)
+  const display = await prisma.display.findFirst({ where: { id: displayId, state: { not: 'DELETED' } }, select: { id: true, name: true } })
+  if (!display) throw notFound('OORO screen not found')
+  const pairingCode = generatePairingCode()
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000)
+  await prisma.$transaction(async (tx) => {
+    await tx.displayPairingCode.create({ data: { displayId, codeHash: hashSecret(pairingCode), codeLast4: pairingCode.slice(-4), purpose: 'DEVICEOS', expiresAt } })
+    await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DEVICEOS_ENROLLMENT_CODE_ISSUED', entityType: 'Display', entityId: displayId, after: { expiresAt: expiresAt.toISOString() }, requestId: request.id } })
+  })
+  return ok(request, { displayId, displayName: display.name, pairingCode, expiresAt }, reply)
 })
 
 app.get('/api/admin/deviceos/devices/:managedDeviceId/inventory', async (request, reply) => {
@@ -1087,6 +1262,7 @@ app.get('/api/deviceos/releases/:releaseId/download-url', async (request, reply)
   if (!target || target.campaign.release.approvalStatus !== 'APPROVED') throw forbidden('Release is not assigned to this device')
   if (target.campaign.release.packageName === 'com.ooro.screenplayer' && !isWithinMaintenanceWindow(new Date(), target.campaign.maintenanceWindowStart, target.campaign.maintenanceWindowEnd)) throw new ApiError('MAINTENANCE_WINDOW_CLOSED', 'Screen Player updates are outside the approved maintenance window', 409)
   const url = await deviceOsStorage().signedDownloadUrl(target.campaign.release.storageKey, 300)
+  assertHttpsDownloadUrl(url)
   return ok(request, { url, expiresInSeconds: 300, releaseId }, reply)
 })
 
@@ -1212,49 +1388,65 @@ app.post('/api/admin/deviceos/deployments/:campaignId/resume', async (request, r
 app.post('/api/device/heartbeat', async (request, reply) => {
   const display = await authenticateDisplay(request)
   const coordinate = (value: number | undefined, min: number, max: number) => value === undefined ? undefined : Number.isFinite(value) && value >= min && value <= max ? value : undefined
-  const input = bodyOf(request, z.object({ timestamp: z.coerce.date().optional(), appVersion: z.string().optional(), deviceVersion: z.string().optional(), androidVersion: z.string().optional(), manufacturer: z.string().optional(), model: z.string().optional(), storageFree: z.coerce.bigint().optional(), storageTotal: z.coerce.bigint().optional(), networkType: z.string().optional(), networkConnected: z.boolean().optional(), manifestVersion: z.number().int().optional(), currentCampaignId: z.string().optional(), currentCreativeId: z.string().optional(), currentAssetId: z.string().optional(), playbackState: z.enum(['IDLE', 'LOADING', 'PLAYING', 'PAUSED', 'FAILED', 'READY', 'DEGRADED', 'OFFLINE_PLAYBACK']).optional(), screenState: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackPositionMs: z.number().finite().int().nonnegative().optional(), expectedDurationMs: z.number().finite().int().nonnegative().optional(), latitude: z.number().finite().optional(), longitude: z.number().finite().optional(), accuracyMeters: z.number().finite().nonnegative().optional(), speedMps: z.number().finite().nonnegative().optional(), headingDegrees: z.number().finite().optional(), locationOccurredAt: z.coerce.date().optional(), batteryLevel: z.number().int().min(0).max(100).optional(), chargingState: z.string().optional(), temperature: z.number().finite().optional() }))
+  const input = bodyOf(request, z.object({ timestamp: z.coerce.date().optional(), appVersion: z.string().optional(), deviceVersion: z.string().optional(), androidVersion: z.string().optional(), manufacturer: z.string().optional(), model: z.string().optional(), storageFree: z.coerce.bigint().optional(), storageTotal: z.coerce.bigint().optional(), networkType: z.string().optional(), networkConnected: z.boolean().optional(), supportsSponsoredSlot: z.boolean().optional(), supportsDeliveryQuota: z.boolean().optional(), manifestVersion: z.number().int().optional(), activeLayout: z.enum(['FULLSCREEN_AD', 'FOUR_ZONE', 'AD_NAV_OFFER', 'SPLIT_50_25_25', 'THREE_ZONE_AD_SPONSOR_QR_V1', 'FULLSCREEN_SERVICE', 'SPECIAL_CAMPAIGN']).optional(), layoutContractVersion: z.number().int().positive().max(100).optional(), currentCampaignId: z.string().optional(), currentCreativeId: z.string().optional(), currentAssetId: z.string().optional(), playbackState: z.enum(['IDLE', 'LOADING', 'PLAYING', 'PAUSED', 'FAILED', 'READY', 'DEGRADED', 'OFFLINE_PLAYBACK']).optional(), screenState: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackPositionMs: z.number().finite().int().nonnegative().optional(), expectedDurationMs: z.number().finite().int().nonnegative().optional(), latitude: z.number().finite().optional(), longitude: z.number().finite().optional(), accuracyMeters: z.number().finite().nonnegative().optional(), speedMps: z.number().finite().nonnegative().optional(), headingDegrees: z.number().finite().optional(), locationOccurredAt: z.coerce.date().optional(), batteryLevel: z.number().int().min(0).max(100).optional(), chargingState: z.string().optional(), temperature: z.number().finite().optional() }))
   const latitude = coordinate(input.latitude, -90, 90); const longitude = coordinate(input.longitude, -180, 180)
   const locationCandidate = { latitude, longitude, accuracyMeters: input.accuracyMeters, occurredAt: input.locationOccurredAt ?? input.timestamp ?? new Date() }
   const hasLocation = latitude !== undefined && longitude !== undefined && validDisplayLocation(locationCandidate)
   const occurredAt = input.timestamp ?? new Date(); const locationOccurredAt = hasLocation ? (input.locationOccurredAt ?? occurredAt) : undefined
   const previousLocation = await prisma.displayLocationEvent.findFirst({ where: { displayId: display.id }, orderBy: { occurredAt: 'desc' } })
   const movedEnough = hasLocation && shouldRecordDisplayLocation(previousLocation ? { latitude: previousLocation.latitude, longitude: previousLocation.longitude, accuracyMeters: previousLocation.accuracyMeters, occurredAt: previousLocation.occurredAt } : null, { latitude: latitude!, longitude: longitude!, accuracyMeters: input.accuracyMeters!, occurredAt: locationOccurredAt! })
-  const { timestamp: _timestamp, latitude: _lat, longitude: _lng, accuracyMeters: _accuracy, speedMps: _speed, headingDegrees: _heading, locationOccurredAt: _locationAt, ...heartbeat } = input
+  const { timestamp: _timestamp, latitude: _lat, longitude: _lng, accuracyMeters: _accuracy, speedMps: _speed, headingDegrees: _heading, locationOccurredAt: _locationAt, supportsSponsoredSlot, supportsDeliveryQuota, ...heartbeat } = input
+  const authenticatedHeartbeatAt = new Date()
+  const nextPairingStatus = pairingStateAfterAuthenticatedHeartbeat(display.pairingStatus, display.state)
   const hb = await prisma.$transaction(async (tx) => {
-    const row = await tx.displayHeartbeat.create({ data: { displayId: display.id, occurredAt, ...heartbeat, latitude, longitude, accuracyMeters: hasLocation ? input.accuracyMeters : undefined, speedMps: input.speedMps, headingDegrees: input.headingDegrees, locationOccurredAt } as any })
+    const row = await tx.displayHeartbeat.create({ data: { displayId: display.id, occurredAt, receivedAt: authenticatedHeartbeatAt, ...heartbeat, latitude, longitude, accuracyMeters: hasLocation ? input.accuracyMeters : undefined, speedMps: input.speedMps, headingDegrees: input.headingDegrees, locationOccurredAt } as any })
     if (hasLocation && movedEnough) await tx.displayLocationEvent.create({ data: { displayId: display.id, latitude: latitude!, longitude: longitude!, accuracyMeters: input.accuracyMeters!, speedMps: input.speedMps, headingDegrees: input.headingDegrees, occurredAt: locationOccurredAt! } })
     if (input.playbackState && ['PLAYING', 'FAILED'].includes(input.playbackState) && input.playbackState !== display.currentPlaybackState) {
       const playbackLocation = hasLocation ? { latitude, longitude, locationAccuracy: input.accuracyMeters, locationOccurredAt } : previousLocation ? { latitude: previousLocation.latitude, longitude: previousLocation.longitude, locationAccuracy: previousLocation.accuracyMeters, locationOccurredAt: previousLocation.occurredAt } : {}
       await tx.playbackEvent.create({ data: { eventId: randomSecret(16), displayId: display.id, campaignId: input.currentCampaignId, creativeId: input.currentCreativeId, assetId: input.currentAssetId, eventType: input.playbackState === 'PLAYING' ? 'PLAY_STARTED' : 'PLAY_FAILED', occurredAt: input.playbackStartedAt ?? occurredAt, position: input.playbackPositionMs, duration: input.expectedDurationMs, manifestVersion: input.manifestVersion, playerVersion: input.appVersion, errorCode: input.playbackState === 'FAILED' ? 'DEVICE_PLAYBACK_FAILED' : undefined, ...playbackLocation } as any })
     }
-    await tx.display.update({ where: { id: display.id }, data: { appVersion: input.appVersion, manifestVersion: input.manifestVersion, state: ['DISABLED','BLOCKED','MAINTENANCE'].includes(display.state) ? display.state : input.screenState ?? input.playbackState ?? 'READY', lastHeartbeatAt: new Date(), ...(hasLocation ? { lastLatitude: latitude, lastLongitude: longitude, lastLocationAccuracy: input.accuracyMeters, lastLocationAt: locationOccurredAt } : {}), currentCampaignId: input.currentCampaignId, currentCreativeId: input.currentCreativeId, currentAssetId: input.currentAssetId, currentPlaybackState: input.playbackState, currentPlaybackStartedAt: input.playbackStartedAt, currentPlaybackPositionMs: input.playbackPositionMs, currentExpectedDurationMs: input.expectedDurationMs, manufacturer: input.manufacturer, model: input.model, androidVersion: input.androidVersion ?? input.deviceVersion, batteryLevel: input.batteryLevel, chargingState: input.chargingState, lastNetworkType: input.networkType } })
+      await tx.display.update({ where: { id: display.id }, data: { appVersion: input.appVersion, manifestVersion: input.manifestVersion, ...(supportsSponsoredSlot !== undefined ? { supportsSponsoredSlot } : {}), ...(supportsDeliveryQuota === true ? { supportsDeliveryQuota: true } : {}), state: ['DISABLED','BLOCKED','MAINTENANCE','UNPAIRED'].includes(display.state) ? display.state : input.screenState ?? input.playbackState ?? 'READY', pairingStatus: nextPairingStatus, pairedAt: nextPairingStatus === 'PAIRED' ? (display.pairedAt ?? authenticatedHeartbeatAt) : null, lastHeartbeatAt: authenticatedHeartbeatAt, ...(hasLocation ? { lastLatitude: latitude, lastLongitude: longitude, lastLocationAccuracy: input.accuracyMeters, lastLocationAt: locationOccurredAt } : {}), currentCampaignId: input.currentCampaignId, currentCreativeId: input.currentCreativeId, currentAssetId: input.currentAssetId, currentPlaybackState: input.playbackState, currentPlaybackStartedAt: input.playbackStartedAt, currentPlaybackPositionMs: input.playbackPositionMs, currentExpectedDurationMs: input.expectedDurationMs, manufacturer: input.manufacturer, model: input.model, androidVersion: input.androidVersion ?? input.deviceVersion, batteryLevel: input.batteryLevel, chargingState: input.chargingState, lastNetworkType: input.networkType } })
     return row
   })
-  const latest = await buildDisplayManifest(display.id); if (latest.manifest.version !== (input.manifestVersion ?? -1)) { try { await prisma.$transaction(async (tx) => { const pending = await tx.displayCommand.findFirst({ where: { displayId: display.id, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: ['QUEUED', 'DELIVERED'] } }, select: { id: true } }); if (!pending) await tx.displayCommand.create({ data: { displayId: display.id, commandType: 'REFRESH_MANIFEST', payload: { manifestVersion: latest.manifest.version }, expiresAt: null } }); }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }); } catch (error) { if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2034') throw error } }
+  const latest = await buildDisplayManifest(display.id); if (!['UNPAIRED','DISABLED'].includes(display.state) && latest.manifest.version !== (input.manifestVersion ?? -1)) { try { await prisma.$transaction(async (tx) => { const pending = await tx.displayCommand.findFirst({ where: { displayId: display.id, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: ['QUEUED', 'DELIVERED'] } }, select: { id: true } }); if (!pending) await tx.displayCommand.create({ data: { displayId: display.id, commandType: 'REFRESH_MANIFEST', payload: { manifestVersion: latest.manifest.version }, expiresAt: null } }); }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }); } catch (error) { if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2034') throw error } }
   const commands = await prisma.displayCommand.findMany({ where: { displayId: display.id, status: 'QUEUED', OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, orderBy: { createdAt: 'asc' }, take: 20, select: { id: true, commandType: true, payload: true, expiresAt: true } })
   return ok(request, { accepted: true, heartbeatId: hb.id, serverTime: new Date(), currentManifestVersion: latest.manifest.version, manifestUpdateAvailable: latest.manifest.version !== (input.manifestVersion ?? -1), commands: asJson(commands) }, reply)
 })
-app.get('/api/device/manifest', async (request, reply) => { const display = await authenticateDisplay(request); const { manifest, reasons } = await buildDisplayManifest(display.id); request.log.info({ displayId: display.id, reasons, itemCount: manifest.items.length, hasSponsoredItem: Boolean(manifest.sponsoredItem), layoutVersion: manifest.layoutVersion }, 'display manifest evaluated'); return ok(request, deviceManifestPayload(manifest, display.id), reply) })
+app.get('/api/device/manifest', async (request, reply) => {
+  const display = await authenticateDisplay(request)
+  // A request may be routed to any API process. Use the shared PostgreSQL
+  // clock, not process-local Date.now(), so adjacent responses have one time
+  // authority even when container clocks differ slightly.
+  const authenticatedServerTime = await readTrustedDatabaseTime(async () => {
+    const [timeRow] = await prisma.$queryRaw<Array<{ serverTime: Date }>>(Prisma.sql`SELECT clock_timestamp() AS "serverTime"`)
+    return timeRow?.serverTime
+  })
+  const serverInstanceId = trustedServerInstanceId()
+  const { manifest, reasons } = await buildDisplayManifest(display.id, authenticatedServerTime)
+  reply.header('x-server-instance-id', serverInstanceId).header('cache-control', 'private, no-store')
+  request.log.info({ requestId: request.id, displayId: display.id, serverInstanceId, authenticatedServerTime: authenticatedServerTime.toISOString(), generatedAt: manifest.generatedAt, reasons, itemCount: manifest.items.length, hasSponsoredItem: Boolean(manifest.sponsoredItem), hasCustomLayout: Boolean(manifest.layoutStudioContract) }, 'display manifest evaluated')
+  return ok(request, { version: manifest.version, manifestId: manifest.manifestId, screenId: display.id, generatedAt: manifest.generatedAt, authenticatedServerTime: authenticatedServerTime.toISOString(), serverInstanceId, validUntil: manifest.expiresAt, deliveryReasons: reasons, layoutVersion: manifest.layoutVersion, sponsorSlot: manifest.sponsorSlot, timezone: 'Asia/Kolkata', layout: manifest.layout, ...(manifest.layoutStudioContract ? { layoutStudioContract: manifest.layoutStudioContract } : {}), news: manifest.news, items: manifest.items, ...(manifest.sponsoredItem ? { sponsoredItem: manifest.sponsoredItem } : {}), sponsoredSlotDiagnostic: manifest.sponsoredSlotDiagnostic }, reply)
+})
+
 app.get('/api/admin/displays/:displayId/manifest-debug', async (request, reply) => { await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS']); const { displayId } = request.params as { displayId: string }; const { manifest, reasons } = await buildDisplayManifest(displayId); return ok(request, { displayId, reasons, selected: manifest.items, manifestVersion: manifest.version }, reply) })
 app.get('/api/device/commands', async (request, reply) => {
   const display = await authenticateDisplay(request)
   const now = new Date()
-  // Refresh commands are safe to retry. Recover one if the app received it but
-  // exited before applying the new manifest or acknowledging completion.
-  const refreshLeaseExpiredAt = new Date(now.getTime() - 5 * 60_000)
+  await prisma.displayCommand.updateMany({
+    where: { displayId: display.id, status: { in: ['QUEUED', 'DELIVERED'] }, expiresAt: { lte: now } },
+    data: { status: 'EXPIRED', failedAt: now, error: 'Command expired before acknowledgement' },
+  })
+  // Re-deliver after a lease timeout. The player persists command execution
+  // results so duplicate delivery retries acknowledgement without repeating effects.
+  const refreshLeaseExpiredAt = new Date(now.getTime() - DISPLAY_COMMAND_DELIVERY_LEASE_MS)
   await prisma.displayCommand.updateMany({
     where: {
       displayId: display.id,
-      commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] },
       status: 'DELIVERED',
       deliveredAt: { lt: refreshLeaseExpiredAt },
       OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
     },
     data: { status: 'QUEUED', deliveredAt: null },
-  })
-  await prisma.displayCommand.updateMany({
-    where: { displayId: display.id, status: 'QUEUED', expiresAt: { lt: now } },
-    data: { status: 'FAILED', failedAt: now, error: 'EXPIRED' },
   })
   const commands = await prisma.displayCommand.findMany({
     where: { displayId: display.id, status: 'QUEUED', OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
@@ -1279,26 +1471,23 @@ app.post('/api/device/commands/:commandId/ack', async (request, reply) => {
   const { commandId } = request.params as { commandId: string }
   const input = bodyOf(request, z.object({ status: z.enum(['RECEIVED','PROCESSING','SUCCEEDED','FAILED','UNSUPPORTED']), receivedAt: z.coerce.date().optional(), startedAt: z.coerce.date().optional(), completedAt: z.coerce.date().optional(), errorCode: z.string().optional(), errorMessage: z.string().optional() }))
   const command = await prisma.displayCommand.findFirst({ where: { id: commandId, displayId: display.id } })
-  if (!command) throw notFound('Command not found')
-  const terminal = ['SUCCEEDED', 'FAILED', 'UNSUPPORTED'].includes(input.status)
-  const existingTerminal = ['SUCCEEDED', 'FAILED', 'UNSUPPORTED', 'EXPIRED', 'CANCELLED'].includes(command.status)
-  if (existingTerminal) {
-    if (command.status !== input.status) throw new ApiError('COMMAND_ALREADY_TERMINAL', 'Command already has a different terminal result', 409)
-    return ok(request, command, reply)
-  }
-  if (command.status === 'PROCESSING' && input.status === 'RECEIVED') return ok(request, command, reply)
+  if (!command || !commandBelongsToDevice(command.displayId, display.id)) throw notFound('Command not found')
+  const nextStatus = commandStatusFromDeviceAck(input.status)
+  if (isCommandExpired(command.expiresAt, new Date()) && command.status !== 'ACKNOWLEDGED' && command.status !== 'FAILED') throw new ApiError('COMMAND_EXPIRED', 'Command expired before acknowledgement', 409)
+  assertCommandCanBeAcknowledged(command.status, nextStatus)
+
   const updated = await prisma.$transaction(async (tx) => {
-    const acknowledged = await tx.displayCommand.update({ where: { id: commandId }, data: { status: input.status, acknowledgedAt: terminal || input.status === 'RECEIVED' || input.status === 'PROCESSING' ? new Date() : command.acknowledgedAt, failedAt: input.status === 'FAILED' ? new Date() : undefined, error: input.errorMessage } })
+    const acknowledged = await tx.displayCommand.update({ where: { id: commandId }, data: { status: nextStatus, acknowledgedAt: new Date(), failedAt: nextStatus === 'FAILED' ? new Date() : undefined, error: safeCommandError(input.errorMessage) } })
     if (command.commandType === 'UNPAIR' && input.status === 'SUCCEEDED') {
       const deleteAfterUnpair = Boolean(command.payload && typeof command.payload === 'object' && 'deleteAfterUnpair' in command.payload && command.payload.deleteAfterUnpair === true)
-      await tx.display.update({ where: { id: display.id }, data: { deviceTokenHash: null, state: deleteAfterUnpair ? 'DELETED' : 'UNPAIRED' } })
+      await tx.display.update({ where: { id: display.id }, data: { deviceTokenHash: null, state: deleteAfterUnpair ? 'DELETED' : 'UNPAIRED', pairingStatus: 'UNPAIRED', pairedAt: null } })
       await tx.auditLog.create({ data: { actorId: null, actorRole: 'DEVICE', action: deleteAfterUnpair ? 'DISPLAY_DELETED_AFTER_UNPAIR' : 'DISPLAY_UNPAIRED', entityType: 'Display', entityId: display.id, after: { commandId }, requestId: request.id } })
     }
     return acknowledged
   })
   return ok(request, updated, reply)
 })
-app.post('/api/device/unpair', async (request, reply) => { const display = await authenticateDisplay(request); await prisma.display.update({ where: { id: display.id }, data: { deviceTokenHash: null, state: 'UNPAIRED' } }); return ok(request, { unpaired: true }, reply) })
+app.post('/api/device/unpair', async (request, reply) => { const display = await authenticateDisplay(request); await prisma.display.update({ where: { id: display.id }, data: { deviceTokenHash: null, state: 'UNPAIRED', pairingStatus: 'UNPAIRED', pairedAt: null } }); return ok(request, { unpaired: true }, reply) })
 
 const eventSchema = z.object({ eventId: z.string().min(4).max(160), provider: z.enum(MOBILITY_PROVIDERS), eventType: z.enum(MOBILITY_EVENT_TYPES), timestamp: z.coerce.date().optional(), occurredAt: z.coerce.date().optional(), confidence: z.number().min(0).max(1).default(1), source: z.string().max(80).optional(), sourcePackage: z.string().max(200).optional(), parserVersion: z.number().int().positive().optional() })
 async function processMobilityEvent(driver: any, event: z.infer<typeof eventSchema>, requestId: string) {
@@ -1356,7 +1545,8 @@ app.get('/api/rides/:rideId', async (request, reply) => { const auth = await req
 app.post('/api/playback/events', async (request, reply) => { const display = await authenticateDisplay(request); const input = bodyOf(request, z.object({ events: z.array(z.object({ eventId: z.string(), rideId: z.string().uuid().optional(), campaignSessionId: z.string().uuid().optional(), campaignId: z.string().optional(), creativeId: z.string().optional(), assetId: z.string().optional(), eventType: z.string(), timestamp: z.coerce.date().optional(), position: z.number().int().optional(), duration: z.number().int().optional(), manifestVersion: z.number().int().optional(), playerVersion: z.string().optional(), errorCode: z.string().optional() })).min(1).max(100) })); const inserted: unknown[] = []; for (const e of input.events) { const row = await prisma.playbackEvent.create({ data: { eventId: e.eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId: e.assetId, eventType: e.eventType, occurredAt: e.timestamp ?? new Date(), position: e.position, duration: e.duration, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion, errorCode: e.errorCode } }).catch((error: any) => error?.code === 'P2002' ? null : Promise.reject(error)); if (row) inserted.push(row) } return ok(request, { accepted: inserted.length }, reply) })
 app.post('/api/device/proof-of-play', async (request, reply) => {
   const display = await authenticateDisplay(request)
-  const input = bodyOf(request, z.object({ events: z.array(z.object({ eventId: z.string().optional(), proofId: z.string().optional(), slot: z.enum(['MAIN','SPONSORED','V3_SPONSOR']).optional(), rideId: z.string().uuid().optional(), campaignSessionId: z.string().uuid().optional(), campaignId: z.string().optional(), creativeId: z.string().optional(), assetId: z.string().optional(), scheduleItemId: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackEndedAt: z.coerce.date().optional(), startedAt: z.coerce.date().optional(), endedAt: z.coerce.date().optional(), expectedDuration: z.number().int().positive().optional(), actualDuration: z.number().int().nonnegative().optional(), manifestVersion: z.number().int().optional(), playerVersion: z.string().optional(), appVersion: z.string().optional(), playbackCompleted: z.boolean().optional(), success: z.boolean().optional(), failureReason: z.string().optional() })).min(1).max(100) }))
+  const input = bodyOf(request, z.object({ events: z.array(z.object({ eventId: z.string().optional(), proofId: z.string().optional(), slot: z.enum(['MAIN','SPONSORED','V3_SPONSOR']).optional(), rideId: z.string().uuid().optional(), campaignSessionId: z.string().uuid().optional(), campaignId: z.string().optional(), creativeId: z.string().optional(), assetId: z.string().optional(), deliveryGrantId: z.string().max(160).optional(), deliveryQuotaRevision: z.number().int().positive().optional(), scheduleItemId: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackEndedAt: z.coerce.date().optional(), startedAt: z.coerce.date().optional(), endedAt: z.coerce.date().optional(), expectedDuration: z.number().int().positive().optional(), actualDuration: z.number().int().nonnegative().optional(), manifestVersion: z.number().int().optional(), playerVersion: z.string().optional(), appVersion: z.string().optional(), playbackCompleted: z.boolean().optional(), success: z.boolean().optional(), timingVerified: z.boolean().default(true), failureReason: z.string().optional() })).min(1).max(100) }))
+
   const auditFault = process.env.OORO_INTEGRATION_TESTS === 'true' && /127\.0\.0\.1:55432\/ooro_audit/.test(process.env.DATABASE_URL ?? '') ? process.env.OORO_TEST_PROOF_FAULT : undefined
   if (auditFault === 'HTTP_500') throw new ApiError('TEST_INJECTED_PROOF_FAILURE', 'Test-only proof failure', 500)
   const partialLimit = auditFault?.match(/^PARTIAL:(\d+)$/)?.[1]
@@ -1392,18 +1582,38 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
       if (assetId && !(await prisma.asset.findFirst({ where: { id: assetId, creativeId: e.creativeId }, select: { id: true } }))) throw new ApiError('PROOF_ASSET_CREATIVE_MISMATCH', 'Asset does not belong to creative', 422)
     }
     const location = await prisma.displayLocationEvent.findFirst({ where: { displayId: display.id, occurredAt: { gte: new Date(started.getTime() - 10 * 60_000), lte: new Date(started.getTime() + 2 * 60_000) } }, orderBy: { occurredAt: 'desc' } })
-    const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, status: canonicalProofStatus(succeeded, actual, expected), invalidReason: e.failureReason, slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any
+    const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, timingVerified: e.timingVerified, status: canonicalProofStatus(succeeded, actual, expected, e.timingVerified), invalidReason: e.timingVerified ? e.failureReason : 'OFFLINE_TIME_UNVERIFIED', slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any
     try {
-      await prisma.proofOfPlay.upsert({ where: { proofId }, update: {}, create: proofData })
+      await prisma.$transaction(async (tx) => {
+        const existing = await tx.proofOfPlay.findUnique({ where: { proofId } })
+        if (existing) {
+          const sameIdentity = existing.displayId === display.id && existing.campaignId === proofData.campaignId && existing.creativeId === proofData.creativeId && existing.scheduleItemId === proofData.scheduleItemId && existing.assetId === proofData.assetId && existing.slot === slot && existing.playbackCompleted === proofData.playbackCompleted && existing.expectedDuration === proofData.expectedDuration && existing.actualDuration === proofData.actualDuration && existing.timingVerified === proofData.timingVerified
+          if (!sameIdentity) throw new ApiError('PROOF_IDEMPOTENCY_CONFLICT', 'Proof identity already exists with different playback data', 409)
+          return
+        }
+        if (e.campaignId) {
+          const grant = await tx.displayCampaignAssignment.findUnique({
+            where: { displayId_campaignId: { displayId: display.id, campaignId: e.campaignId } },
+            select: { offlineQuotaRevision: true },
+          })
+          if (!grant && display.supportsDeliveryQuota) throw forbidden('Campaign is not assigned to this device')
+          if (grant && display.supportsDeliveryQuota && (e.deliveryGrantId !== `${e.campaignId}:${display.id}` || !e.deliveryQuotaRevision || e.deliveryQuotaRevision > grant.offlineQuotaRevision)) {
+            throw forbidden('Proof does not identify an authorized campaign delivery grant')
+          }
+          // Accepted proofs are idempotent evidence only. They never decrement a
+          // per-screen counter or stop cached playback while the device is offline.
+        }
+        await tx.proofOfPlay.create({ data: proofData })
+      }, { isolationLevel: 'Serializable' })
     } catch (error: any) {
-      if (error?.code !== 'P2002') throw error
+      if (error?.code !== 'P2002' && error?.code !== 'P2034') throw error
       const existing = await prisma.proofOfPlay.findUnique({ where: { proofId } })
-      const sameIdentity = existing && existing.displayId === display.id && existing.campaignId === proofData.campaignId && existing.creativeId === proofData.creativeId && existing.scheduleItemId === proofData.scheduleItemId && existing.assetId === proofData.assetId && existing.slot === slot && existing.playbackCompleted === proofData.playbackCompleted && existing.expectedDuration === proofData.expectedDuration && existing.actualDuration === proofData.actualDuration
-      if (!sameIdentity) throw new ApiError('PROOF_IDEMPOTENCY_CONFLICT', 'Proof identity already exists with different playback data', 409)
+      const sameIdentity = existing && existing.displayId === display.id && existing.campaignId === proofData.campaignId && existing.creativeId === proofData.creativeId && existing.scheduleItemId === proofData.scheduleItemId && existing.assetId === proofData.assetId && existing.slot === slot && existing.playbackCompleted === proofData.playbackCompleted && existing.expectedDuration === proofData.expectedDuration && existing.actualDuration === proofData.actualDuration && existing.timingVerified === proofData.timingVerified
+      if (!sameIdentity) throw new ApiError('PROOF_IDEMPOTENCY_CONFLICT', 'Proof could not be accepted because its identity conflicts with another event', 409)
       request.log.info({ proofId }, 'proof duplicate acknowledged idempotently')
     }
     const eventId = e.eventId ?? proofId
-    if (eventId) await prisma.playbackEvent.create({ data: { eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId, eventType: succeeded ? 'CREATIVE_COMPLETED' : 'CREATIVE_FAILED', occurredAt: ended ?? started, duration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, errorCode: succeeded ? undefined : e.failureReason, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } }).catch((error: any) => error?.code === 'P2002' ? null : Promise.reject(error))
+    if (eventId) await prisma.playbackEvent.create({ data: { eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId, eventType: succeeded && e.timingVerified ? 'CREATIVE_COMPLETED' : 'CREATIVE_FAILED', occurredAt: ended ?? started, duration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, errorCode: !e.timingVerified ? 'OFFLINE_TIME_UNVERIFIED' : succeeded ? undefined : e.failureReason, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } }).catch((error: any) => error?.code === 'P2002' ? null : Promise.reject(error))
     accepted += 1
     acceptedEventIds.push(proofId)
   }
@@ -1438,10 +1648,10 @@ app.post('/api/admin/displays', async (request, reply) => {
   }))
   const vehicle = input.vehicleId ? await prisma.vehicle.findFirst({ where: { OR: [...(/^[0-9a-f-]{36}$/i.test(input.vehicleId) ? [{ id: input.vehicleId }] : []), { registrationNumber: input.vehicleId }] } }) : null
   const display = await prisma.display.create({ data: { deviceId: `pending-${randomSecret(8)}`, name: input.screenName, ownershipType: input.screenType, vehicleId: vehicle?.id, inventoryConfig: {create:{city:input.city,coverage:{area:input.area??""}}} } })
-  const code = generatePairingCode(); const expiresAt = new Date(Date.now() + 10 * 60 * 1000)
-  await prisma.displayPairingCode.create({ data: { displayId: display.id, codeHash: hashSecret(code), codeLast4: code.slice(-4), expiresAt } })
+  const recovery = await getOrCreateDisplayRecoveryCode(display.id)
   await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DISPLAY_CREATED', entityType: 'Display', entityId: display.id, after: { city: input.city, area: input.area, notes: input.notes } as any, requestId: request.id } })
-  return ok(request, { displayId: display.id, pairingCode: code, expiresAt, display }, reply)
+  await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'SCREEN_RECOVERY_CODE_ISSUED', entityType: 'Display', entityId: display.id, after: { codeLast4: recovery.row.codeLast4 }, requestId: request.id } })
+  return ok(request, { displayId: display.id, pairingCode: recovery.code, codeLast4: recovery.row.codeLast4, status: 'ACTIVE', expiresAt: null, display }, reply)
 })
 app.patch('/api/admin/displays/:displayId/assignment', async (request, reply) => {
   const auth = await requirePermission(request, 'device:write')
@@ -1452,7 +1662,7 @@ app.patch('/api/admin/displays/:displayId/assignment', async (request, reply) =>
   if (input.vehicleId && (!vehicle || vehicle.driver.onboardingStatus !== 'APPROVED' || vehicle.driver.user.accountStatus !== 'ACTIVE')) throw new ApiError('DRIVER_NOT_ELIGIBLE', 'Only an approved active driver vehicle may receive a display', 409)
   const saved = await prisma.$transaction(async (tx) => {
     await tx.displayPairingCode.updateMany({ where: { displayId, consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } })
-    const updated = await tx.display.update({ where: { id: displayId }, data: { vehicleId: input.vehicleId, deviceTokenHash: null, state: 'UNPAIRED' } })
+    const updated = await tx.display.update({ where: { id: displayId }, data: { vehicleId: input.vehicleId, deviceTokenHash: null, state: 'UNPAIRED', pairingStatus: 'UNPAIRED', pairedAt: null } })
     await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: input.vehicleId ? 'DISPLAY_ASSIGNED' : 'DISPLAY_UNASSIGNED', entityType: 'Display', entityId: displayId, before: { vehicleId: display.vehicleId, state: display.state }, after: { vehicleId: input.vehicleId, state: updated.state }, requestId: request.id } })
     return updated
   })
@@ -1468,21 +1678,46 @@ app.delete('/api/admin/displays/:displayId', async (request, reply) => {
     const assignments = await tx.displayCampaignAssignment.findMany({ where: { displayId, active: true }, select: { campaignId: true } })
     await tx.displayCampaignAssignment.updateMany({ where: { displayId }, data: { active: false } })
     await tx.inventoryAllocation.updateMany({ where: { screenId: displayId, status: { in: ['RESERVED', 'ACTIVE'] } }, data: { status: 'CANCELLED' } })
+    await tx.displayCommand.updateMany({ where: { displayId, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: ['QUEUED', 'DELIVERED'] } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_SCREEN_REMOVAL' } })
     await tx.displayPairingCode.updateMany({ where: { displayId, consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } })
     let commandId: string | null = null
     const paired = Boolean(display.deviceTokenHash)
     if (paired) {
       const existing = await tx.displayCommand.findFirst({ where: { displayId, commandType: 'UNPAIR', status: { in: ['QUEUED', 'DELIVERED'] } }, orderBy: { createdAt: 'desc' } })
       const command = existing
-        ? await tx.displayCommand.update({ where: { id: existing.id }, data: { payload: { deleteAfterUnpair: true }, expiresAt: null } })
+        ? await tx.displayCommand.update({ where: { id: existing.id }, data: { payload: { deleteAfterUnpair: true }, status: 'QUEUED', deliveredAt: null, acknowledgedAt: null, failedAt: null, error: null, expiresAt: null } })
         : await tx.displayCommand.create({ data: { displayId, commandType: 'UNPAIR', payload: { deleteAfterUnpair: true }, expiresAt: null } })
       commandId = command.id
-      await tx.display.update({ where: { id: displayId }, data: { state: 'DISABLED' } })
+      await tx.display.update({ where: { id: displayId }, data: { state: 'DISABLED', pairingStatus: 'REMOVAL_PENDING', pairedAt: null } })
     } else {
-      await tx.display.update({ where: { id: displayId }, data: { state: 'DELETED', deviceTokenHash: null } })
+      await tx.display.update({ where: { id: displayId }, data: { state: 'DELETED', deviceTokenHash: null, pairingStatus: 'UNPAIRED', pairedAt: null } })
     }
     await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DISPLAY_DELETE_REQUESTED', entityType: 'Display', entityId: displayId, before: { state: display.state }, after: { state: paired ? 'DISABLED_PENDING_UNPAIR' : 'DELETED', commandId, activeCampaignsRemoved: assignments.length }, requestId: request.id } })
     return { state: paired ? 'DISABLED_PENDING_UNPAIR' : 'DELETED', commandId, pendingUnpair: paired }
+  })
+  return ok(request, { displayId, ...result }, reply)
+})
+app.post('/api/admin/displays/:displayId/unpair', async (request, reply) => {
+  const auth = await requirePermission(request, 'device:write')
+  const { displayId } = request.params as { displayId: string }
+  const display = await prisma.display.findUnique({ where: { id: displayId }, select: { id: true, state: true, deviceTokenHash: true } })
+  if (!display || display.state === 'DELETED') throw notFound('Screen not found')
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.displayCampaignAssignment.updateMany({ where: { displayId }, data: { active: false } })
+    await tx.inventoryAllocation.updateMany({ where: { screenId: displayId, status: { in: ['RESERVED', 'ACTIVE'] } }, data: { status: 'CANCELLED' } })
+    await tx.displayCommand.updateMany({ where: { displayId, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: ['QUEUED', 'DELIVERED'] } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_UNPAIR' } })
+    await tx.displayPairingCode.updateMany({ where: { displayId, consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } })
+    let command = null
+    if (display.deviceTokenHash) {
+      const existing = await tx.displayCommand.findFirst({ where: { displayId, commandType: 'UNPAIR', status: { in: ['QUEUED', 'DELIVERED'] } }, orderBy: { createdAt: 'desc' } })
+      command = existing
+        ? await tx.displayCommand.update({ where: { id: existing.id }, data: { payload: {}, status: 'QUEUED', deliveredAt: null, acknowledgedAt: null, failedAt: null, error: null, expiresAt: null } })
+        : await tx.displayCommand.create({ data: { displayId, commandType: 'UNPAIR', payload: {}, expiresAt: null } })
+    }
+    const pairingStatus = command ? 'REMOVAL_PENDING' : 'UNPAIRED'
+    const updated = await tx.display.update({ where: { id: displayId }, data: { state: 'UNPAIRED', pairingStatus, pairedAt: null } })
+    await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DISPLAY_UNPAIR_REQUESTED', entityType: 'Display', entityId: displayId, before: { state: display.state }, after: { state: 'UNPAIRED', pairingStatus, commandId: command?.id ?? null, assignmentsRemoved: true }, requestId: request.id } })
+    return { state: updated.state, command, pendingDeviceCleanup: Boolean(command) }
   })
   return ok(request, { displayId, ...result }, reply)
 })
@@ -1584,28 +1819,70 @@ app.get('/api/admin/vehicles', async (request, reply) => { await requirePermissi
 app.get('/api/admin/displays', async (request, reply) => {
   await requirePermission(request, 'device:read')
   const rows = await prisma.display.findMany({
-    where: { state: { not: 'DELETED' } },
+    // Disabled screens are already removed from live fleet operations. Their
+    // UNPAIR command can still finish in the background if the player returns.
+    where: { state: { notIn: ['DELETED', 'DISABLED'] } },
     select: {
       id: true, deviceId: true, name: true, ownershipType: true, inventoryConfig: { select: { city: true } }, vehicleId: true,
-      state: true, appVersion: true, manifestVersion: true, lastLatitude: true, lastLongitude: true, lastLocationAccuracy: true,
+      state: true, pairingStatus: true, pairedAt: true, appVersion: true, manifestVersion: true, lastLatitude: true, lastLongitude: true, lastLocationAccuracy: true,
       lastLocationAt: true, lastHeartbeatAt: true, currentCampaignId: true, currentCreativeId: true, currentAssetId: true,
       currentPlaybackState: true, currentPlaybackStartedAt: true, currentPlaybackPositionMs: true, currentExpectedDurationMs: true,
       vehicle: { select: { registrationNumber: true, city: true, area: true, type: true, routeId: true, depotId: true } },
+      zoneConfig: { select: { layoutContractVersion: true } },
+      layoutAssignments: { where: { revokedAt: null }, orderBy: { assignedAt: 'desc' }, take: 1, select: { id: true, state: true, template: { select: { name: true } }, revision: { select: { revision: true } } } },
+      deviceOsDevice: { select: { enrollmentStatus: true, lastSeenAt: true, capabilities: true, inventory: { where: { packageName: 'com.ooro.screenplayer' }, take: 1, select: { versionName: true, versionCode: true, lastSeenAt: true } } } },
       createdAt: true, updatedAt: true,
-      heartbeats: { select: { occurredAt: true, receivedAt: true, networkType: true }, orderBy: { receivedAt: 'desc' }, take: 1 },
+      heartbeats: { select: { occurredAt: true, receivedAt: true, networkType: true, networkConnected: true, storageFree: true, storageTotal: true, appVersion: true, manifestVersion: true, activeLayout: true, layoutContractVersion: true, playbackState: true, currentCampaignId: true, currentCreativeId: true, playbackStartedAt: true }, orderBy: { receivedAt: 'desc' }, take: 1 },
+      proofs: { where: { status: 'VALID', playbackCompleted: true }, select: { creativeId: true, campaignId: true, playbackStartedAt: true, playbackCompleted: true, slot: true, status: true }, orderBy: { playbackStartedAt: 'desc' }, take: 1 },
+      commands: { select: { id: true, commandType: true, status: true, createdAt: true, deliveredAt: true, acknowledgedAt: true, failedAt: true, expiresAt: true, error: true }, orderBy: { createdAt: 'desc' }, take: 20 },
     },
   })
   const uuid = (value?: string | null) => Boolean(value && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value))
-  const creativeIds = [...new Set(rows.map((display) => display.currentCreativeId).filter((id): id is string => uuid(id)))]
-  const creatives = creativeIds.length ? await prisma.creative.findMany({
-    where: { id: { in: creativeIds } },
-    select: { id: true, name: true, campaign: { select: { id: true, name: true } }, asset: { select: { url: true, mimeType: true, fileName: true } } },
-  }) : []
+  const now = new Date()
+  const recentVerifiedPlayback = (display: typeof rows[number]) => {
+    const heartbeat = display.heartbeats[0]
+    return isVerifiedCurrentPlayback({
+      lastHeartbeatAt: heartbeat?.receivedAt ?? display.lastHeartbeatAt,
+      currentPlaybackState: heartbeat?.playbackState ?? display.currentPlaybackState,
+      currentCampaignId: heartbeat?.currentCampaignId ?? display.currentCampaignId,
+      currentCreativeId: heartbeat?.currentCreativeId ?? display.currentCreativeId,
+      currentPlaybackStartedAt: heartbeat?.playbackStartedAt ?? display.currentPlaybackStartedAt,
+      proof: display.proofs[0],
+    }, now, config.heartbeatOnlineSeconds * 1000)
+  }
+  const trustedCreativeIds = [...new Set(rows.filter(recentVerifiedPlayback).map(display => display.proofs[0]?.creativeId).filter((id): id is string => uuid(id)))]
+  const creativeIds = [...new Set([...trustedCreativeIds, ...rows.map((display) => display.currentCreativeId).filter((id): id is string => uuid(id))])]
+  const [creatives, latestOoroRelease] = await Promise.all([
+    creativeIds.length ? prisma.creative.findMany({ where: { id: { in: creativeIds } }, select: { id: true, name: true, campaign: { select: { id: true, name: true } }, asset: { select: { url: true, mimeType: true, fileName: true } } } }) : Promise.resolve([]),
+    prisma.applicationRelease.findFirst({ where: { packageName: 'com.ooro.screenplayer', approvalStatus: 'APPROVED', application: { allowed: true } }, orderBy: { versionCode: 'desc' }, select: { versionName: true, versionCode: true, sha256: true, certificateSha256: true, minSdk: true } }),
+  ])
   const creativeById = new Map(creatives.map((creative) => [creative.id, creative]))
+  const latestForDisplay = (display: typeof rows[number]) => {
+    const capabilities = display.deviceOsDevice?.capabilities && typeof display.deviceOsDevice.capabilities === 'object' && !Array.isArray(display.deviceOsDevice.capabilities) ? display.deviceOsDevice.capabilities as Record<string, unknown> : {}
+    const deviceSdk = typeof capabilities.androidSdkInt === 'number' && Number.isInteger(capabilities.androidSdkInt) ? capabilities.androidSdkInt : null
+    const installed = display.deviceOsDevice?.inventory[0]
+    if (!installed || !latestOoroRelease) return 'UNKNOWN'
+    if (!display.deviceOsDevice?.lastSeenAt || Date.now() - display.deviceOsDevice.lastSeenAt.getTime() > 24 * 60 * 60_000 || !installed.lastSeenAt || Date.now() - installed.lastSeenAt.getTime() > 24 * 60 * 60_000) return 'UNKNOWN'
+    if (installed.versionCode >= latestOoroRelease.versionCode) return 'UP_TO_DATE'
+    return deviceSdk !== null && isManagedDeviceReleaseCompatible({ currentVersionCode: installed.versionCode, targetVersionCode: latestOoroRelease.versionCode, minSdk: latestOoroRelease.minSdk, deviceSdk }) ? 'UPDATE_AVAILABLE' : 'UNKNOWN'
+  }
   return ok(request, asJson(rows.map((display) => ({
     ...display,
     connectivity: getDisplayConnectivity(display.lastHeartbeatAt ?? display.heartbeats[0]?.receivedAt, new Date(), config.heartbeatOnlineSeconds, config.heartbeatDegradedSeconds),
-    currentCreative: display.currentCreativeId ? creativeById.get(display.currentCreativeId) ?? null : null,
+    currentCreative: recentVerifiedPlayback(display) ? creativeById.get(display.proofs[0]!.creativeId!) ?? null : null,
+    currentCreativeTrust: recentVerifiedPlayback(display) ? 'VERIFIED_RECENT_PROOF' : 'UNKNOWN',
+    latestProof: display.proofs[0] ?? null,
+    lastSuccessfulSync: display.commands.find(command => ['SYNC_MANIFEST', 'REFRESH_MANIFEST'].includes(command.commandType) && command.status === 'ACKNOWLEDGED')?.acknowledgedAt ?? null,
+    latestCommand: display.commands[0] ? { ...display.commands[0], error: safeCommandError(display.commands[0].error) ?? null } : null,
+    currentLayout: display.heartbeats[0]?.activeLayout ?? null,
+    currentLayoutVersion: display.heartbeats[0]?.layoutContractVersion ?? null,
+    layoutReportStatus: !display.heartbeats[0]?.activeLayout ? 'UNREPORTED' : getDisplayConnectivity(display.heartbeats[0].receivedAt, new Date(), config.heartbeatOnlineSeconds, config.heartbeatDegradedSeconds) === 'ONLINE' ? 'CURRENT' : 'STALE',
+    assignedLayout: display.layoutAssignments[0]?.template.name ?? 'FOUR_ZONE',
+    assignedLayoutVersion: display.layoutAssignments[0]?.revision.revision ?? display.zoneConfig?.layoutContractVersion ?? null,
+    diagnostics: display.heartbeats[0] ? { networkType: display.heartbeats[0].networkType, networkConnected: display.heartbeats[0].networkConnected, storageFreeBytes: display.heartbeats[0].storageFree, storageTotalBytes: display.heartbeats[0].storageTotal, playerState: display.heartbeats[0].playbackState, manifestVersion: display.heartbeats[0].manifestVersion, activeLayout: display.heartbeats[0].activeLayout, layoutContractVersion: display.heartbeats[0].layoutContractVersion, layoutReportedAt: display.heartbeats[0].receivedAt } : null,
+    installedPlayer: display.deviceOsDevice?.inventory[0] ?? null,
+    playerUpdateStatus: latestForDisplay(display),
+    latestApprovedPlayerRelease: latestOoroRelease,
   }))), reply)
 })
 app.get('/api/admin/displays/:displayId/live-state', async (request, reply) => {
@@ -1624,6 +1901,82 @@ app.get('/api/admin/displays/:displayId/live-state', async (request, reply) => {
   const connection = getDisplayConnectivity(heartbeat?.receivedAt, new Date(), config.heartbeatOnlineSeconds, config.heartbeatDegradedSeconds)
   const { deviceTokenHash: _tokenHash, ...safeDisplay } = display
   return ok(request, asJson({ ...safeDisplay, connectivity: connection, lastHeartbeat: heartbeat ?? null, currentCampaign: creative?.campaign ?? campaign, currentCreative: creative, lastProof: recentEvent && (!recentProof || recentEvent.occurredAt > recentProof.playbackStartedAt) ? recentEvent : recentProof }), reply)
+})
+app.get('/api/admin/displays/:displayId/fleet-detail', async (request, reply) => {
+  await requirePermission(request, 'device:read')
+  const { displayId } = request.params as { displayId: string }
+  const display = await prisma.display.findUnique({
+    where: { id: displayId },
+    select: {
+      id: true, deviceId: true, name: true, state: true, ownershipType: true, vehicleId: true, appVersion: true,
+      manifestVersion: true, lastHeartbeatAt: true, currentCampaignId: true, currentCreativeId: true,
+      currentAssetId: true, currentPlaybackState: true, currentPlaybackStartedAt: true, currentPlaybackPositionMs: true,
+      currentExpectedDurationMs: true, manufacturer: true, model: true, androidVersion: true,
+      vehicle: { select: { registrationNumber: true, city: true, area: true } },
+      zoneConfig: { select: { layoutContractVersion: true, primaryWidthPercent: true, adHeightPercent: true, qrHeightPercent: true, newsScrollSpeed: true } },
+      layoutAssignments: { where: { revokedAt: null }, orderBy: { assignedAt: 'desc' }, take: 1, select: { id: true, state: true, assignedAt: true, template: { select: { id: true, name: true } }, revision: { select: { id: true, revision: true, contractHash: true, publishedAt: true } } } },
+      heartbeats: { orderBy: { receivedAt: 'desc' }, take: 50, select: { id: true, occurredAt: true, receivedAt: true, appVersion: true, deviceVersion: true, storageFree: true, storageTotal: true, networkType: true, networkConnected: true, manifestVersion: true, activeLayout: true, layoutContractVersion: true, currentCreativeId: true, playbackState: true, screenState: true, temperature: true, playbackStartedAt: true, playbackPositionMs: true, expectedDurationMs: true, manufacturer: true, model: true, androidVersion: true, batteryLevel: true, chargingState: true } },
+      proofs: { orderBy: { playbackStartedAt: 'desc' }, take: 50, select: { id: true, campaignId: true, creativeId: true, assetId: true, scheduleItemId: true, slot: true, playbackStartedAt: true, playbackEndedAt: true, expectedDuration: true, actualDuration: true, playbackCompleted: true, status: true, invalidReason: true, manifestVersion: true, playerVersion: true } },
+      playbackEvents: { orderBy: { occurredAt: 'desc' }, take: 50, select: { id: true, campaignId: true, creativeId: true, assetId: true, eventType: true, occurredAt: true, receivedAt: true, duration: true, manifestVersion: true, playerVersion: true, errorCode: true } },
+      commands: { orderBy: { createdAt: 'desc' }, take: 100, select: { id: true, commandType: true, status: true, createdAt: true, deliveredAt: true, acknowledgedAt: true, failedAt: true, cancelledAt: true, expiresAt: true, error: true } },
+      deviceOsDevice: { select: {
+        id: true, enrollmentStatus: true, lastSeenAt: true, capabilities: true,
+        inventory: { where: { packageName: 'com.ooro.screenplayer' }, orderBy: { lastSeenAt: 'desc' }, take: 1, select: { versionName: true, versionCode: true, certificateSha256: true, lastSeenAt: true } },
+        deploymentTargets: { orderBy: { updatedAt: 'desc' }, take: 20, select: {
+          id: true, state: true, lastErrorCode: true, lastErrorMessage: true, updatedAt: true,
+          campaign: { select: { id: true, name: true, state: true, release: { select: { id: true, packageName: true, versionName: true, versionCode: true, sha256: true, certificateSha256: true, minSdk: true, approvalStatus: true } } } },
+          attempts: { orderBy: { attemptNumber: 'desc' }, take: 1, select: { state: true, checksumVerified: true, errorCode: true, completedAt: true } },
+        } },
+      } },
+    },
+  })
+  if (!display) throw notFound('Display not found')
+  const { manifest: desiredManifest } = await buildDisplayManifest(displayId)
+  const capabilityData = display.deviceOsDevice?.capabilities && typeof display.deviceOsDevice.capabilities === 'object' && !Array.isArray(display.deviceOsDevice.capabilities) ? display.deviceOsDevice.capabilities as Record<string, unknown> : {}
+  const playerManagement = {
+    deviceOwner: capabilityData.deviceOwner === true ? 'CONFIRMED' : capabilityData.deviceOwner === false ? 'UNSUPPORTED' : 'UNCONFIRMED',
+    silentInstall: capabilityData.silentInstall === true ? 'CONFIRMED' : capabilityData.silentInstall === false ? 'UNSUPPORTED' : 'UNCONFIRMED',
+  }
+  const commands = display.commands.map(command => ({ ...command, error: safeCommandError(command.error) ?? null }))
+  const latestHeartbeat = display.heartbeats[0]
+  const cacheIsFresh = Boolean(latestHeartbeat && getDisplayConnectivity(latestHeartbeat.receivedAt, new Date(), config.heartbeatOnlineSeconds, config.heartbeatDegradedSeconds) === 'ONLINE')
+  const manifestState = { desiredVersion: desiredManifest.version, validUntil: desiredManifest.expiresAt, primaryItems: desiredManifest.items.length, qrItems: desiredManifest.items.filter(item => item.qrEnabled && item.qrTargetUrl?.startsWith('https://theooro.com/go/')).length, sponsoredItemAvailable: Boolean(desiredManifest.sponsoredItem), sponsoredSlotDiagnostic: desiredManifest.sponsoredSlotDiagnostic, requestedLayout: desiredManifest.layout, deviceCachedVersion: latestHeartbeat?.manifestVersion ?? null, activeLayout: latestHeartbeat?.activeLayout ?? null, layoutContractVersion: latestHeartbeat?.layoutContractVersion ?? null, lastReportedAt: latestHeartbeat?.receivedAt ?? null, layoutReportStatus: !latestHeartbeat?.activeLayout ? 'UNREPORTED' : cacheIsFresh ? 'CURRENT' : 'STALE', cacheMatchesServer: cacheIsFresh ? latestHeartbeat?.manifestVersion === desiredManifest.version : null }
+  return ok(request, asJson({ ...display, commands, playerManagement, manifestState, connectivityThresholds: { onlineSeconds: config.heartbeatOnlineSeconds, staleSeconds: config.heartbeatDegradedSeconds } }), reply)
+})
+app.get('/api/admin/displays/:displayId/player-releases', async (request, reply) => {
+  await requirePermission(request, 'device:read')
+  const { displayId } = request.params as { displayId: string }
+  const managed = await prisma.managedDevice.findUnique({ where: { displayId }, select: { id: true, enrollmentStatus: true, capabilities: true, inventory: { where: { packageName: 'com.ooro.screenplayer' }, select: { versionCode: true, versionName: true }, take: 1 } } })
+  if (!managed) return ok(request, { management: 'UNENROLLED', releases: [] }, reply)
+  const capabilities = managed.capabilities && typeof managed.capabilities === 'object' && !Array.isArray(managed.capabilities) ? managed.capabilities as Record<string, unknown> : {}
+  const deviceSdk = typeof capabilities.androidSdkInt === 'number' && Number.isInteger(capabilities.androidSdkInt) ? capabilities.androidSdkInt : null
+  const releases = await prisma.applicationRelease.findMany({ where: { packageName: 'com.ooro.screenplayer', approvalStatus: 'APPROVED', application: { allowed: true } }, orderBy: { versionCode: 'desc' }, take: 25, select: { id: true, applicationId: true, packageName: true, versionCode: true, versionName: true, minSdk: true, sha256: true, certificateSha256: true, approvalStatus: true, application: { select: { allowed: true } } } })
+  const compatible = deviceSdk === null ? [] : releases.filter(release => isManagedDeviceReleaseCompatible({ currentVersionCode: managed.inventory[0]?.versionCode, targetVersionCode: release.versionCode, minSdk: release.minSdk, deviceSdk }))
+  return ok(request, asDeviceOsJson({ managedDeviceId: managed.id, enrollmentStatus: managed.enrollmentStatus, deviceSdk, compatibility: deviceSdk === null ? 'UNVERIFIED' : 'VERIFIED', silentInstall: capabilities.silentInstall === true ? 'CONFIRMED' : capabilities.silentInstall === false ? 'UNSUPPORTED' : 'UNCONFIRMED', releases: compatible }), reply)
+})
+app.post('/api/admin/displays/:displayId/player-release', async (request, reply) => {
+  const auth = await requireRoles(request, deviceOsDeploymentRoles)
+  const { displayId } = request.params as { displayId: string }
+  const input = bodyOf(request, z.object({ releaseId: z.string().uuid() }))
+  const headerKey = request.headers['idempotency-key']
+  if (typeof headerKey !== 'string' || headerKey.trim().length < 8 || headerKey.trim().length > 200) throw new ApiError('IDEMPOTENCY_KEY_INVALID', 'Idempotency-Key must be between 8 and 200 characters', 422)
+  const idempotencyKey = headerKey.trim()
+  const [display, managed] = await Promise.all([
+    prisma.display.findUnique({ where: { id: displayId }, select: { id: true, name: true, state: true } }),
+    prisma.managedDevice.findUnique({ where: { displayId }, include: { inventory: { where: { packageName: 'com.ooro.screenplayer' }, take: 1 } } }),
+  ])
+  if (!display || ['DELETED', 'DISABLED'].includes(display.state)) throw notFound('Screen not found')
+  if (!managed || managed.enrollmentStatus !== 'ENROLLED' || managed.revokedAt) throw new ApiError('DEVICEOS_NOT_ENROLLED', 'Screen must have an enrolled DeviceOS agent before an update can be requested', 409)
+  const release = await prisma.applicationRelease.findUnique({ where: { id: input.releaseId }, include: { application: true } })
+  if (!release) throw notFound('Approved OORO Screen Player release not found')
+  const capabilities = managed.capabilities && typeof managed.capabilities === 'object' && !Array.isArray(managed.capabilities) ? managed.capabilities as Record<string, unknown> : {}
+  const deviceSdk = typeof capabilities.androidSdkInt === 'number' && Number.isInteger(capabilities.androidSdkInt) ? capabilities.androidSdkInt : null
+  if (deviceSdk === null) throw new ApiError('DEVICE_COMPATIBILITY_UNVERIFIED', 'The screen has not reported its Android SDK version; release compatibility cannot be verified', 409)
+  assertApprovedScreenPlayerRelease({ packageName: release.packageName, approvalStatus: release.approvalStatus, versionCode: release.versionCode, versionName: release.versionName, sha256: release.sha256, signingIdentity: release.certificateSha256, minSdk: release.minSdk, deviceSdk })
+  if (!release.application.allowed || release.applicationId !== release.application.id) throw new ApiError('APPLICATION_NOT_ALLOWED', 'OORO Screen Player application is not allowlisted', 409)
+  if (!isManagedDeviceReleaseCompatible({ currentVersionCode: managed.inventory[0]?.versionCode, targetVersionCode: release.versionCode, minSdk: release.minSdk, deviceSdk })) throw new ApiError('RELEASE_DEVICE_INCOMPATIBLE', 'Release is not compatible with this screen or would downgrade it', 409)
+  const deployment = await createDeviceOsCampaign(prisma, { name: `Fleet update · ${display.name} · ${release.versionName}`, applicationId: release.applicationId, releaseId: release.id, targetingMode: 'DEVICES', deviceIds: [managed.id], idempotencyKey, createdBy: auth.userId })
+  return ok(request, asDeviceOsJson({ ...deployment, silentInstall: capabilities.silentInstall === true ? 'CONFIRMED' : capabilities.silentInstall === false ? 'UNSUPPORTED' : 'UNCONFIRMED' }), reply)
 })
 app.get('/api/admin/displays/live-map', async (request, reply) => { await requireRoles(request, adminRoles); const now = new Date(); const rows = await prisma.display.findMany({ where: { lastLatitude: { not: null }, lastLongitude: { not: null }, lastLocationAt: { gte: new Date(now.getTime() - 24 * 60 * 60 * 1000) } }, select: { id: true, name: true, deviceId: true, vehicleId: true, vehicle: { select: { registrationNumber: true, city: true, area: true, type: true, routeId: true, depotId: true } }, lastLatitude: true, lastLongitude: true, lastLocationAccuracy: true, lastLocationAt: true, lastHeartbeatAt: true, currentCampaignId: true, currentCreativeId: true, currentAssetId: true, currentPlaybackState: true, currentPlaybackStartedAt: true, currentPlaybackPositionMs: true, currentExpectedDurationMs: true, manifestVersion: true } }); return ok(request, asJson(rows.map((display) => ({ ...display, connectivity: getDisplayConnectivity(display.lastHeartbeatAt ?? undefined, now, config.heartbeatOnlineSeconds, config.heartbeatDegradedSeconds) }))), reply) })
 app.get('/api/admin/displays/:displayId/location-history', async (request, reply) => { await requireRoles(request, adminRoles); const { displayId } = request.params as { displayId: string }; const query = request.query as { from?: string; to?: string; limit?: string }; const limit = boundedLocationLimit(query.limit); const from = query.from ? new Date(query.from) : new Date(Date.now() - 24 * 60 * 60 * 1000); const to = query.to ? new Date(query.to) : new Date(); if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || from > to) throw new ApiError('VALIDATION_ERROR', 'Invalid history range', 422); const points = await prisma.displayLocationEvent.findMany({ where: { displayId, occurredAt: { gte: from, lte: to } }, orderBy: { occurredAt: 'desc' }, take: limit }); return ok(request, asJson(points.reverse()), reply) })
@@ -1650,9 +2003,10 @@ app.get('/api/admin/displays/:displayId/sponsor-slot', async (request, reply) =>
   const display = await prisma.display.findUnique({ where: { id: displayId }, select: { id: true, sponsorSlotAuthorization: { select: { campaignId: true, creativeId: true, contractVersion: true, slotId: true } } } })
   if (!display) throw notFound('Display not found')
   const { manifest } = await buildDisplayManifest(displayId, new Date(), { createTrackingLinks: false })
-  const creativeIds = [...new Set(manifest.items.map(item => item.creativeId))]
+  const eligibleItems = [...manifest.items, ...(manifest.sponsoredItem ? [manifest.sponsoredItem] : [])]
+  const creativeIds = [...new Set(eligibleItems.map(item => item.creativeId))]
   const rows = creativeIds.length ? await prisma.creative.findMany({ where: { id: { in: creativeIds }, status: 'APPROVED', type: { in: ['IMAGE', 'VIDEO'] }, asset: { active: true, url: { startsWith: 'https://' }, checksum: { not: null } } }, select: { id: true, name: true, type: true, status: true, campaignId: true, campaign: { select: { name: true } }, asset: { select: { id: true, url: true, checksum: true, active: true } } } }) : []
-  const eligibleCreatives = eligibleV3SponsorEditorOptions(manifest.items, rows.flatMap(creative => creative.asset ? [{ campaignId: creative.campaignId, campaignName: creative.campaign.name, creativeId: creative.id, creativeName: creative.name, type: creative.type, assetId: creative.asset.id, assetUrl: creative.asset.url, checksum: creative.asset.checksum, approved: creative.status === 'APPROVED', assetActive: creative.asset.active }] : []))
+  const eligibleCreatives = eligibleV3SponsorEditorOptions(eligibleItems, rows.flatMap(creative => creative.asset ? [{ campaignId: creative.campaignId, campaignName: creative.campaign.name, creativeId: creative.id, creativeName: creative.name, type: creative.type, assetId: creative.asset.id, assetUrl: creative.asset.url, checksum: creative.asset.checksum, approved: creative.status === 'APPROVED', assetActive: creative.asset.active }] : []))
   return ok(request, { displayId, layoutVersion: manifest.layoutVersion, layout: manifest.layout, currentAuthorization: display.sponsorSlotAuthorization, sponsorSlot: manifest.sponsorSlot ?? null, eligibleCreatives }, reply)
 })
 app.put('/api/admin/displays/:displayId/sponsor-slot', async (request, reply) => {
@@ -1665,47 +2019,73 @@ app.put('/api/admin/displays/:displayId/sponsor-slot', async (request, reply) =>
   let row = existing
   if (input.campaignId && input.creativeId) {
     const { manifest } = await buildDisplayManifest(displayId, new Date(), { createTrackingLinks: false })
-    const eligible = manifest.layoutVersion === 3 && manifest.items.some(item => item.campaignId === input.campaignId && item.creativeId === input.creativeId && ['IMAGE', 'VIDEO'].includes(item.type.toUpperCase()) && item.url.startsWith('https://') && /^[a-f0-9]{64}$/i.test(item.checksum ?? ''))
-    if (!eligible) throw new ApiError('SPONSOR_CREATIVE_NOT_ELIGIBLE', 'Sponsor content must be approved, assigned, scheduled and verifiable for this display', 422)
+    const eligible = manifest.layoutVersion === 3 && [...manifest.items, ...(manifest.sponsoredItem ? [manifest.sponsoredItem] : [])].some(item => item.campaignId === input.campaignId && item.creativeId === input.creativeId && item.type.toUpperCase() === 'IMAGE' && item.url.startsWith('https://') && /^[a-f0-9]{64}$/i.test(item.checksum ?? ''))
+    if (!eligible) throw new ApiError('SPONSOR_CREATIVE_NOT_ELIGIBLE', 'Sponsor images must be approved, assigned and verifiable for this display', 422)
     row = await prisma.displaySponsorSlotAuthorization.upsert({ where: { displayId }, update: { campaignId: input.campaignId, creativeId: input.creativeId, contractVersion: 1, slotId: 'V3_SPONSOR' }, create: { displayId, campaignId: input.campaignId, creativeId: input.creativeId, contractVersion: 1, slotId: 'V3_SPONSOR' } })
   } else if (existing) row = null
   if (!input.campaignId && existing) await prisma.displaySponsorSlotAuthorization.delete({ where: { displayId } })
   await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: row ? 'V3_SPONSOR_SLOT_AUTHORIZED' : 'V3_SPONSOR_SLOT_REVOKED', entityType: 'DisplaySponsorSlotAuthorization', entityId: row?.id ?? existing?.id ?? displayId, after: { displayId, campaignId: input.campaignId, creativeId: input.creativeId } as any, requestId: request.id } })
   return ok(request, row ? { displayId, campaignId: row.campaignId, creativeId: row.creativeId, contractVersion: row.contractVersion, slotId: row.slotId } : { displayId, authorized: false }, reply)
 })
-app.get('/api/admin/displays/:displayId/commands', async (request, reply) => { await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS']); const { displayId } = request.params as { displayId: string }; const display = await prisma.display.findUnique({ where: { id: displayId }, select: { id: true } }); if (!display) throw notFound('Screen not found'); const query = z.object({ status: z.string().optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }).parse(request.query); const commands = await prisma.displayCommand.findMany({ where: { displayId, ...(query.status ? { status: query.status } : {}) }, orderBy: { createdAt: 'desc' }, take: query.limit }); return ok(request, asJson(commands), reply) })
-app.post('/api/admin/displays/:displayId/commands', async (request, reply) => {
-  const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS'])
+app.get('/api/admin/displays/:displayId/commands', async (request, reply) => {
+  await requirePermission(request, 'device:read')
   const { displayId } = request.params as { displayId: string }
-  const input = bodyOf(request, z.object({ commandType: z.enum(['WAKE','SLEEP','REBOOT','START_SESSION','STOP_SESSION','SYNC_MANIFEST','REFRESH_MANIFEST','HEALTH_CHECK','RESTART_PLAYER','RESTART_APP','CLEAR_CACHE','UNPAIR']), payload: z.record(z.string(), z.unknown()).optional(), idempotencyKey: z.string().trim().min(8).max(120) }))
-  if (input.commandType === 'REBOOT' && auth.role !== 'SUPER_ADMIN') throw forbidden('Only SUPER_ADMIN may reboot a screen')
-  if (input.commandType === 'REBOOT' && input.payload?.confirmation !== true) throw new ApiError('REBOOT_CONFIRMATION_REQUIRED', 'Explicit reboot confirmation is required', 422)
-  const display = await prisma.display.findUnique({ where: { id: displayId } })
-  if (!display || display.state === 'DELETED') throw notFound('Screen not found')
-  const prior = await prisma.displayCommand.findUnique({ where: { idempotencyKey: input.idempotencyKey } })
-  if (prior) {
-    const sameRequest = prior.displayId === displayId && prior.commandType === input.commandType && JSON.stringify(prior.payload ?? {}) === JSON.stringify(input.payload ?? {})
-    if (!sameRequest) throw new ApiError('COMMAND_IDEMPOTENCY_CONFLICT', 'Idempotency key was already used for a different command', 409)
-    return ok(request, prior, reply)
-  }
-  let command
-  try {
-    command = await prisma.displayCommand.create({ data: { displayId, commandType: input.commandType, payload: input.payload as any, idempotencyKey: input.idempotencyKey, expiresAt: input.commandType === 'UNPAIR' ? null : new Date(Date.now() + 120000) } })
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-      const retry = await prisma.displayCommand.findUnique({ where: { idempotencyKey: input.idempotencyKey } })
-      if (retry && retry.displayId === displayId && retry.commandType === input.commandType && JSON.stringify(retry.payload ?? {}) === JSON.stringify(input.payload ?? {})) return ok(request, retry, reply)
-      throw new ApiError('COMMAND_IDEMPOTENCY_CONFLICT', 'Idempotency key was already used for a different command', 409)
-    }
-    throw error
-  }
-  await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: input.commandType === 'REBOOT' ? 'DISPLAY_REBOOT_COMMAND_QUEUED' : 'DISPLAY_COMMAND_QUEUED', entityType: 'DisplayCommand', entityId: command.id, after: { commandType: input.commandType, idempotencyKey: input.idempotencyKey, confirmed: input.commandType === 'REBOOT' } as any, requestId: request.id } })
-  return ok(request, command, reply)
+  const display = await prisma.display.findUnique({ where: { id: displayId }, select: { id: true } })
+  if (!display) throw notFound('Screen not found')
+  const now = new Date()
+  await prisma.displayCommand.updateMany({ where: { displayId, status: { in: ['QUEUED', 'DELIVERED'] }, expiresAt: { lte: now } }, data: { status: 'EXPIRED', failedAt: now, error: 'Command expired before acknowledgement' } })
+  const commands = await prisma.displayCommand.findMany({ where: { displayId }, orderBy: { createdAt: 'desc' }, take: 100, select: { id: true, displayId: true, commandType: true, status: true, createdAt: true, deliveredAt: true, acknowledgedAt: true, failedAt: true, cancelledAt: true, expiresAt: true, error: true } })
+  return ok(request, asJson(commands.map(command => ({ ...command, error: safeCommandError(command.error) ?? null }))), reply)
 })
+app.post('/api/admin/displays/:displayId/commands', async (request, reply) => {
+  const auth = await requirePermission(request, 'device:write')
+  const { displayId } = request.params as { displayId: string }
+  const input = bodyOf(request, z.object({ commandType: z.enum(['SYNC_MANIFEST', 'REFRESH_MANIFEST', 'HEALTH_CHECK', 'RESTART_PLAYER']), idempotencyKey: z.string().trim().min(8).max(200) }))
+  const display = await prisma.display.findUnique({ where: { id: displayId } })
+  if (!display || ['DELETED', 'DISABLED'].includes(display.state)) throw notFound('Screen not found')
+  if (!display.deviceTokenHash || display.state === 'UNPAIRED') throw new ApiError('DISPLAY_UNPAIRED', 'Pair this screen before sending device commands', 409)
+  const requested = { commandType: input.commandType, payload: null }
+  const existing = await prisma.displayCommand.findUnique({ where: { displayId_idempotencyKey: { displayId, idempotencyKey: input.idempotencyKey } } })
+  if (existing) {
+    if (!sameIdempotentCommand(existing, requested)) throw new ApiError('COMMAND_IDEMPOTENCY_CONFLICT', 'Idempotency key was used for a different command', 409)
+    return ok(request, existing, reply)
+  }
+  try {
+    const command = await prisma.$transaction(async tx => {
+      const created = await tx.displayCommand.create({ data: { displayId, idempotencyKey: input.idempotencyKey, commandType: input.commandType, expiresAt: commandExpiresAt() } })
+      await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DISPLAY_COMMAND_QUEUED', entityType: 'DisplayCommand', entityId: created.id, after: { commandType: input.commandType, idempotencyKey: input.idempotencyKey, expiresAt: created.expiresAt } as any, requestId: request.id } })
+      return created
+    })
+    return ok(request, command, reply)
+  } catch (error: any) {
+    if (error?.code !== 'P2002') throw error
+    const duplicate = await prisma.displayCommand.findUnique({ where: { displayId_idempotencyKey: { displayId, idempotencyKey: input.idempotencyKey } } })
+    if (!duplicate || !sameIdempotentCommand(duplicate, requested)) throw new ApiError('COMMAND_IDEMPOTENCY_CONFLICT', 'Idempotency key was used for a different command', 409)
+    return ok(request, duplicate, reply)
+  }
+})
+app.post('/api/admin/displays/:displayId/commands/:commandId/cancel', async (request, reply) => {
+  const auth = await requirePermission(request, 'device:write')
+  const { displayId, commandId } = request.params as { displayId: string; commandId: string }
+  const command = await prisma.displayCommand.findFirst({ where: { id: commandId, displayId } })
+  if (!command) throw notFound('Command not found')
+  if (command.status !== 'QUEUED') throw new ApiError('COMMAND_STATE_CONFLICT', 'Only commands not yet delivered to the screen can be cancelled', 409)
+  const cancelled = await prisma.$transaction(async tx => {
+    const updated = await tx.displayCommand.updateMany({ where: { id: commandId, displayId, status: 'QUEUED' }, data: { status: 'CANCELLED', cancelledAt: new Date() } })
+    if (updated.count !== 1) throw new ApiError('COMMAND_STATE_CONFLICT', 'Command was delivered before cancellation completed', 409)
+    const saved = await tx.displayCommand.findUniqueOrThrow({ where: { id: commandId } })
+    await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DISPLAY_COMMAND_CANCELLED', entityType: 'DisplayCommand', entityId: commandId, before: { status: command.status } as any, after: { status: saved.status, cancelledAt: saved.cancelledAt } as any, requestId: request.id } })
+    return saved
+  })
+  return ok(request, cancelled, reply)
+})
+
 
 registerOperations(app)
 registerAdminManagement(app)
+registerAssetRoutes(app)
 registerNetworkOperations(app)
+app.register(registerPartnerRuntime)
 
 app.setErrorHandler((error, request, reply) => {
   const mongoFailure = isMongoError(error)

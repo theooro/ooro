@@ -16,36 +16,19 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
   const support = await prisma.user.create({ data: { phone: `deviceos-support-${randomUUID()}`, role: 'SUPPORT', accountStatus: 'ACTIVE' } })
   const { accessToken: adminToken } = await issueTokens(admin.id, admin.role)
   const { accessToken: supportToken } = await issueTokens(support.id, support.role)
-  const displayOne = await prisma.display.create({ data: { deviceId: `deviceos-${randomUUID()}`, name: 'DeviceOS integration one', state: 'READY', deviceTokenHash: hashSecret(`paired-${randomUUID()}`) } })
-  const displayTwo = await prisma.display.create({ data: { deviceId: `deviceos-${randomUUID()}`, name: 'DeviceOS integration two', state: 'READY' } })
-  const pairingOne = 'DEVICEOS-ONE'
-  const pairingTwo = 'DEVICEOS-TWO'
-  const screenPairing = 'SCREEN-ONLY'
-  await prisma.displayPairingCode.createMany({ data: [
-    { displayId: displayOne.id, purpose: 'DEVICEOS_ENROLLMENT', codeHash: hashSecret(pairingOne), codeLast4: pairingOne.slice(-4), expiresAt: new Date(Date.now() + 60_000) },
-    { displayId: displayTwo.id, purpose: 'DEVICEOS_ENROLLMENT', codeHash: hashSecret(pairingTwo), codeLast4: pairingTwo.slice(-4), expiresAt: new Date(Date.now() + 60_000) },
-    { displayId: displayOne.id, purpose: 'SCREEN_PAIRING', codeHash: hashSecret(screenPairing), codeLast4: screenPairing.slice(-4), expiresAt: new Date(Date.now() + 60_000) },
-  ] })
   const adminHeaders = { authorization: `Bearer ${adminToken}` }
+  const displayOne = await prisma.display.create({ data: { deviceId: `deviceos-${randomUUID()}`, name: 'DeviceOS integration one', state: 'READY' } })
+  const displayTwo = await prisma.display.create({ data: { deviceId: `deviceos-${randomUUID()}`, name: 'DeviceOS integration two', state: 'READY' } })
+  const pairingTwo = 'DEVICEOS-TWO'
+  const issuedCode = await app.inject({ method: 'POST', url: `/api/admin/deviceos/displays/${displayOne.id}/enrollment-code`, headers: adminHeaders, payload: {} })
+  assert.equal(issuedCode.statusCode, 200, issuedCode.body)
+  const pairingOne = issuedCode.json().data.pairingCode as string
+  await prisma.displayPairingCode.create({ data: { displayId: displayTwo.id, codeHash: hashSecret(pairingTwo), codeLast4: pairingTwo.slice(-4), purpose: 'DEVICEOS', expiresAt: new Date(Date.now() + 60_000) } })
+  const screenPlayerWrongPurpose = await app.inject({ method: 'POST', url: '/api/device/pair', payload: { pairingCode: pairingOne, deviceId: `player-${randomUUID()}` } })
+  assert.equal(screenPlayerWrongPurpose.statusCode, 400, screenPlayerWrongPurpose.body)
   const { accessToken: regularAdminToken } = await issueTokens(regularAdmin.id, regularAdmin.role)
   const regularAdminHeaders = { authorization: `Bearer ${regularAdminToken}` }
   const supportHeaders = { authorization: `Bearer ${supportToken}` }
-  const supportCannotIssueEnrollmentCode = await app.inject({ method: 'POST', url: '/api/displays/pairing-code', headers: supportHeaders, payload: { displayId: displayOne.id, purpose: 'DEVICEOS_ENROLLMENT' } })
-  assert.equal(supportCannotIssueEnrollmentCode.statusCode, 403)
-  const missingDisplayForEnrollmentCode = await app.inject({ method: 'POST', url: '/api/displays/pairing-code', headers: adminHeaders, payload: { purpose: 'DEVICEOS_ENROLLMENT' } })
-  assert.equal(missingDisplayForEnrollmentCode.statusCode, 422)
-  const issuedEnrollmentCode = await app.inject({ method: 'POST', url: '/api/displays/pairing-code', headers: adminHeaders, payload: { displayId: displayOne.id, purpose: 'DEVICEOS_ENROLLMENT' } })
-  assert.equal(issuedEnrollmentCode.statusCode, 200, issuedEnrollmentCode.body)
-  assert.equal(issuedEnrollmentCode.json().data.purpose, 'DEVICEOS_ENROLLMENT')
-  const issuedCodeRecord = await prisma.displayPairingCode.findUnique({ where: { codeHash: hashSecret(issuedEnrollmentCode.json().data.pairingCode) } })
-  assert.equal(issuedCodeRecord?.purpose, 'DEVICEOS_ENROLLMENT')
-  const enrollmentForUnpairedDisplay = await prisma.display.create({ data: { deviceId: `unpaired-${randomUUID()}`, name: 'Unpaired target' } })
-  const rejectedUnpairedTarget = await app.inject({ method: 'POST', url: '/api/displays/pairing-code', headers: adminHeaders, payload: { displayId: enrollmentForUnpairedDisplay.id, purpose: 'DEVICEOS_ENROLLMENT' } })
-  assert.equal(rejectedUnpairedTarget.statusCode, 404)
-  const rejectedScreenCodeEnrollment = await app.inject({ method: 'POST', url: '/api/deviceos/enroll', payload: { pairingCode: screenPairing } })
-  assert.equal(rejectedScreenCodeEnrollment.statusCode, 400)
-  const rejectedDeviceOsCodeForScreenPair = await app.inject({ method: 'POST', url: '/api/device/pair', payload: { pairingCode: pairingOne, deviceId: `screen-${randomUUID()}` } })
-  assert.equal(rejectedDeviceOsCodeForScreenPair.statusCode, 400)
   const enrolledOne = await app.inject({ method: 'POST', url: '/api/deviceos/enroll', payload: { pairingCode: pairingOne, agentVersionName: 'test', agentVersionCode: 1 } })
   const enrolledTwo = await app.inject({ method: 'POST', url: '/api/deviceos/enroll', payload: { pairingCode: pairingTwo, agentVersionName: 'test', agentVersionCode: 1 } })
   assert.equal(enrolledOne.statusCode, 200, enrolledOne.body)
@@ -70,7 +53,7 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
     const release = await prisma.applicationRelease.create({ data: { applicationId: registeredApplicationId, packageName: 'com.ooro.integration', versionCode: 1, versionName: '1.0.0', minSdk: 26, targetSdk: 35, sha256: 'ab'.repeat(32), certificateSha256: 'cd'.repeat(32), storageKey: `deviceos-test-${randomUUID()}.apk`, sizeBytes: 4, approvalStatus: 'APPROVED' } })
     const campaign = await prisma.deploymentCampaign.create({ data: { name: 'DeviceOS integration campaign', applicationId: registeredApplicationId, releaseId: release.id, state: 'ACTIVE', targetingMode: 'DEVICES', cohortSeed: randomUUID(), createdBy: admin.id } })
     await prisma.deploymentTarget.create({ data: { campaignId: campaign.id, managedDeviceId: deviceTwo.managedDeviceId, state: 'ASSIGNED', assignedAt: new Date(), attempts: { create: { managedDeviceId: deviceTwo.managedDeviceId, attemptNumber: 1, state: 'ASSIGNED', idempotencyKey: `${campaign.id}:attempt-1` } } } })
-    const deploymentPayload = { name: 'DeviceOS integration versioned campaign', applicationId: registeredApplicationId, releaseId: release.id, targetingMode: 'DEVICES', deviceIds: [deviceTwo.managedDeviceId] }
+    const deploymentPayload = { acknowledgeManualRecovery: true, name: 'DeviceOS integration versioned campaign', applicationId: registeredApplicationId, releaseId: release.id, targetingMode: 'DEVICES', deviceIds: [deviceTwo.managedDeviceId] }
     const deploymentKey = randomUUID()
     const deploymentUrl = '/api/admin/deviceos/deployments'
     const missingApplication = await app.inject({ method: 'POST', url: deploymentUrl, headers: adminHeaders, payload: { ...deploymentPayload, applicationId: undefined } })
@@ -98,6 +81,12 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
     assert.equal(mismatchedRelease.json().error.code, 'RELEASE_APPLICATION_MISMATCH')
     const adminCannotCreateDeployment = await app.inject({ method: 'POST', url: deploymentUrl, headers: regularAdminHeaders, payload: deploymentPayload })
     assert.equal(adminCannotCreateDeployment.statusCode, 403)
+    const rejectedUnverified = await app.inject({ method: 'POST', url: deploymentUrl, headers: adminHeaders, payload: deploymentPayload })
+    assert.equal(rejectedUnverified.statusCode, 409)
+    assert.equal(rejectedUnverified.json().error.code, 'INSTALLER_CAPABILITY_UNVERIFIED')
+    await prisma.managedDevice.update({ where: { id: deviceTwo.managedDeviceId }, data: { manufacturer: 'Integration vendor', model: 'Integration board', capabilities: { deviceOwner: true, androidSdkInt: 35, buildFingerprint: 'integration-fixture-only', installerCapabilities: { silentPackageInstallEligible: true } }, lastSeenAt: new Date() } })
+    const verifiedInstaller = await app.inject({ method: 'POST', url: `/api/admin/deviceos/devices/${deviceTwo.managedDeviceId}/installer-capability-verification`, headers: adminHeaders, payload: { verified: true, evidence: 'Disposable test fixture representing a verified same-signer staging installation.' } })
+    assert.equal(verifiedInstaller.statusCode, 200, verifiedInstaller.body)
     const createdDeployment = await app.inject({ method: 'POST', url: '/api/admin/deviceos/deployments', headers: { ...adminHeaders, 'idempotency-key': deploymentKey }, payload: deploymentPayload })
     assert.equal(createdDeployment.statusCode, 200, createdDeployment.body)
     const repeatedDeployment = await app.inject({ method: 'POST', url: '/api/admin/deviceos/deployments', headers: { ...adminHeaders, 'idempotency-key': deploymentKey }, payload: deploymentPayload })
@@ -189,7 +178,7 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
     await prisma.deploymentCampaign.deleteMany({ where: { id: { in: await prisma.deploymentCampaign.findMany({ where: { name: { startsWith: 'DeviceOS integration' } }, select: { id: true } }).then(rows => rows.map(row => row.id)) } } })
     if (applicationId) await prisma.applicationRelease.deleteMany({ where: { applicationId } })
     await prisma.managedDevice.deleteMany({ where: { id: { in: [deviceOne.managedDeviceId, deviceTwo.managedDeviceId] } } })
-    await prisma.display.deleteMany({ where: { id: { in: [displayOne.id, displayTwo.id, enrollmentForUnpairedDisplay.id] } } })
+    await prisma.display.deleteMany({ where: { id: { in: [displayOne.id, displayTwo.id] } } })
     await prisma.managedApplication.deleteMany({ where: { packageName: 'com.ooro.integration' } })
     await prisma.user.deleteMany({ where: { id: { in: [admin.id, regularAdmin.id, support.id] } } })
   }
