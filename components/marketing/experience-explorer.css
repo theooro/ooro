@@ -67,3 +67,6 @@
 .ooro-chapter-operations{background:repeating-linear-gradient(90deg,rgba(223,255,0,.035) 0 1px,transparent 1px 48px),radial-gradient(circle at 40% 50%,#29372c,#0a120e 70%)}
 .ooro-chapter-operations .ooro-visual-arc{border-radius:16px;transform:rotate(45deg) scale(.75);border-color:rgba(223,255,0,.65)}
 @media(max-width:520px){.ooro-visual-topline,.ooro-visual-bottomline{left:20px;font-size:9px}.ooro-visual-topline{top:20px}.ooro-visual-bottomline{bottom:20px}.ooro-visual-center{font-size:clamp(2.5rem,11vw,4.2rem)}}
+
+/* Passenger visual only; preserve the established chapter geometry and interactions. */
+.ooro-passenger-display{object-fit:contain;background:#101510}

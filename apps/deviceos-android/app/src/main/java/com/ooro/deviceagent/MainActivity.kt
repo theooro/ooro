@@ -11,6 +11,7 @@ import android.widget.*
 import androidx.core.content.ContextCompat
 import com.ooro.deviceagent.data.SecureStore
 import com.ooro.deviceagent.install.InstallResultReceiver
+import com.ooro.deviceagent.kiosk.KioskPolicyController
 import com.ooro.deviceagent.network.DeviceOsApi
 import com.ooro.deviceagent.sync.WorkScheduler
 import com.ooro.deviceagent.sync.capabilities
@@ -23,17 +24,41 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 48, 48, 48) }
-        val title = TextView(this).apply { text = "OORO DeviceOS\nNon-owner observation mode"; textSize = 22f }
+        val title = TextView(this).apply { text = "OORO DeviceOS\nManaged policy controller"; textSize = 22f }
         val status = TextView(this).apply { textSize = 14f }
+        val policyStatus = TextView(this).apply { textSize = 14f }
         val code = EditText(this).apply { hint = "Existing OORO pairing code"; inputType = 1 }
         val button = Button(this).apply { text = "Enroll agent" }
         val rotate = Button(this).apply { text = "Rotate stored credential"; isEnabled = false }
-        root.addView(title); root.addView(status, ViewGroup.LayoutParams(-1, -2)); root.addView(code, ViewGroup.LayoutParams(-1, -2)); root.addView(button, ViewGroup.LayoutParams(-1, -2)); root.addView(rotate, ViewGroup.LayoutParams(-1, -2))
+        val applyKiosk = Button(this).apply { text = "Apply managed kiosk policy" }
+        root.addView(title); root.addView(status, ViewGroup.LayoutParams(-1, -2)); root.addView(policyStatus, ViewGroup.LayoutParams(-1, -2)); root.addView(applyKiosk, ViewGroup.LayoutParams(-1, -2)); root.addView(code, ViewGroup.LayoutParams(-1, -2)); root.addView(button, ViewGroup.LayoutParams(-1, -2)); root.addView(rotate, ViewGroup.LayoutParams(-1, -2))
         setContentView(root)
 
         val store = SecureStore(this)
         val current = store.credentials()
-        status.text = if (current == null) "Not enrolled. Device Owner is not required for observation mode." else "Enrolled for display ${current.displayId}. Device Owner: ${getSystemService(android.app.admin.DevicePolicyManager::class.java).isDeviceOwnerApp(packageName)}"
+        val kiosk = KioskPolicyController(this)
+        var lastPolicyResult = "No policy operation requested"
+        val renderKioskStatus = {
+            val facts = kiosk.status()
+            policyStatus.text = listOf(
+                "Device Owner status: ${if (facts.deviceOwner) "DeviceOS Agent owns device" else "DeviceOS Agent is not Device Owner"}",
+                "Device Owner identity: ${facts.ownerIdentity}",
+                "HOME handler: ${facts.homeHandler}",
+                "DeviceOS Agent Lock Task allowlisted: ${facts.agentAllowlisted}",
+                "Screen Player Lock Task allowlisted: ${facts.screenPlayerAllowlisted}",
+                "Lock Task active: ${facts.lockTaskActive}",
+                "Last policy operation: $lastPolicyResult",
+            ).joinToString("\n")
+            applyKiosk.isEnabled = facts.deviceOwner
+        }
+        status.text = if (current == null) "Not enrolled. Observation mode does not require Device Owner." else "Enrolled for display ${current.displayId}."
+        renderKioskStatus()
+        applyKiosk.setOnClickListener {
+            applyKiosk.isEnabled = false
+            val result = kiosk.apply()
+            lastPolicyResult = result.name
+            renderKioskStatus()
+        }
         rotate.isEnabled = current != null
         button.setOnClickListener {
             val pairingCode = code.text.toString().trim(); button.isEnabled = false

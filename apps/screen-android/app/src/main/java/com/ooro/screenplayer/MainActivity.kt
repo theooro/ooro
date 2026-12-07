@@ -410,7 +410,9 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
         if (taps >= 7) { taps = 0; vm?.showAdmin() }
     } else Modifier.fillMaxSize().background(Color.Black).clipToBounds()
     Box(rootModifier) {
-        if (customLayout != null) {
+        if (shouldShowFullScreenEmptyFallback(item != null, sponsoredItem != null) && customLayout == null && preview == null) {
+            PrimaryAdRegion(vm, Modifier.fillMaxSize(), null, playbackOffset, preview, emptyPlaybackMessage)
+        } else if (customLayout != null) {
             CustomLayoutPlayer(vm, manifest, customLayout, item, playbackOffset, verifiedAssetIds, pairedScreenId, preview, manifestExpired, cachedPlaybackAllowed, scheduleClock, emptyPlaybackMessage)
         } else if (manifest.layout == DisplayLayout.THREE_ZONE_AD_SPONSOR_QR_V1) {
             if (!threeZoneFitsResolution) {
@@ -1427,3 +1429,5 @@ private fun readThermalSensors(): List<String> = runCatching {
 @Composable private fun Line(label: String, value: String) { Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(label, color = Color.LightGray, fontSize = 13.sp); Text(value, color = Color.White, fontSize = 13.sp) } }
 @Composable private fun StatusText(label: String, value: String, ok: Boolean) { Column { Text(label, color = Color.Gray, fontSize = 10.sp); Text(value, color = if (ok) Color(0xFF63D68A) else Color(0xFFFFB74D), fontSize = 12.sp) } }
 private fun passFail(value: Boolean?) = when (value) { true -> "PASS"; false -> "FAIL"; null -> "N/A" }
+
+internal fun shouldShowFullScreenEmptyFallback(hasPrimaryCreative: Boolean, hasSponsorCreative: Boolean): Boolean = !hasPrimaryCreative && !hasSponsorCreative

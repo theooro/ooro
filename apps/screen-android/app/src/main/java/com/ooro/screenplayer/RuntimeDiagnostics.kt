@@ -8,6 +8,7 @@ object RuntimeDiagnostics {
     enum class Counter {
         ROOT_COMPOSITION, TICKER_COMPOSITION, AD_COMPOSITION, MAP_COMPOSITION, OFFER_COMPOSITION,
         PLAYER_CREATED, PLAYER_RELEASED, DECODER_INITIALIZED, DECODER_RELEASED,
+        FIRST_FRAME_RENDERED, FIRST_FRAME_SLOW,
         IMAGE_DECODE, IMAGE_DECODED_BYTES, QR_DECODE, QR_DECODED_BYTES,
         MAPVIEW_CREATED, MAPVIEW_RELEASED,
         WORKER_RUN, HEARTBEAT_REQUEST, MANIFEST_REQUEST, COMMAND_POLL, POSITION_SAMPLE
@@ -18,6 +19,18 @@ object RuntimeDiagnostics {
     private val activeMaps = AtomicLongArray(1)
     private val activeDecoders = AtomicLongArray(1)
     private val enabled = AtomicBoolean(false)
+    @Volatile private var lastActivityResumeElapsedMs: Long = 0L
+    private val firstVisibleFrameReported = AtomicBoolean(true)
+
+    fun markActivityResumed(elapsedRealtimeMs: Long) {
+        lastActivityResumeElapsedMs = elapsedRealtimeMs
+        firstVisibleFrameReported.set(false)
+    }
+
+    fun markFirstVisibleFrameForActivity(): Boolean = firstVisibleFrameReported.compareAndSet(false, true)
+
+    fun activityResumeDeltaMs(nowElapsedRealtimeMs: Long = android.os.SystemClock.elapsedRealtime()): Long? =
+        lastActivityResumeElapsedMs.takeIf { it > 0L }?.let { (nowElapsedRealtimeMs - it).coerceAtLeast(0L) }
 
     fun enable() {
         if (BuildConfig.DEBUG) {

@@ -1,3 +1,5 @@
+import { founders } from "@/src/data/seo/catalog";
+import { personId } from "@/src/lib/seo/schema-factory";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowUpRight, Cpu, MapPin, Megaphone } from "lucide-react";
@@ -57,11 +59,11 @@ const companyQuestions = [
 export default function AboutPage() {
   const people = team.map(({ name, role, url }, index) => ({
     "@type": "Person",
-    "@id": `${siteUrl}/about#founder-${index + 1}`,
+    "@id": personId(founders[index].slug),
     name,
     jobTitle: role,
     worksFor: { "@id": `${siteUrl}/#organization` },
-    url: url ?? `${siteUrl}/about#founder-${index + 1}`,
+    url: `${siteUrl}/founders/${founders[index].slug}`,
     ...(url ? { sameAs: [url] } : {}),
   }));
 
@@ -114,7 +116,7 @@ export default function AboutPage() {
             </Link>
           </div>
           <div>
-            <h2 className="text-2xl font-semibold tracking-tight">OORO founders and leadership</h2>
+            <h2 className="text-2xl font-semibold tracking-tight">OORO founders and leadership</h2><Link className="mt-4 inline-flex min-h-11 items-center underline underline-offset-4" href="/founders">Explore founder profiles and responsibilities</Link>
             <div className="mt-6 divide-y divide-neutral-200 border-y border-neutral-200">
               {team.map(({ name, role, detail, url, Icon }, index) => (
                 <article id={`founder-${index + 1}`} key={name} className="grid gap-4 py-7 sm:grid-cols-[56px_1fr_auto] sm:items-center">

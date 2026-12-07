@@ -450,6 +450,7 @@ model Display {
   groups                    ScreenGroupMember[]
   tags                      String[]                    @default([])
   zoneConfig                DisplayZoneConfig?
+  sponsorSlotAuthorization  DisplaySponsorSlotAuthorization?
   deviceOsDevice            ManagedDevice?
   layoutAssignments         LayoutAssignment[]
 
@@ -495,6 +496,7 @@ model Campaign {
   schedule                AdSchedule?
   assignments             DisplayCampaignAssignment[]
   trackingLinks           CampaignTrackingLink[]
+  sponsorSlotAuthorizations DisplaySponsorSlotAuthorization[]
 
   @@index([status, startsAt, endsAt])
   @@index([agencyOrganizationId, agencyClientId, updatedAt])
@@ -502,6 +504,7 @@ model Campaign {
 
 model DisplayZoneConfig {
   id                  String   @id @default(uuid()) @db.Uuid
+  layoutType String @default("AD_NAV_OFFER")
   displayId           String   @unique @db.Uuid
   layoutContractVersion Int    @default(2)
   primaryWidthPercent Int      @default(67)
@@ -631,7 +634,9 @@ model Creative {
   campaign        Campaign               @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   asset           Asset?
   trackingLinks   CampaignTrackingLink[]
+  sponsorSlotAuthorizations DisplaySponsorSlotAuthorization[]
   sourceSubmission CreativeSubmission?
+
 
   @@index([campaignId, status])
 }
@@ -665,6 +670,7 @@ model CreativeSubmission {
   @@index([organizationId, status, createdAt])
   @@index([submitterUserId, createdAt])
 }
+
 
 model CampaignTrackingLink {
   id             String    @id @default(uuid()) @db.Uuid
@@ -731,6 +737,22 @@ model DisplayCampaignAssignment {
 
   @@unique([displayId, campaignId])
   @@index([displayId, active])
+}
+
+model DisplaySponsorSlotAuthorization {
+  id             String   @id @default(uuid()) @db.Uuid
+  displayId      String   @unique @db.Uuid
+  campaignId     String   @db.Uuid
+  creativeId     String   @db.Uuid
+  contractVersion Int    @default(1)
+  slotId         String   @default("V3_SPONSOR")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  display        Display  @relation(fields: [displayId], references: [id], onDelete: Cascade)
+  campaign       Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  creative       Creative @relation(fields: [creativeId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId, creativeId])
 }
 
 
@@ -883,6 +905,7 @@ model PairingAttemptBucket {
   windowStart  DateTime
   blockedUntil DateTime?
   updatedAt    DateTime @updatedAt
+
 }
 
 model DisplayHeartbeat {
@@ -945,6 +968,7 @@ model DisplayCommand {
   displayId      String    @db.Uuid
   commandType    String
   idempotencyKey String?
+
   payload        Json?
   status         String    @default("QUEUED")
   createdAt      DateTime  @default(now())
@@ -1674,9 +1698,9 @@ model Organization {
   pricingOverrides     OrganizationPricingOverride[]
   agencyProfile        AgencyProfile?
   agencyClients        AgencyClient[]                @relation("AgencyOrganization")
+  creativeSubmissions CreativeSubmission[]
 
   @@index([type, verificationStatus, updatedAt])
-  creativeSubmissions CreativeSubmission[]
 }
 
 model OrganizationMember {

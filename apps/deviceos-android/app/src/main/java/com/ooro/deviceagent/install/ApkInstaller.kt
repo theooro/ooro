@@ -14,7 +14,7 @@ import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.security.MessageDigest
 
-data class ApkValidation(val packageName: String, val versionCode: Long, val certificateSha256: String)
+data class ApkValidation(val packageName: String, val versionCode: Long, val versionName: String, val minSdk: Int, val targetSdk: Int, val certificateSha256: String)
 
 internal data class ApkArchiveMetadata(
     val packageName: String,
@@ -71,9 +71,30 @@ internal fun validateReleaseArtifact(
 }
 
 fun installerCallbackState(status: Int): String = when (status) {
-    PackageInstaller.STATUS_SUCCESS -> "INSTALLED"
-    PackageInstaller.STATUS_PENDING_USER_ACTION -> "PENDING_USER_ACTION"
+    PackageInstaller.STATUS_SUCCESS -> "INSTALLER_SUCCEEDED"
+    PackageInstaller.STATUS_PENDING_USER_ACTION -> "USER_APPROVAL_REQUIRED"
     else -> "FAILED"
+}
+
+
+internal fun validateReleaseArtifactIntegrity(release: Release, actualSizeBytes: Long, actualSha256: String) {
+    if (actualSizeBytes != release.sizeBytes) error("APK_SIZE_MISMATCH")
+    if (!actualSha256.equals(release.sha256, true)) error("APK_SHA256_MISMATCH")
+}
+
+internal fun installerRequiresUserAction(isDeviceOwner: Boolean): Boolean = !isDeviceOwner
+
+internal fun silentInstallCapabilityEligible(isDeviceOwner: Boolean, sdkInt: Int): Boolean = isDeviceOwner && sdkInt >= 26
+
+fun supportsSilentPackageInstall(context: Context): Boolean = silentInstallCapabilityEligible(
+    context.getSystemService(android.app.admin.DevicePolicyManager::class.java).isDeviceOwnerApp(context.packageName),
+    Build.VERSION.SDK_INT,
+)
+
+internal fun singleSignerCertificateSha256(certificates: List<ByteArray>): String {
+    if (certificates.isEmpty()) error("APK_SIGNATURE_MISSING")
+    if (certificates.size != 1) error("APK_MULTIPLE_SIGNERS_UNSUPPORTED")
+    return MessageDigest.getInstance("SHA-256").digest(certificates.single()).joinToString("") { "%02x".format(it) }
 }
 
 fun installedPackageMatches(context: Context, release: Release): Boolean {
@@ -86,35 +107,35 @@ fun installedPackageMatches(context: Context, release: Release): Boolean {
 
 fun installedPackageCertificateSha256(context: Context, packageName: String): String? {
     val info = runCatching { context.packageManager.getPackageInfo(packageName, if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES) }.getOrNull() ?: return null
-    val signer = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners?.firstOrNull() else @Suppress("DEPRECATION") info.signatures?.firstOrNull()
-    return signer?.let { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { byte -> "%02x".format(byte) } }
+    val signers = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else @Suppress("DEPRECATION") info.signatures
+    return runCatching { singleSignerCertificateSha256(signers.orEmpty().map { it.toByteArray() }) }.getOrNull()
 }
 
 fun validateApk(context: Context, file: File, release: Release): ApkValidation {
-    validateReleaseMetadata(release, Build.VERSION.SDK_INT)
     if (!file.exists()) error("APK_SIZE_MISMATCH")
+    val actualSha256 = sha256(file)
+    validateReleaseArtifactIntegrity(release, file.length(), actualSha256)
+
     val info = context.packageManager.getPackageArchiveInfo(file.absolutePath, if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES) ?: error("APK_PACKAGE_INVALID")
     val packageName = info.packageName ?: error("APK_PACKAGE_MISSING")
-    if (packageName != release.packageName) error("APK_PACKAGE_MISMATCH")
     val versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-    if (versionCode != release.versionCode) error("APK_VERSION_MISMATCH")
+    val versionName = info.versionName ?: ""
     val installed = runCatching { context.packageManager.getPackageInfo(release.packageName, 0) }.getOrNull()
     val installedVersion = installed?.let { if (Build.VERSION.SDK_INT >= 28) it.longVersionCode else @Suppress("DEPRECATION") it.versionCode.toLong() }
-    if (installedVersion != null && release.versionCode < installedVersion) error("APK_DOWNGRADE_BLOCKED")
+    val minSdk = info.applicationInfo?.minSdkVersion ?: 0
+    val targetSdk = info.applicationInfo?.targetSdkVersion ?: 0
     if (Build.VERSION.SDK_INT >= 28) {
-        val signer = info.signingInfo?.apkContentsSigners?.firstOrNull() ?: error("APK_SIGNATURE_MISSING")
-        val cert = MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).joinToString("") { "%02x".format(it) }
-        validateReleaseArtifact(release, packageName, versionCode, sha256(file), cert, Build.VERSION.SDK_INT, file.length())
-        validateReleaseMetadata(release, archiveMetadata(info, packageName, versionCode, cert), Build.VERSION.SDK_INT, installedVersion)
-        return ApkValidation(packageName, versionCode, cert)
+        val cert = singleSignerCertificateSha256(info.signingInfo?.apkContentsSigners.orEmpty().map { it.toByteArray() })
+        validateReleaseMetadata(release, ApkArchiveMetadata(packageName, versionCode, versionName, minSdk, targetSdk, cert), Build.VERSION.SDK_INT, installedVersion)
+        return ApkValidation(packageName, versionCode, versionName, minSdk, targetSdk, cert)
+
     }
     @Suppress("DEPRECATION")
-    val signer = info.signatures?.firstOrNull() ?: error("APK_SIGNATURE_MISSING")
-    @Suppress("DEPRECATION")
-    val cert = MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).joinToString("") { "%02x".format(it) }
-    validateReleaseArtifact(release, packageName, versionCode, sha256(file), cert, Build.VERSION.SDK_INT, file.length())
-    validateReleaseMetadata(release, archiveMetadata(info, packageName, versionCode, cert), Build.VERSION.SDK_INT, installedVersion)
-    return ApkValidation(packageName, versionCode, cert)
+    val legacySigners = info.signatures.orEmpty().map { it.toByteArray() }
+    val cert = singleSignerCertificateSha256(legacySigners)
+    validateReleaseMetadata(release, ApkArchiveMetadata(packageName, versionCode, versionName, minSdk, targetSdk, cert), Build.VERSION.SDK_INT, installedVersion)
+    return ApkValidation(packageName, versionCode, versionName, minSdk, targetSdk, cert)
+
 }
 
 private fun archiveMetadata(info: android.content.pm.PackageInfo, packageName: String, versionCode: Long, certificateSha256: String): ApkArchiveMetadata =
@@ -123,9 +144,16 @@ private fun archiveMetadata(info: android.content.pm.PackageInfo, packageName: S
 class ApkInstaller(private val context: Context, private val db: AgentDatabase) {
     fun install(targetId: String, file: File, release: Release): Int {
         val packageInstaller = context.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply { setAppPackageName(release.packageName); setSize(file.length()) }
+        val isOwner = context.getSystemService(android.app.admin.DevicePolicyManager::class.java).isDeviceOwnerApp(context.packageName)
+        if (!supportsSilentPackageInstall(context)) error("INSTALLER_CAPABILITY_UNAVAILABLE")
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(release.packageName); setSize(file.length())
+            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(
+                if (installerRequiresUserAction(isOwner)) PackageInstaller.SessionParams.USER_ACTION_REQUIRED else PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED,
+            )
+        }
         val sessionId = packageInstaller.createSession(params)
-        db.installStates().let { dao -> runBlocking { dao.put(InstallStateEntity(targetId, "INSTALLING", sessionId, file.absolutePath)) } }
+        db.installStates().let { dao -> runBlocking { dao.put(InstallStateEntity(targetId, "INSTALLATION_REQUESTED", sessionId, file.absolutePath)) } }
         val session = packageInstaller.openSession(sessionId)
         session.use { current -> file.inputStream().use { input -> current.openWrite("base.apk", 0, file.length()).use { output -> input.copyTo(output); output.flush(); current.fsync(output) } }; val intent = Intent(context, InstallResultReceiver::class.java).setAction(InstallResultReceiver.ACTION).putExtra("targetId", targetId).putExtra("sessionId", sessionId); val pending = PendingIntent.getBroadcast(context, sessionId, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE); current.commit(pending.intentSender) }
         return sessionId

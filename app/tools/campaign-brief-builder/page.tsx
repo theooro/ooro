@@ -1,3 +1,5 @@
+import { CampaignBrief } from "@/src/components/seo/CampaignBrief";
+import { getCity, getLocality } from "@/src/data/seo/locations-registry";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CampaignBriefBuilder } from "@/components/seo/CampaignBriefBuilder";
@@ -11,9 +13,13 @@ export const metadata: Metadata = pageMetadata(
   "Create a practical digital out-of-home campaign brief for Bengaluru. Organize objectives, preferred areas, creative, budget and reporting questions."
 );
 
-export default function CampaignBriefBuilderPage() {
-  return <PublicPage eyebrow="Free campaign planning tool" title="Build a clearer Bengaluru DOOH campaign brief." description="Organize your campaign objective, preferred areas, budget, creative and reporting questions in a brief you can copy and share. It helps prepare a request; it does not reserve inventory." size="compact" primaryAction={{ href: "#brief-builder", label: "Start your campaign brief" }} secondaryAction={{ href: "/advertise", label: "Explore campaign planning" }}>
-    <div id="brief-builder" className="scroll-mt-24"><CampaignBriefBuilder /></div>
+export default async function CampaignBriefBuilderPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+ const query = await searchParams; const text = (key: string) => typeof query[key] === "string" ? query[key] : "";
+ const city = getCity(text("city")) ?? getCity("bengaluru")!; const area = getLocality(city.slug, text("area"));
+ const hasScenario = Boolean(text("city") || text("area") || text("screens") || text("budget"));
+
+  return <PublicPage eyebrow="Free campaign planning tool" title={city.status === "ACTIVE_PILOT" ? "Build a clearer Bengaluru DOOH campaign brief." : `Prepare an expansion enquiry for ${city.name}.`} description="Organize your campaign objective, preferred areas, budget, creative and reporting questions in a brief you can copy and share. It helps prepare a request; it does not reserve inventory." size="compact" primaryAction={{ href: "#brief-builder", label: "Start your campaign brief" }} secondaryAction={{ href: "/advertise", label: "Explore campaign planning" }}>
+    <div id="brief-builder" className="scroll-mt-24">{hasScenario && <CampaignBrief city={city} area={area} inputs={{ screens: Number(text("screens") || 10), days: Number(text("days") || 14), budget: Number(text("budget") || 5000) }} />}{city.status === "ACTIVE_PILOT" && <CampaignBriefBuilder initialValues={{ areas: area?.name ?? "", budget: text("budget") }} />}</div>
     <PublicSection title="Use the brief to request a proposal">
       <p>A completed brief helps a media partner assess your request. OORO confirms campaign approval, eligible screens, delivery authorization and commercial terms before delivery. Preferred areas do not guarantee a particular vehicle, route or delivery volume.</p>
       <p className="mt-5">Need help deciding what to include? Read the <Link className="underline decoration-[#829d00] underline-offset-4" href="/guides/dooh-campaign-brief-bengaluru">DOOH campaign brief guide</Link>, review <Link className="underline decoration-[#829d00] underline-offset-4" href="/methodology">OORO&apos;s campaign planning methodology</Link>, or <Link className="underline decoration-[#829d00] underline-offset-4" href="/advertise">request campaign planning</Link>.</p>

@@ -53,7 +53,7 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
     const release = await prisma.applicationRelease.create({ data: { applicationId: registeredApplicationId, packageName: 'com.ooro.integration', versionCode: 1, versionName: '1.0.0', minSdk: 26, targetSdk: 35, sha256: 'ab'.repeat(32), certificateSha256: 'cd'.repeat(32), storageKey: `deviceos-test-${randomUUID()}.apk`, sizeBytes: 4, approvalStatus: 'APPROVED' } })
     const campaign = await prisma.deploymentCampaign.create({ data: { name: 'DeviceOS integration campaign', applicationId: registeredApplicationId, releaseId: release.id, state: 'ACTIVE', targetingMode: 'DEVICES', cohortSeed: randomUUID(), createdBy: admin.id } })
     await prisma.deploymentTarget.create({ data: { campaignId: campaign.id, managedDeviceId: deviceTwo.managedDeviceId, state: 'ASSIGNED', assignedAt: new Date(), attempts: { create: { managedDeviceId: deviceTwo.managedDeviceId, attemptNumber: 1, state: 'ASSIGNED', idempotencyKey: `${campaign.id}:attempt-1` } } } })
-    const deploymentPayload = { name: 'DeviceOS integration versioned campaign', applicationId: registeredApplicationId, releaseId: release.id, targetingMode: 'DEVICES', deviceIds: [deviceTwo.managedDeviceId] }
+    const deploymentPayload = { acknowledgeManualRecovery: true, name: 'DeviceOS integration versioned campaign', applicationId: registeredApplicationId, releaseId: release.id, targetingMode: 'DEVICES', deviceIds: [deviceTwo.managedDeviceId] }
     const deploymentKey = randomUUID()
     const deploymentUrl = '/api/admin/deviceos/deployments'
     const missingApplication = await app.inject({ method: 'POST', url: deploymentUrl, headers: adminHeaders, payload: { ...deploymentPayload, applicationId: undefined } })
@@ -81,6 +81,12 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
     assert.equal(mismatchedRelease.json().error.code, 'RELEASE_APPLICATION_MISMATCH')
     const adminCannotCreateDeployment = await app.inject({ method: 'POST', url: deploymentUrl, headers: regularAdminHeaders, payload: deploymentPayload })
     assert.equal(adminCannotCreateDeployment.statusCode, 403)
+    const rejectedUnverified = await app.inject({ method: 'POST', url: deploymentUrl, headers: adminHeaders, payload: deploymentPayload })
+    assert.equal(rejectedUnverified.statusCode, 409)
+    assert.equal(rejectedUnverified.json().error.code, 'INSTALLER_CAPABILITY_UNVERIFIED')
+    await prisma.managedDevice.update({ where: { id: deviceTwo.managedDeviceId }, data: { manufacturer: 'Integration vendor', model: 'Integration board', capabilities: { deviceOwner: true, androidSdkInt: 35, buildFingerprint: 'integration-fixture-only', installerCapabilities: { silentPackageInstallEligible: true } }, lastSeenAt: new Date() } })
+    const verifiedInstaller = await app.inject({ method: 'POST', url: `/api/admin/deviceos/devices/${deviceTwo.managedDeviceId}/installer-capability-verification`, headers: adminHeaders, payload: { verified: true, evidence: 'Disposable test fixture representing a verified same-signer staging installation.' } })
+    assert.equal(verifiedInstaller.statusCode, 200, verifiedInstaller.body)
     const createdDeployment = await app.inject({ method: 'POST', url: '/api/admin/deviceos/deployments', headers: { ...adminHeaders, 'idempotency-key': deploymentKey }, payload: deploymentPayload })
     assert.equal(createdDeployment.statusCode, 200, createdDeployment.body)
     const repeatedDeployment = await app.inject({ method: 'POST', url: '/api/admin/deviceos/deployments', headers: { ...adminHeaders, 'idempotency-key': deploymentKey }, payload: deploymentPayload })

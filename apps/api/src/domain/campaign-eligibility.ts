@@ -10,7 +10,7 @@ import { THREE_ZONE_AD_SPONSOR_QR_CONTRACT_V1, THREE_ZONE_AD_SPONSOR_QR_V1 } fro
 export type ManifestReason = 'NO_ASSIGNMENT' | 'DISPLAY_DISABLED' | 'CLIENT_QUOTA_UNSUPPORTED' | 'CAMPAIGN_INACTIVE' | 'APPROVAL_REQUIRED' | 'FUNDING_REQUIRED' | 'NO_DELIVERY_QUOTA' | 'NO_APPROVED_CREATIVE' | 'ASSET_UNAVAILABLE' | 'NO_ELIGIBLE_CREATIVE'
 export type DeliveryQuota = { id: string; revision: number; remainingPlays: number | null; unlimited: boolean }
 export type DisplayManifestItem = { id: string; campaignId: string; creativeId: string; assetId: string; type: string; url: string; checksum: string; durationSeconds: number; deliverySlot?: string | null; priority: number; sequence?: number; startAt: string | null; endAt: string | null; deliveryQuota: DeliveryQuota; fitMode: string; qrEnabled: boolean; qrTargetUrl: string | null; qrLabel: string | null; qrVersion: number; offer: Record<string, unknown> }
-export type DisplayManifest = { manifestId: string; version: number; generatedAt: string; expiresAt: string; deliveryReasons: ManifestReason[]; layout: string | { type: string; contractVersion: number; primaryWidthPercent: number; adHeightPercent?: number; qrHeightPercent: number; newsScrollSpeed: number; sponsoredHeightPercent?: number; minWidthPx?: number; minHeightPx?: number }; layoutStudioContract?: Record<string, unknown> | null; news: { scrollSpeed: number; announcements: Array<{ id: string; text: string; priority: number }> }; items: DisplayManifestItem[]; sponsoredItem?: DisplayManifestItem | null; sponsoredSlotDiagnostic?: { code: string; message: string } }
+export type DisplayManifest = { manifestId: string; version: number; generatedAt: string; expiresAt: string; deliveryReasons: ManifestReason[]; layout: string | { type: string; contractVersion: number; primaryWidthPercent: number; adHeightPercent?: number; qrHeightPercent: number; newsScrollSpeed: number; sponsoredHeightPercent?: number; minWidthPx?: number; minHeightPx?: number }; layoutStudioContract?: Record<string, unknown> | null; news: { scrollSpeed: number; announcements: Array<{ id: string; text: string; priority: number }> }; items: DisplayManifestItem[]; sponsoredItem?: DisplayManifestItem | null; layoutVersion?: number; sponsorSlot?: { contractVersion: 1; slotId: "V3_SPONSOR"; creative: { campaignId: string; creativeId: string; assetId: string } | null }; sponsoredSlotDiagnostic?: { code: string; message: string } }
 export type ManifestCampaignDiagnostic = { status: string; fundingStatus: string; quotaAuthorized: boolean; approvedCreativeCount: number; checksumVerifiedAssetCount: number }
 export function defaultFourZoneLayout(configured: { primaryWidthPercent?: number | null; adHeightPercent?: number | null; qrHeightPercent?: number | null; newsScrollSpeed?: number | null } | null | undefined, contractVersion: number) {
   const version = Math.max(1, contractVersion)
@@ -100,8 +100,8 @@ async function trackingUrlFor(displayId: string, campaignId: string, creativeId:
   return { id: link.id, url: `https://theooro.com/go/${link.token}` }
 }
 
-export async function buildDisplayManifest(displayId: string, now = new Date()): Promise<{ manifest: DisplayManifest; reasons: ManifestReason[] }> {
-  const display = await prisma.display.findUnique({ where: { id: displayId }, include: { vehicle: true, zoneConfig: true, layoutAssignments: { where: { state: 'ACTIVE', revokedAt: null }, orderBy: { assignedAt: 'desc' }, take: 1, include: { revision: true, template: { select: { state: true, mode: true } } } }, campaignAssignments: { where: { active: true }, include: { campaign: { include: { creatives: { include: { asset: true } } } } } } } })
+export async function buildDisplayManifest(displayId: string, now = new Date(), options: { createTrackingLinks?: boolean } = {}): Promise<{ manifest: DisplayManifest; reasons: ManifestReason[] }> {
+  const display = await prisma.display.findUnique({ where: { id: displayId }, include: { vehicle: true, zoneConfig: true, sponsorSlotAuthorization: true, layoutAssignments: { where: { state: 'ACTIVE', revokedAt: null }, orderBy: { assignedAt: 'desc' }, take: 1, include: { revision: true, template: { select: { state: true, mode: true } } } }, campaignAssignments: { where: { active: true }, include: { campaign: { include: { creatives: { include: { asset: true } } } } } } } })
   const reasons: ManifestReason[] = []
   if (!display || !display.deviceTokenHash || ['DISABLED','BLOCKED','MAINTENANCE'].includes(display.state)) return { manifest: emptyManifest(now), reasons: ['DISPLAY_DISABLED'] }
   if (!display.supportsDeliveryQuota) return { manifest: emptyManifest(now), reasons: ['CLIENT_QUOTA_UNSUPPORTED'] }
@@ -120,7 +120,7 @@ export async function buildDisplayManifest(displayId: string, now = new Date()):
     const offer = metadata.offer && typeof metadata.offer === 'object' && !Array.isArray(metadata.offer) ? metadata.offer as Record<string, unknown> : metadata
     const legacyOffer = metadata.offer && typeof metadata.offer === 'object' && !Array.isArray(metadata.offer) ? metadata.offer as Record<string, unknown> : metadata
     const qr = resolveQrConfiguration({ qrEnabled: creative.qrEnabled === true, qrTargetUrl: creative.qrTargetUrl })
-    const trackingLink = qr.destination ? await trackingUrlFor(displayId, campaign.id, creative.id, qr.destination, legacyOffer.ctaType ?? metadata.ctaType, now) : null
+    const trackingLink = qr.destination && options.createTrackingLinks !== false ? await trackingUrlFor(displayId, campaign.id, creative.id, qr.destination, legacyOffer.ctaType ?? metadata.ctaType, now) : null
     const trackingUrl = trackingLink?.url ?? null
     const indiaDayStart = new Date(`${now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })}T00:00:00+05:30`)
     const scanCount = trackingUrl ? await prisma.qrScan.count({ where: { campaignId: campaign.id, creativeId: creative.id, displayId, occurredAt: { gte: indiaDayStart } } }) : null
@@ -151,7 +151,8 @@ export async function buildDisplayManifest(displayId: string, now = new Date()):
   const supportsThreeZone = playerLayoutVersion[0]! > 0 || playerLayoutVersion[1]! > 3 || playerLayoutVersion[1] === 3 && playerLayoutVersion[2]! >= 4
   const requestedThreeZone = requestedLayout === THREE_ZONE_AD_SPONSOR_QR_V1
   const threeZoneAvailable = requestedThreeZone && supportsThreeZone && display.supportsSponsoredSlot
-  const layout = threeZoneAvailable
+  const explicitLegacyLayout = configured?.layoutContractVersion === 1 && configured.layoutType !== "V3_SPONSORED" ? { ...assignedLayout, type: configured.layoutType, contractVersion: 1 } : undefined
+  const layout = explicitLegacyLayout ?? (threeZoneAvailable
     ? { ...THREE_ZONE_AD_SPONSOR_QR_CONTRACT_V1, contractVersion: 3, newsScrollSpeed: configured?.newsScrollSpeed ?? 42 }
     : requestedLayout === 'FULLSCREEN_AD' || requestedLayout === 'SPLIT_50_25_25'
     ? requestedLayout
@@ -159,10 +160,15 @@ export async function buildDisplayManifest(displayId: string, now = new Date()):
       ? { ...assignedLayout, type: 'FOUR_ZONE', contractVersion: 2 }
       : requestedLayout === 'FOUR_ZONE_V3' && v3
         ? { ...assignedLayout, type: 'FOUR_ZONE', contractVersion: 3 }
-      : assignedLayout
+      : assignedLayout)
   const city = display.vehicle?.city
   const announcements = v3 || threeZoneAvailable ? [] : await prisma.newsAnnouncement.findMany({ where: { active: true, AND: [{ OR: [{ startsAt: null }, { startsAt: { lte: now } }] }, { OR: [{ endsAt: null }, { endsAt: { gt: now } }] }, display.vehicleId ? { OR: [{ vehicleId: null }, { vehicleId: display.vehicleId }] } : { vehicleId: null }, city ? { OR: [{ city: null }, { city }] } : { city: null }] }, orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }], take: 12, select: { id: true, text: true, priority: true } })
-  const { mainItems, sponsoredItem } = selectManifestDeliverySlots(deliveryItems, eligible.map(({ campaign }) => ({ id: campaign.id, deliverySlot: campaign.deliverySlot })), v3 || threeZoneAvailable)
+  const { mainItems, sponsoredItem: scheduledSponsoredItem } = selectManifestDeliverySlots(deliveryItems, eligible.map(({ campaign }) => ({ id: campaign.id, deliverySlot: campaign.deliverySlot })), v3 || threeZoneAvailable)
+  const authorization = display.sponsorSlotAuthorization;
+  const authorizedItem = v3 && display.supportsSponsoredSlot && authorization ? deliveryItems.find(item => item.campaignId === authorization.campaignId && item.creativeId === authorization.creativeId && item.type.toUpperCase() === 'IMAGE' && item.url.startsWith('https://') && /^[a-f0-9]{64}$/i.test(item.checksum)) : undefined;
+  const sponsoredItem = authorizedItem ?? scheduledSponsoredItem;
+  if (authorizedItem) { const index = mainItems.findIndex(item => item.id === authorizedItem.id); if (index >= 0) mainItems.splice(index, 1); }
+  const sponsorSlot = { contractVersion: 1 as const, slotId: 'V3_SPONSOR' as const, creative: authorizedItem ? { campaignId: authorizedItem.campaignId, creativeId: authorizedItem.creativeId, assetId: authorizedItem.assetId } : null };
   const sponsorCandidates = display.campaignAssignments.flatMap(({ campaign }) => campaign.creatives.filter(creative => (creative.deliverySlot === 'SPONSORED' || campaign.deliverySlot === 'SPONSORED') && creative.type.toUpperCase() === 'IMAGE').map(creative => ({ campaign, creative })))
   const assignedApprovedSponsorCount = sponsorCandidates.filter(({ creative }) => creative.status === 'APPROVED').length
   const firstSponsorExclusion = sponsorCandidates.map(({ campaign, creative }) => {
@@ -188,7 +194,21 @@ export async function buildDisplayManifest(displayId: string, now = new Date()):
   const news = { scrollSpeed: configured?.newsScrollSpeed ?? 42, announcements }
   const includeSponsoredSlot = v3 || threeZoneAvailable
   const sponsorDiagnostic = sponsoredLayoutIssue ?? sponsoredSlotState
-  const digest = createHash('sha256').update(JSON.stringify({ displayId, layout, leadCampaignId, layoutStudioContract, news, deliveryReasons: reasons, items: versionItems, ...(includeSponsoredSlot ? { sponsoredItem } : {}), sponsoredSlotDiagnostic: sponsorDiagnostic })).digest('hex')
-  return { manifest: { manifestId: `manifest-${digest.slice(0, 24)}`, version: manifestVersionFromDigest(digest), generatedAt: now.toISOString(), expiresAt: manifestValidUntil(now).toISOString(), deliveryReasons: reasons, layout, ...(layoutStudioContract ? { layoutStudioContract } : {}), news, items: mainItems, ...(includeSponsoredSlot ? { sponsoredItem } : {}), sponsoredSlotDiagnostic: sponsorDiagnostic }, reasons }
+  const digest = createHash('sha256').update(JSON.stringify({ displayId, layout, sponsorSlot, leadCampaignId, layoutStudioContract, news, deliveryReasons: reasons, items: versionItems, ...(includeSponsoredSlot ? { sponsoredItem } : {}), sponsoredSlotDiagnostic: sponsorDiagnostic })).digest('hex')
+  return { manifest: { manifestId: `manifest-${digest.slice(0, 24)}`, version: manifestVersionFromDigest(digest), generatedAt: now.toISOString(), expiresAt: manifestValidUntil(now).toISOString(), deliveryReasons: reasons, layoutVersion: includeSponsoredSlot ? 3 : 1, sponsorSlot, layout, ...(layoutStudioContract ? { layoutStudioContract } : {}), news, items: mainItems, ...(includeSponsoredSlot ? { sponsoredItem } : {}), sponsoredSlotDiagnostic: sponsorDiagnostic }, reasons }
 }
 const emptyManifest = (now: Date): DisplayManifest => ({ manifestId: 'manifest-empty', version: 0, generatedAt: now.toISOString(), expiresAt: manifestValidUntil(now).toISOString(), deliveryReasons: [], layout: { type: 'FOUR_ZONE', contractVersion: 2, primaryWidthPercent: 80, adHeightPercent: 88, qrHeightPercent: 50, newsScrollSpeed: 42 }, news: { scrollSpeed: 42, announcements: [] }, items: [] })
+
+export type V3SponsorEditorCandidate = { campaignId: string; campaignName: string; creativeId: string; creativeName: string; type: string; assetId: string; assetUrl: string; checksum: string | null; approved: boolean; assetActive: boolean }
+export type V3SponsorEditorOption = Omit<V3SponsorEditorCandidate, 'assetUrl' | 'approved' | 'assetActive' | 'type'> & { type: 'IMAGE' | 'VIDEO' }
+export function eligibleV3SponsorEditorOptions(items: DisplayManifestItem[], candidates: V3SponsorEditorCandidate[]): V3SponsorEditorOption[] {
+  const rendered = new Map(items.map(item => [`${item.campaignId}:${item.creativeId}:${item.assetId}`, item]))
+  const options = new Map<string, V3SponsorEditorOption>()
+  for (const candidate of candidates) {
+    const key = `${candidate.campaignId}:${candidate.creativeId}:${candidate.assetId}`
+    const item = rendered.get(key)
+    if (!item || candidate.type.toUpperCase() !== 'IMAGE' || item.type.toUpperCase() !== candidate.type.toUpperCase() || !candidate.approved || !candidate.assetActive || !candidate.assetUrl.startsWith('https://') || !candidate.checksum?.match(/^[a-f0-9]{64}$/i) || item.url !== candidate.assetUrl || item.checksum !== candidate.checksum) continue
+    options.set(key, { campaignId: candidate.campaignId, campaignName: candidate.campaignName, creativeId: candidate.creativeId, creativeName: candidate.creativeName, type: candidate.type.toUpperCase() as 'IMAGE' | 'VIDEO', assetId: candidate.assetId, checksum: candidate.checksum })
+  }
+  return [...options.values()].sort((a,b) => a.campaignName.localeCompare(b.campaignName) || a.creativeName.localeCompare(b.creativeName))
+}

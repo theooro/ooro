@@ -2,7 +2,7 @@
     <style name="Theme.Ooro" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">#F5C400</item>
-        <item name="android:windowBackground">#000000</item>
+        <item name="android:windowBackground">@drawable/ooro_startup_placeholder</item>
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:statusBarColor">#000000</item>

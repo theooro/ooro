@@ -310,3 +310,11 @@ internal fun eligibleSponsoredItem(manifest: DeviceManifest, now: Instant, verif
 
 internal fun acknowledgedProofEventIds(selectedIds: Set<String>, serverAcceptedIds: Set<String>): Set<String> =
     selectedIds intersect serverAcceptedIds
+
+internal const val PERIODIC_MANIFEST_CHECK_INTERVAL_MILLIS = MANIFEST_UPDATE_POLL_INTERVAL_MILLIS
+internal fun shouldRunPeriodicManifestCheck(isPaired: Boolean, hasValidatedInternet: Boolean): Boolean = isPaired && hasValidatedInternet
+internal class CachedStateReadiness {
+ private val restored = kotlinx.coroutines.CompletableDeferred<Unit>()
+ suspend fun await() = restored.await()
+ fun markRestored() { restored.complete(Unit) }
+}

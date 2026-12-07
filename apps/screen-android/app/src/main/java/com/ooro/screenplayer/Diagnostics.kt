@@ -24,7 +24,9 @@ data class ApiProbe(
     val tls: Boolean?,
     val httpStatus: Int?,
     val latencyMs: Long?,
-    val error: String?
+    val error: String?,
+    /** HTTP Date from the configured HTTPS API; never used to alter device time or playback eligibility. */
+    val serverDateEpochMillis: Long? = null,
 ) {
     val connected get() = tcp && httpStatus in 200..299
     val failureKind: String? get() = when {
@@ -50,6 +52,10 @@ data class DiagnosticsState(
     val manifestLastSyncAt: Long? = null,
     val manifestLastAttemptAt: Long? = null,
     val manifestError: String? = null,
+    val manifestValidUntil: String? = null,
+    val cachedPlaybackDiagnosis: CachedPlaybackDiagnosis? = null,
+    val serverDateAtLastProbe: Long? = null,
+    val deviceClockSkewMillis: Long? = null,
     val verifiedAssets: Int = 0,
     val missingAssets: Int = 0,
     val proofQueued: Int = 0,
@@ -205,6 +211,7 @@ fun probeApi(baseUrl: String): ApiProbe {
     var status: Int? = null
     var latency: Long? = null
     var error: String? = null
+    var serverDateEpochMillis: Long? = null
     val started = System.nanoTime()
     try {
         dns = runCatching { java.net.InetAddress.getByName(host) }.isSuccess
@@ -213,7 +220,10 @@ fun probeApi(baseUrl: String): ApiProbe {
         Socket().use { socket -> socket.connect(InetSocketAddress(address, url.port.takeIf { it > 0 } ?: url.defaultPort), 5_000); tcp = true }
         val connection = (url.openConnection() as HttpURLConnection).apply { connectTimeout = 5_000; readTimeout = 5_000; requestMethod = "GET"; setRequestProperty("Accept", "application/json") }
         status = connection.responseCode
-        if (connection is javax.net.ssl.HttpsURLConnection) tls = true
+        if (connection is javax.net.ssl.HttpsURLConnection) {
+            tls = true
+            serverDateEpochMillis = connection.getHeaderFieldDate("Date", 0L).takeIf { it > 0L }
+        }
         connection.disconnect()
         latency = (System.nanoTime() - started) / 1_000_000
         if (status !in 200..299) error = "HTTP $status"
@@ -221,7 +231,7 @@ fun probeApi(baseUrl: String): ApiProbe {
         error = sanitizeDiagnosticError(throwable.message)
         latency = (System.nanoTime() - started) / 1_000_000
     }
-    return ApiProbe(host, dns, tcp, tls, status, latency, error)
+    return ApiProbe(host, dns, tcp, tls, status, latency, error, serverDateEpochMillis)
 }
 
 fun sanitizeDiagnosticError(message: String?): String = (message ?: "Unknown network error")
@@ -276,3 +286,7 @@ fun storageSummary(context: Context): Triple<Long, Long, Long> {
 }
 
 fun ManifestItem.safeCacheName() = id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120)
+fun ManifestItem.contentCacheName(): String? = checksum
+    ?.takeIf { it.matches(Regex("[0-9a-fA-F]{64}")) }
+    ?.lowercase()
+    ?.let { "sha256-$it" }

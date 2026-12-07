@@ -13,12 +13,12 @@ const cities: Record<string, [number, number]> = { bengaluru: [12.9716, 77.5946]
 type Forecast = { estimatedImpressionsLow: number; estimatedImpressionsHigh: number; campaignDays: number; availability: "AVAILABLE" | "LIMITED" | "UNSUPPORTED"; confidence: string; forecastVersion?: string; generatedAt?: string; forecastExpiresAt?: string };
 const money = (value: number) => `₹${Math.round(value).toLocaleString("en-IN")}`;
 
-export function SelfServeForecastBuilder() {
-  const [location, setLocation] = useState("Bengaluru");
+export function SelfServeForecastBuilder({ initialLocation = "Bengaluru", initialArea = "" }: { initialLocation?: string; initialArea?: string }) {
+  const [location, setLocation] = useState(initialLocation);
   const [selected, setSelected] = useState<GeocodingResult | null>(null);
   const [suggestions, setSuggestions] = useState<GeocodingResult[]>([]);
   const [searching, setSearching] = useState(false);
-  const [area, setArea] = useState("");
+  const [area, setArea] = useState(initialArea);
   const [radiusKm, setRadiusKm] = useState(3);
   const [tier, setTier] = useState<"STANDARD" | "PREMIUM_PLUS">("STANDARD");
   const [customerType, setCustomerType] = useState<"BRAND" | "AGENCY">("BRAND");
@@ -27,6 +27,7 @@ export function SelfServeForecastBuilder() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [retryNonce, setRetryNonce] = useState(0);
+
   const locationInput = useRef<HTMLInputElement>(null);
 
   const unitRate = tier === "PREMIUM_PLUS" ? PREMIUM_AUTO_DAY_RATE : customerType === "AGENCY" ? AGENCY_AUTO_DAY_RATE : STANDARD_AUTO_DAY_RATE;

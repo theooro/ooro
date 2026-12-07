@@ -30,6 +30,24 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CancellationException
+
+/** A server acknowledgement may only remove proofs from the batch sent in that request. */
+internal fun acknowledgedProofIds(attemptedEventIds: Set<String>, acceptedEventIds: Set<String>): Set<String> =
+    acknowledgedProofEventIds(attemptedEventIds, acceptedEventIds)
+
+internal data class ProofBatchAcknowledgement(val acknowledged: Set<String>, val remaining: Set<String>)
+internal fun resolveProofAcknowledgement(attempted: Set<String>, accepted: Set<String>): ProofBatchAcknowledgement {
+    val acknowledged = acknowledgedProofIds(attempted, accepted)
+    return ProofBatchAcknowledgement(acknowledged, attempted - acknowledged)
+}
+
+internal fun retryProofFailure(error: Throwable): Boolean = error !is CancellationException
+
+private fun safeProofFailure(error: Throwable): String = when (error) {
+    is com.ooro.screenplayer.api.DeviceApiException -> "kind=${error.kind} status=${error.status ?: "none"} endpoint=${error.endpoint}"
+    else -> "reason=${error::class.java.simpleName}"
+}
 
 /** Test seam for exercising the production worker with isolated Room and fake API dependencies. */
 internal object SyncWorkerDependencies {
@@ -41,8 +59,8 @@ internal object SyncWorkerDependencies {
 }
 
 object ProofSyncScheduler {
-    private const val WORK_NAME = "ooro-proof-sync-v4"
-    private val LEGACY_WORK_NAMES = arrayOf("ooro-proof-sync", "ooro-proof-sync-v2", "ooro-proof-sync-v3")
+    private const val WORK_NAME = "ooro-proof-sync-v5"
+    private val LEGACY_WORK_NAMES = arrayOf("ooro-proof-sync", "ooro-proof-sync-v2", "ooro-proof-sync-v3", "ooro-proof-sync-v4")
 
     fun enqueue(context: Context, reason: String) {
         // Do not gate the proof queue on Android's validated-network capability.
@@ -61,6 +79,12 @@ object ProofSyncScheduler {
         work.cancelUniqueWork("ooro-connectivity-recovery")
         work.cancelUniqueWork("ooro-diagnostic-retry")
     }
+}
+
+/** Enqueue only after persistence succeeds so a worker can never race the insert. */
+internal suspend fun recordProofThenSchedule(record: suspend () -> Unit, schedule: () -> Unit) {
+    record()
+    schedule()
 }
 
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -106,15 +130,21 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 Log.i("OoroScreen", "proof worker skipped empty queue periodic=false")
                 return Result.success()
             }
-            Log.i("OoroScreen", "proof worker heartbeat sending attempt=$attempt")
-            api.heartbeat(credentials, PlayerStatus.READY, db.manifestDao().active()?.version ?: 0, com.ooro.screenplayer.model.HeartbeatTelemetry(LocationReporter(applicationContext).latest()))
-            Log.i("OoroScreen", "proof worker heartbeat accepted attempt=$attempt")
-            CommandProcessor(applicationContext, api, store).poll()
             Log.i("OoroScreen", "proof worker pending count=$pendingCount attempt=$attempt")
             if (pendingCount == 0) {
+                if (inputData.getBoolean(SCHEDULED_HEARTBEAT, false)) {
+                    runCatching {
+                        api.heartbeat(credentials, PlayerStatus.READY, db.manifestDao().active()?.version ?: 0, com.ooro.screenplayer.model.HeartbeatTelemetry(LocationReporter(applicationContext).latest()))
+                    }.onSuccess { Log.i("OoroScreen", "proof worker scheduled heartbeat accepted attempt=$attempt") }
+                        .onFailure { error -> Log.w("OoroScreen", "proof worker scheduled heartbeat failed attempt=$attempt ${safeProofFailure(error)}") }
+                    runCatching { CommandProcessor(applicationContext, api, store).poll() }
+                        .onFailure { error -> Log.w("OoroScreen", "proof worker scheduled command poll failed attempt=$attempt ${safeProofFailure(error)}") }
+                }
                 Log.i("OoroScreen", "proof worker completed no pending proofs attempt=$attempt")
                 return Result.success()
             }
+            // With queued events, upload immediately. Do not put heartbeat or command
+            // polling ahead of this request; those calls have their own retry paths.
             var rows = db.proofDao().pending(50)
             var uploadRows: List<ProofEntity> = emptyList()
             var staleCount = 0
@@ -150,7 +180,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             val upload = api.uploadProof(credentials, events)
             Log.i("OoroScreen", "proof upload acknowledged accepted=${upload.accepted} batch=${events.size} attempt=$attempt")
             val selectedIds = uploadRows.map { it.eventId }.toSet()
-            val acknowledgedIds = acknowledgedProofEventIds(selectedIds, upload.acceptedEventIds)
+            val acknowledgement = resolveProofAcknowledgement(selectedIds, upload.acceptedEventIds)
+            val acknowledgedIds = acknowledgement.acknowledged
             if (acknowledgedIds.isEmpty() && upload.accepted > 0) {
                 Log.w("OoroScreen", "proof upload acknowledgment missing event IDs accepted=${upload.accepted} selected=${events.size}; retaining local rows")
             }
@@ -168,20 +199,9 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Log.i("OoroScreen", "proof worker completed attempt=$attempt")
             Result.success()
         } catch (error: Throwable) {
-            val authFailure = error as? com.ooro.screenplayer.api.DeviceApiException
-            if (authFailure?.kind in setOf(
-                    com.ooro.screenplayer.api.DeviceFailureKind.AUTH_EXPIRED,
-                    com.ooro.screenplayer.api.DeviceFailureKind.AUTH_INVALID,
-                    com.ooro.screenplayer.api.DeviceFailureKind.AUTH_REVOKED,
-                    com.ooro.screenplayer.api.DeviceFailureKind.DEVICE_NOT_FOUND,
-                    com.ooro.screenplayer.api.DeviceFailureKind.PAIRING_REQUIRED
-                )) {
-                Log.w("OoroScreen", "proof worker stopped authenticationRequired=true kind=${authFailure?.kind} attempt=$attempt")
-                Result.failure()
-            } else {
-                Log.w("OoroScreen", "proof worker failed attempt=$attempt retry=true reason=${error::class.java.simpleName}", error)
-                Result.retry()
-            }
+            if (!retryProofFailure(error)) throw error
+            Log.w("OoroScreen", "proof worker failed attempt=$attempt retry=${retryProofFailure(error)} ${safeProofFailure(error)}; local rows retained")
+            Result.retry()
         }
     }
 

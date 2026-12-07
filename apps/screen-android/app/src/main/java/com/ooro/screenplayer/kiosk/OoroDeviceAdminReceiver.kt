@@ -11,6 +11,7 @@ class OoroDeviceAdminReceiver : DeviceAdminReceiver() {
     companion object {
         fun component(context: Context) = ComponentName(context, OoroDeviceAdminReceiver::class.java)
         fun isOwner(context: Context): Boolean = context.getSystemService(DevicePolicyManager::class.java).isDeviceOwnerApp(context.packageName)
+        fun canManagePower(context: Context): Boolean = isOwner(context) && context.getSystemService(DevicePolicyManager::class.java).isAdminActive(component(context))
         fun initialize(context: Context, activity: Activity) {
             val dpm = context.getSystemService(DevicePolicyManager::class.java)
             if (!dpm.isDeviceOwnerApp(context.packageName)) return

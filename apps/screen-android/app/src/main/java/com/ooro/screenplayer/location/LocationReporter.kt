@@ -24,7 +24,7 @@ object LocationCadence { fun heartbeatIntervalMs(speedMps: Double?): Long = if (
 class LocationReporter(private val context: Context) {
     @Volatile private var cached: LocationSnapshot? = null
     @Volatile private var started = false
-    private val listener = createLocationListener { value ->
+    internal val listener = createLocationListener { value ->
         Log.d("OoroScreen", "LOCATION_CALLBACK_RECEIVED accuracyBucket=${accuracyBucket(value.accuracy)}")
         LocationSnapshots.fromLocation(value)?.let { snapshot ->
             cached = snapshot

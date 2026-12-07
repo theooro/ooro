@@ -52,6 +52,7 @@ class AssetManager(private val context: Context) {
         val valid = verifiedItemIds(items).size
         valid to (required - valid)
     }
+    fun cachedVerifiedFile(item: ManifestItem): File? = findVerifiedCachedFile(item)
     fun storageBytes(): Long = root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
     /** Reuse a valid legacy content-addressed file without copying or trusting its filename alone. */

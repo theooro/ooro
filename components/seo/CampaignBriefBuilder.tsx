@@ -18,10 +18,10 @@ const fields = [
 
 type BriefKey = (typeof fields)[number]["key"];
 
-export function CampaignBriefBuilder() {
+export function CampaignBriefBuilder({ initialValues = {} }: { initialValues?: Partial<Record<BriefKey, string>> }) {
   const [values, setValues] = useState<Record<BriefKey, string>>({
     brand: "", objective: "", audience: "", areas: "", delivery: "", budget: "",
-    message: "", action: "", creative: "", destination: "", reporting: "",
+    message: "", action: "", creative: "", destination: "", reporting: "", ...initialValues,
   });
   const [copyState, setCopyState] = useState("");
   const brief = useMemo(() => [

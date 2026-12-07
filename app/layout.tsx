@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { siteUrl } from "@/lib/site";
 import "./globals.css";
+import { organizationGraph, serializeJsonLd } from "@/src/lib/seo/schema-factory";
 
 const siteName = "OORO";
 const siteDescription = "OORO is an advertising technology company building a digital advertising network inside auto-rickshaws, starting in Bengaluru, India. OORO helps businesses showcase their brands to passengers through connected digital displays and is developing software to manage and measure offline advertising campaigns.";
@@ -20,21 +21,10 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   const structuredData = {
     "@context": "https://schema.org",
     "@graph": [
-      {
-        "@type": "Organization",
-        "@id": `${siteUrl}/#organization`,
-        name: siteName,
-        alternateName: ["Ooro", "Ooro mobility", "OORO advertising"],
-        url: siteUrl,
-        sameAs: ["https://www.linkedin.com/company/ooro-a/"],
-        logo: `${siteUrl}/ooro-logo.png`,
-        description: siteDescription,
-        areaServed: { "@type": "City", name: "Bengaluru" },
-        knowsAbout: ["Mobility advertising", "Digital out-of-home advertising", "Auto-rickshaw advertising", "Campaign playback measurement"],
-        contactPoint: { "@type": "ContactPoint", contactType: "business enquiries", email: "hello@theooro.com", areaServed: "IN", availableLanguage: ["English"] },
-      },
+      ...organizationGraph(),
+
       { "@type": "WebSite", "@id": `${siteUrl}/#website`, url: siteUrl, name: siteName, alternateName: "Ooro", description: siteDescription, publisher: { "@id": `${siteUrl}/#organization` }, inLanguage: "en-IN" },
     ],
   };
-  return <html lang="en"><body>{children}<script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }}/></body></html>;
+  return <html lang="en"><body>{children}<script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(structuredData) }}/></body></html>;
 }
