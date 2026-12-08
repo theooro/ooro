@@ -88,7 +88,7 @@ jobs:
           pnpm exec playwright test --config playwright.layout-studio.config.ts
       - name: Production builds
         run: pnpm build
-      - name: Homepage and SEO production browser checks
+      - name: Homepage, vehicle studio and SEO production browser checks
         env:
           SEO_PUBLISH_SECRET: ci-only-seo-publish-test-secret-1234567890
           SEO_TEST_PUBLISH_SECRET: ci-only-seo-publish-test-secret-1234567890
@@ -103,7 +103,7 @@ jobs:
             sleep 1
           done
           curl --fail --silent http://127.0.0.1:3137/ > /dev/null
-          pnpm exec playwright test tests/e2e/seo-engine.spec.ts tests/e2e/homepage.spec.ts tests/e2e/homepage-hero-orbit.spec.ts tests/e2e/homepage-restoration.spec.ts tests/e2e/bengaluru-search-landing.spec.ts --workers=1
+          pnpm exec playwright test tests/e2e/seo-engine.spec.ts tests/e2e/homepage.spec.ts tests/e2e/homepage-hero-orbit.spec.ts tests/e2e/homepage-restoration.spec.ts tests/e2e/bengaluru-search-landing.spec.ts tests/e2e/vehicle-studio.spec.ts tests/e2e/vehicle-fidelity.spec.ts --workers=1
       - name: Separate disposable operations database
         run: |
           PGPASSWORD=postgres psql -h 127.0.0.1 -p 55432 -U postgres -d postgres -c 'CREATE DATABASE ooro_audit'

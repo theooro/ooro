@@ -1,0 +1,198 @@
+"use client";
+
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { Box3, Spherical, Vector3, type Mesh, type Object3D } from "three";
+import gsap from "gsap";
+import { VehicleModel } from "./vehicle-models";
+import { ProductionVehicle } from "./production-vehicle";
+import { StudioLighting } from "./studio-lighting";
+import { heroCameraPose } from "./hero-camera-path";
+import { surfaceAspect } from "./artwork-fit";
+import { slotNames } from "./vehicle-contract";
+import { useArtworkTexture } from "./use-artwork-texture";
+import type { Finish, Lighting, Placement, Placements, VehicleKind, View } from "./studio-config";
+
+export type Capture = (transparent: boolean) => Promise<Blob>;
+export interface SceneProps {
+  vehicle: VehicleKind; color: string; finish: Finish; zones: Placements; lighting: Lighting;
+  view: View; active: boolean; playing: boolean; reduced: boolean;
+  onSelect: (placement: Placement) => void; onError: (message: string) => void;
+  onCapture: (capture: Capture | null) => void; onReady: () => void;
+  onUnavailable?: () => void;
+  onPins?: (pins: { zone: Placement; x: number; y: number; visible: boolean }[]) => void;
+  interactive?: boolean; scrollProgress?: number;
+  modelUrl?: string;
+  onModelState?: (state: "ready" | "fallback") => void;
+}
+const cameras: Record<VehicleKind, Record<View, { eye: [number, number, number]; target: [number, number, number] }>> = {
+  auto: {
+    overview: { eye: [2.8, 1.9, -3.3], target: [0, .95, 0] },
+    screen: { eye: [0, 1.24, .98], target: [0, 1.2, .351] },
+    rear: { eye: [2.5, 1.5, 4.6], target: [0, 1.1, 1] },
+    roof: { eye: [2.4, 4.5, 3], target: [0, 1.5, .3] },
+    side: { eye: [4.6, 1.8, .3], target: [0, 1, .4] },
+  },
+  cab: {
+    overview: { eye: [3.8, 2.1, -4.6], target: [0, .85, 0] },
+    screen: { eye: [-.33, 1.37, .91], target: [-.38, 1.2, -.09] },
+    rear: { eye: [2.7, 1.9, 5.3], target: [0, .85, 1.6] },
+    roof: { eye: [2.6, 4.4, 3.6], target: [0, 1.5, 0] },
+    side: { eye: [5.5, 2.1, 1.1], target: [0, .8, .2] },
+  },
+};
+const pinPositions: Record<VehicleKind, Record<Placement, [number, number, number]>> = {
+  auto: { screen: [0, 1.21, -.06], rear: [0, 1, 1.5], roof: [0, 2, .3], side: [.73, .74, .7] },
+  cab: { screen: [-.38, 1.22, -.04], rear: [0, .9, 2.16], roof: [0, 1.95, .05], side: [.9, .75, .3] },
+};
+
+function World(props: SceneProps) {
+  const { onCapture, onReady, interactive } = props;
+  const scrollScene = props.scrollProgress !== undefined;
+  const { camera, gl, scene, invalidate, setDpr, size } = useThree();
+  const controls = useRef<OrbitControls | null>(null);
+  const floor = useRef<Mesh>(null);
+  const [readyModel, setReadyModel] = useState<string>();
+  const [failedModel, setFailedModel] = useState<string>();
+  const { modelUrl, onError } = props;
+  const modelReady = useCallback(() => setReadyModel(modelUrl), [modelUrl]);
+  const modelError = useCallback((message: string) => { setFailedModel(modelUrl); onError(message); }, [modelUrl, onError]);
+  const { onModelState } = props;
+  useEffect(() => { onModelState?.(modelUrl && readyModel === modelUrl && failedModel !== modelUrl ? "ready" : "fallback"); }, [modelUrl, readyModel, failedModel, onModelState]);
+  const vehicleRoot = () => readyModel === props.modelUrl && readyModel && failedModel !== readyModel ? scene.getObjectByName("Production_Vehicle") : scene.getObjectByName("Vehicle_Root");
+  const aspectFor = (zone: Placement) => {
+    const fallback = props.vehicle === "auto" ? { screen: 16 / 9, rear: 1.15 / .56, roof: .95 / 1.8, side: 1.12 / .25 } : { screen: 16 / 9, rear: .94 / .3, roof: .59 / .14, side: 1.55 / .35 };
+    const node = slotNames[props.vehicle][zone].map(name => vehicleRoot()?.getObjectByName(name)).find(Boolean);
+    return surfaceAspect(node, fallback[zone]);
+  };
+  const screen = useArtworkTexture(props.zones.screen, props.active, props.playing, props.onError, aspectFor("screen"));
+  const rear = useArtworkTexture(props.zones.rear, props.active, props.playing, props.onError, aspectFor("rear"));
+  const roof = useArtworkTexture(props.zones.roof, props.active, props.playing, props.onError, aspectFor("roof"));
+  const side = useArtworkTexture(props.zones.side, props.active, props.playing, props.onError, aspectFor("side"));
+  const textures = useMemo(() => ({ screen, rear, roof, side }), [screen, rear, roof, side]);
+  const latest = useRef(props); latest.current = props;
+  useEffect(() => {
+    const orbit = new OrbitControls(camera, gl.domElement); controls.current = orbit;
+    orbit.enableZoom = false; orbit.enablePan = false; orbit.enableDamping = false;
+    orbit.minDistance = .3; orbit.maxDistance = 12;
+    orbit.minPolarAngle = scrollScene ? 0 : .12; orbit.maxPolarAngle = scrollScene ? Math.PI : Math.PI / 2 - .025;
+    const update = () => {
+      invalidate();
+      const p = latest.current;
+      p.onPins?.(Object.entries(pinPositions[p.vehicle]).map(([zone, point]) => {
+        const projected = new Vector3(...point).project(camera);
+        return { zone: zone as Placement, x: (projected.x + 1) / 2 * size.width, y: (1 - projected.y) / 2 * size.height, visible: projected.z > -1 && projected.z < 1 && Math.abs(projected.x) < .95 && Math.abs(projected.y) < .9 };
+      }));
+    };
+    orbit.addEventListener("change", update);
+    // OrbitControls sets touch-action:none by default. Keep vertical browser gestures.
+    gl.domElement.style.touchAction = "pan-y";
+    gl.domElement.tabIndex = interactive === false ? -1 : 0;
+    gl.domElement.setAttribute("aria-label", "3D vehicle preview. Arrow keys orbit the vehicle; plus and minus zoom. Placement buttons provide preset views.");
+    const keyboard = (event: KeyboardEvent) => {
+      if (!orbit.enabled || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "-", "="].includes(event.key)) return;
+      event.preventDefault();
+      gsap.killTweensOf(camera.position); gsap.killTweensOf(orbit.target);
+      const offset = camera.position.clone().sub(orbit.target);
+      const spherical = new Spherical().setFromVector3(offset);
+      if (event.key === "ArrowLeft") spherical.theta -= .15;
+      if (event.key === "ArrowRight") spherical.theta += .15;
+      if (event.key === "ArrowUp") spherical.phi = Math.max(.12, spherical.phi - .1);
+      if (event.key === "ArrowDown") spherical.phi = Math.min(Math.PI / 2 - .025, spherical.phi + .1);
+      if (event.key === "+" || event.key === "=") spherical.radius = Math.max(.4, spherical.radius * .9);
+      if (event.key === "-") spherical.radius = Math.min(12, spherical.radius * 1.1);
+      camera.position.copy(orbit.target).add(offset.setFromSpherical(spherical)); orbit.update();
+    };
+    const cancelTransition = () => { gsap.killTweensOf(camera.position); gsap.killTweensOf(orbit.target); };
+    orbit.addEventListener("start", cancelTransition);
+    gl.domElement.addEventListener("keydown", keyboard);
+    const lost = (event: Event) => { event.preventDefault(); latest.current.onError("The graphics context was lost. Your configuration is preserved; use the static preview or reopen 3D."); latest.current.onUnavailable?.(); };
+    gl.domElement.addEventListener("webglcontextlost", lost);
+    const quality = () => {
+      const target = size.width < 700 ? 1.25 : 1.75;
+      setDpr(Math.min(window.devicePixelRatio || 1, target)); update();
+    };
+    quality();
+    return () => { orbit.removeEventListener("change", update); orbit.removeEventListener("start", cancelTransition); orbit.dispose(); controls.current = null; gl.domElement.removeEventListener("webglcontextlost", lost); gl.domElement.removeEventListener("keydown", keyboard); };
+  }, [camera, gl, invalidate, setDpr, size.width, size.height, interactive, scrollScene]);
+  useEffect(() => {
+    if (!controls.current) return;
+    controls.current.enabled = props.active && props.interactive !== false;
+    if (scrollScene) return;
+    const destination = cameras[props.vehicle][props.view];
+    const orbit = controls.current;
+    const timeline = gsap.timeline({ defaults: { duration: props.reduced || !props.active ? 0 : .85, ease: "power2.inOut", onUpdate: () => { orbit.update(); invalidate(); } } });
+    timeline.to(camera.position, { x: destination.eye[0], y: destination.eye[1], z: destination.eye[2] }, 0);
+    timeline.to(orbit.target, { x: destination.target[0], y: destination.target[1], z: destination.target[2] }, 0);
+    return () => { timeline.kill(); };
+  }, [props.vehicle, props.view, props.reduced, props.active, props.interactive, camera, invalidate, size.width, scrollScene]);
+  const screenMeasurement = useRef<{ object: Object3D; center: Vector3; size: Vector3 } | null>(null);
+  useEffect(() => {
+    if (scrollScene && props.active && !props.reduced) invalidate();
+  }, [props.scrollProgress, props.active, props.reduced, scrollScene, invalidate]);
+  useFrame((_, delta) => {
+    const state = latest.current;
+    if (state.scrollProgress === undefined || !controls.current || state.reduced || !state.active) return;
+    const root = state.modelUrl && readyModel === state.modelUrl && failedModel !== state.modelUrl ? scene.getObjectByName("Production_Vehicle") : scene.getObjectByName("Vehicle_Root");
+    const screenObject = root?.getObjectByName("Screen_Passenger_Display") ?? root?.getObjectByName("Placement_screen");
+    if (screenObject && screenMeasurement.current?.object !== screenObject) {
+      screenObject.updateWorldMatrix(true, false);
+      const bounds = new Box3().setFromObject(screenObject);
+      screenMeasurement.current = { object: screenObject, center: bounds.getCenter(new Vector3()), size: bounds.getSize(new Vector3()) };
+    }
+    const measurement = screenMeasurement.current;
+    const pose = heroCameraPose(state.scrollProgress, size.width / Math.max(1, size.height), measurement?.center, measurement?.size);
+    // Requested damping applies to the camera AND its look target, in either scroll direction.
+    const orbit = controls.current;
+    // 0.08 at 60 Hz, corrected for refresh rate so slower GPUs do not crawl.
+    const damping = 1 - Math.pow(1 - .08, Math.min(delta, .1) * 60);
+    camera.position.lerp(pose.eye, damping); orbit.target.lerp(pose.target, damping);
+    const unsettled = camera.position.distanceToSquared(pose.eye) > 1e-7 || orbit.target.distanceToSquared(pose.target) > 1e-7;
+    if (!unsettled) { camera.position.copy(pose.eye); orbit.target.copy(pose.target); }
+    orbit.update();
+    const settled = String(!unsettled);
+    if (gl.domElement.dataset.cameraSettled !== settled) gl.domElement.dataset.cameraSettled = settled;
+    if (unsettled) invalidate();
+  });
+  useEffect(() => {
+    onCapture(async transparent => {
+      const ratio = gl.getPixelRatio();
+      const width = size.width, height = size.height;
+      const previousAlpha = gl.getClearAlpha();
+      const previousFloor = floor.current?.visible ?? true;
+      const previousBackground = scene.background;
+      try {
+        if (floor.current) floor.current.visible = !transparent;
+        if (transparent) scene.background = null;
+        gl.setClearAlpha(transparent ? 0 : 1);
+        gl.setPixelRatio(Math.min(2048 / Math.max(width, height), 3));
+        gl.setSize(width, height, false); gl.render(scene, camera);
+        return await new Promise<Blob>((resolve, reject) => gl.domElement.toBlob(blob => blob ? resolve(blob) : reject(new Error("Snapshot could not be captured.")), "image/png"));
+      } finally {
+        if (floor.current) floor.current.visible = previousFloor;
+        scene.background = previousBackground;
+        gl.setClearAlpha(previousAlpha); gl.setPixelRatio(ratio); gl.setSize(width, height, false); invalidate();
+      }
+    });
+    return () => onCapture(null);
+  }, [gl, scene, camera, invalidate, onCapture, size.width, size.height]);
+  useEffect(() => { onReady(); }, [onReady]);
+  return <>
+    <color attach="background" args={[props.lighting === "night" ? "#070709" : "#b8bdc0"]} />
+    <hemisphereLight args={["#ffffff", props.lighting === "night" ? "#1c1c22" : "#777d76", props.lighting === "night" ? .8 : 2.2]} />
+    <directionalLight position={[3, 6, 4]} intensity={props.lighting === "night" ? 3 : 4} color="#fff4e8" castShadow shadow-mapSize={[1024, 1024]} shadow-camera-left={-5} shadow-camera-right={5} shadow-camera-top={5} shadow-camera-bottom={-5} shadow-normalBias={.04} />
+    <directionalLight position={[-4, 3, -3]} intensity={props.lighting === "night" ? 4 : 2} color="#ffffff" />
+    <directionalLight position={[0, 2, 5]} intensity={1.2} color="#ffffff" />
+    {props.active && <StudioLighting lighting={props.lighting} shadowKey={`${props.vehicle}:${readyModel ?? "fallback"}`} />}
+    <group name="Vehicle_Root" visible={!modelUrl || failedModel === modelUrl}><VehicleModel {...props} textures={textures} /></group>
+    {modelUrl && failedModel !== modelUrl && <ProductionVehicle key={modelUrl} url={modelUrl} {...props} textures={textures} onError={modelError} onLoaded={modelReady} />}
+    <mesh ref={floor} position={[0, -.025, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow><planeGeometry args={[200, 200]} />{props.lighting === "night" ? <meshBasicMaterial color="#070709" /> : <meshStandardMaterial color="#a1a7a9" roughness={.9} metalness={.05} />}</mesh>
+  </>;
+}
+
+export default function StudioScene(props: SceneProps) {
+  return <Canvas shadows dpr={[1, 1.75]} frameloop={props.active ? "demand" : "never"} camera={{ position: [4.2, 2.5, -5.1], fov: 38, near: .05, far: 250 }} gl={{ alpha: true, antialias: true, powerPreference: "low-power" }} style={{ touchAction: "pan-y" }}>
+    <World {...props} />
+  </Canvas>;
+}
