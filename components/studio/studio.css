@@ -6,3 +6,21 @@
 
 /* Keep the matching poster visible until the authored GLB has committed. */
 .studio-viewport[data-state=fallback]>div:has(>canvas){opacity:0}.studio-stage-note a{text-decoration:underline;text-underline-offset:3px}
+
+@media(max-width:767px){
+ .studio-workspace{display:block;margin-inline:0;border-inline:0;overflow:clip;padding-bottom:80px}
+ .studio-stage-column{display:contents}
+ .studio-sticky-stage{position:sticky;top:0;z-index:5;background:var(--studio-void);border-bottom:1px solid var(--studio-line)}
+ .studio-toolbar{padding:6px 12px}.studio-segment button,.studio-view-dock button{min-height:44px}
+ .studio-viewport{height:46svh;min-height:300px;max-height:440px}
+ .studio-view-dock{padding:4px 8px;overscroll-behavior-x:contain}
+ .studio-stage-note{padding:14px 20px}.studio-slider input{min-height:44px}
+ .studio-controls{border-left:0;border-top:1px solid var(--studio-line);padding:24px 20px}
+ .studio-controls :is(input,select,button,a){scroll-margin-top:calc(46svh + 125px)}
+ .studio-upload label{min-height:60px}.studio-export{justify-content:flex-start}
+ .studio-inquiry{position:sticky;bottom:0;z-index:6;margin-top:14px;box-shadow:0 -8px 20px rgba(7,7,9,.8)}
+}
+
+.studio-action-bar{grid-column:1 / -1;display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:14px 20px;background:var(--studio-void);border-top:1px solid var(--studio-line)}
+.studio-action-bar button{min-height:48px;padding:8px 18px;border:1px solid var(--studio-line);border-radius:5px;background:var(--studio-raised);font-size:12px}
+@media(max-width:767px){.studio-action-bar{position:sticky;bottom:0;z-index:7;display:grid;grid-template-columns:auto minmax(0,1fr);padding:8px 12px max(8px,env(safe-area-inset-bottom));box-shadow:0 -8px 20px rgba(7,7,9,.8)}.studio-action-bar .studio-primary{gap:8px;padding-inline:12px;justify-content:center}.studio-action-bar button{padding-inline:12px}.studio-workspace{padding-bottom:0}.studio-controls :is(input,select,button,a){scroll-margin-bottom:80px}}

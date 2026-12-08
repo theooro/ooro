@@ -36,7 +36,7 @@ const cameras: Record<VehicleKind, Record<View, { eye: [number, number, number];
   },
   cab: {
     overview: { eye: [3.8, 2.1, -4.6], target: [0, .85, 0] },
-    screen: { eye: [-.33, 1.37, .91], target: [-.38, 1.2, -.09] },
+    screen: { eye: [-.38, 1.28, 1.18], target: [-.38, 1.2, .56] },
     rear: { eye: [2.7, 1.9, 5.3], target: [0, .85, 1.6] },
     roof: { eye: [2.6, 4.4, 3.6], target: [0, 1.5, 0] },
     side: { eye: [5.5, 2.1, 1.1], target: [0, .8, .2] },
@@ -44,7 +44,7 @@ const cameras: Record<VehicleKind, Record<View, { eye: [number, number, number];
 };
 const pinPositions: Record<VehicleKind, Record<Placement, [number, number, number]>> = {
   auto: { screen: [0, 1.21, -.06], rear: [0, 1, 1.5], roof: [0, 2, .3], side: [.73, .74, .7] },
-  cab: { screen: [-.38, 1.22, -.04], rear: [0, .9, 2.16], roof: [0, 1.95, .05], side: [.9, .75, .3] },
+  cab: { screen: [-.38, 1.22, .56], rear: [0, .9, 2.16], roof: [0, 1.95, .05], side: [.9, .75, .3] },
 };
 
 function World(props: SceneProps) {
