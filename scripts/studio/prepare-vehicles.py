@@ -112,18 +112,23 @@ def box(name, position, dimensions, material, bevel=.015):
 
 def plane(name, origin, u, v, material, subdivisions=1, project=None):
     origin,u,v=Vector(origin),Vector(u),Vector(v)
-    vertices=[]; faces=[]
+    vertices=[]; faces=[]; hits=[]
     for row in range(subdivisions+1):
         for col in range(subdivisions+1):
             point=origin+u*(col/subdivisions-.5)+v*(row/subdivisions-.5)
+            hit_valid = True
             if project:
                 tree,direction=project
                 hit,normal,_,_=tree.ray_cast(point,Vector(direction),3)
                 if hit is not None: point=hit+normal*.004
-            vertices.append(point)
+                else: hit_valid = False
+            vertices.append(point); hits.append(hit_valid)
     for row in range(subdivisions):
         for col in range(subdivisions):
-            a=row*(subdivisions+1)+col;faces.append((a,a+1,a+subdivisions+2,a+subdivisions+1))
+            a=row*(subdivisions+1)+col
+            face=(a,a+1,a+subdivisions+2,a+subdivisions+1)
+            if all(hits[i] for i in face): faces.append(face)
+    if not faces: raise ValueError("No valid surface projection for "+name)
     mesh=bpy.data.meshes.new(name);mesh.from_pydata(vertices,[],faces);mesh.update()
     uv=mesh.uv_layers.new(name='UVMap')
     for poly in mesh.polygons:
@@ -140,22 +145,34 @@ def tree(obj):
 
 screen_x = -.38 if kind == 'cab' else 0
 screen_z = 1.2
-screen_y = .11 if kind == 'cab' else -.33
+screen_y = -.54 if kind == 'cab' else -.33
 box('OORO passenger display bezel',(screen_x,screen_y,screen_z),(.44,.036,.27),black,.012)
-box('OORO passenger mount',(screen_x,screen_y+.05,1.08),(.055,.06,.24),chrome,.01)
+box('OORO passenger mount',(screen_x,screen_y+.055,1.08),(.045,.09,.18),chrome,.008)
 plane('Screen_Passenger_Display',(screen_x,screen_y-.021,screen_z),(.398,0,0),(0,0,.224),lcd)
 bodytree=tree(body)
 if kind == 'cab':
     plane('Slot_Rear_Panel',(0,-2.15,.82),(1.03,0,0),(0,0,.24),clear,12,(bodytree,(0,1,0)))
-    box('Taxi roof topper',(0,-.05,1.75),(.68,.17,.18),black,.025)
-    plane('Slot_Roof_Branding',(0,-.139,1.75),(.62,0,0),(0,0,.125),clear)
+    roof_hit = tree(roof).ray_cast(Vector((0,-.05,3)), Vector((0,0,-1)), 3)[0]
+    if roof_hit is None: raise ValueError('Cab topper has no roof contact')
+    topper_z = roof_hit.z + .085
+    box('Taxi roof topper',(0,-.05,topper_z),(.68,.17,.18),black,.025)
+    plane('Slot_Roof_Branding',(0,-.139,topper_z),(.62,0,0),(0,0,.125),clear)
     half_width, side_z, side_y, side_length = 1.15,.79,.02,1.4
 else:
-    plane('Slot_Rear_Panel',(0,-1.55,.69),(.95,0,0),(0,0,.29),clear,12,(bodytree,(0,1,0)))
-    plane('Slot_Roof_Branding',(0,-.25,2.15),(.85,0,0),(0,.72,0),clear,12,(tree(roof),(0,0,-1)))
-    half_width, side_z, side_y, side_length = 1.05,.52,-.42,.62
+    box('Rear advertising panel frame',(0,-.98,.55),(.76,.025,.24),black,.008)
+    plane('Slot_Rear_Panel',(0,-.996,.55),(.72,0,0),(0,0,.20),clear)
+    roof_hit = tree(roof).ray_cast(Vector((0,-.25,3)), Vector((0,0,-1)), 3)[0]
+    if roof_hit is None: raise ValueError('Auto topper has no roof contact')
+    topper_z = roof_hit.z + .085
+    box('Auto roof topper',(0,-.25,topper_z),(.52,.14,.18),black,.018)
+    plane('Slot_Roof_Branding',(0,-.325,topper_z),(.46,0,0),(0,0,.125),clear)
+    half_width, side_z, side_y, side_length = .64,.51,-.42,.48
 for side in [-1,1]:
-    plane('Slot_Side_Left' if side == -1 else 'Slot_Side_Right',(side*half_width,side_y,side_z),(0,side*side_length,0),(0,0,.25),clear,12,(bodytree,(-side,0,0)))
+    if kind == 'auto':
+        box('Side advertising panel frame '+str(side),(side*half_width,side_y,side_z),(.022,side_length,.21),black,.006)
+        plane('Slot_Side_Left' if side == -1 else 'Slot_Side_Right',(side*(half_width+.013),side_y,side_z),(0,side*(side_length-.03),0),(0,0,.18),clear)
+    else:
+        plane('Slot_Side_Left' if side == -1 else 'Slot_Side_Right',(side*half_width,side_y,side_z),(0,side*side_length,0),(0,0,.25),clear,12,(bodytree,(-side,0,0)))
 
 # Bake transforms before export; all ad zones preserve explicit 0..1 UVs.
 for o in list(bpy.context.scene.objects):

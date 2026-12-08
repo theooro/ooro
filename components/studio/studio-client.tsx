@@ -82,6 +82,7 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
   const previewReady = ready && loaded && (!modelUrl || modelState === "ready");
   return <div className="studio-workspace" data-testid="vehicle-studio">
     <div className="studio-stage-column">
+      <div className="studio-sticky-stage">
       <div className="studio-toolbar"><div className="studio-segment" aria-label="Vehicle type">{(["auto", "cab"] as const).map(key => <button key={key} aria-pressed={vehicle === key} onClick={() => { if (key !== vehicle) setModelState("fallback"); setVehicle(key); setView("overview"); if (key === "cab" && color === paints[0].color) setColor(paints[1].color); }}> {key === "auto" ? "Auto-rickshaw" : "City cab"}</button>)}</div><span className="studio-caption">CONFIGURATION CONCEPT</span></div>
       <div className="studio-viewport" ref={host} data-state={previewReady ? "ready" : "fallback"} data-model-state={loaded ? modelState : "fallback"}>
         <div className="studio-poster"><Image src={assets.posters[vehicle][lighting] ?? "/studio/vehicle-preview.svg"} alt={assets.posters[vehicle][lighting] ? `${vehicle === "auto" ? "Auto-rickshaw" : "City cab"} ${lighting} studio render` : "Dimensional auto-rickshaw fallback illustration; matching vehicle render pending"} fill priority sizes="(max-width: 900px) 100vw, 70vw" /></div>
@@ -92,8 +93,9 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
         <div className="studio-stage-bottom"><span>01 / {vehicle === "auto" ? "AUTO-RICKSHAW" : "CITY CAB"}</span>{loaded && <button onClick={() => { setLoaded(false); setReady(false); setPins([]); }}>Use static preview</button>}</div>
       </div>
       <div className="studio-view-dock" aria-label="Camera views"><button aria-pressed={view === "overview"} onClick={() => setView("overview")}>Overview</button>{placements.map(key => <button key={key} aria-pressed={view === key} onClick={() => select(key)}>{placementLabels[key]}</button>)}</div>
+      </div>
       <p className="studio-stage-note">Drag to orbit. Use the view buttons to inspect each placement. Scroll passes through normally. Models show configuration geometry; vehicle specifications, permissions and availability require confirmation. <a href="/models/CREDITS.md">3D model credits</a>.</p>
-      <div className="studio-export"><label><input type="checkbox" checked={transparent} onChange={e => setTransparent(e.target.checked)} /> Transparent PNG</label><button disabled={!previewReady || capturing} onClick={() => void snapshot()}>{capturing ? "Capturing…" : "Save PNG"}</button><button onClick={() => download(new Blob([configurationBrief(vehicle, color, finish, zones, lighting)], { type: "text/plain" }), "ooro-configuration-brief.txt")}>Download brief</button></div>
+      <div className="studio-export"><label><input type="checkbox" checked={transparent} onChange={e => setTransparent(e.target.checked)} /> Transparent PNG</label><button onClick={() => download(new Blob([configurationBrief(vehicle, color, finish, zones, lighting)], { type: "text/plain" }), "ooro-configuration-brief.txt")}>Download brief</button></div>
       <p className="studio-notice" role="status">{notice}</p>
     </div>
     <aside className="studio-controls" aria-label="Vehicle configuration">
@@ -114,8 +116,8 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
         {([ ["scale", "Scale", .5, 3, .05], ["x", "Horizontal offset", -.5, .5, .01], ["y", "Vertical offset", -.5, .5, .01], ["rotation", "Rotation", -180, 180, 1] ] as const).map(([key, label, min, max, step]) => <label key={key} className="studio-slider">{label}<output>{chosen.mapping[key].toFixed(key === "rotation" ? 0 : 2)}{key === "rotation" ? "°" : ""}</output><input aria-label={label} type="range" min={min} max={max} step={step} value={chosen.mapping[key]} onChange={e => setZones(current => ({ ...current, [zone]: { ...current[zone], mapping: { ...current[zone].mapping, [key]: Number(e.target.value) } } }))} /></label>)}
       </section>
       <p className="studio-error" role="alert">{error}</p>
-      <Link className="studio-primary studio-inquiry" href={inquiryUrl(vehicle, zones, color, finish, lighting)}>Continue to campaign brief <span aria-hidden="true">↗</span></Link>
       <p className="studio-hint">Selections carry into your brief. Local files are never attached or transmitted. Exterior wraps and roof placements are concepts subject to feasibility and permission review.</p>
     </aside>
+    <div className="studio-action-bar"><button disabled={!previewReady || capturing} onClick={() => void snapshot()}>{capturing ? "Capturing…" : "Save PNG"}</button><Link className="studio-primary" href={inquiryUrl(vehicle, zones, color, finish, lighting)}>Continue to campaign brief <span aria-hidden="true">↗</span></Link></div>
   </div>;
 }

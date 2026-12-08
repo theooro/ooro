@@ -16,7 +16,7 @@ The original GLB was obtained from the public [AllenAI Objaverse dataset](https:
 
 ## Changes by OORO
 
-Both sources were converted to metres, centred at ground level, and aligned front −Z / up +Y. Paint, canopy and window geometry was grouped into the documented material slots. OORO passenger display hardware and UV-mapped advertising overlays were added; the cab received a roof topper and a neutral registration plate. Geometry was Draco compressed. The four preview PNGs are captures of these same modified vehicles in the OORO runtime renderer, not photographs or images of an unrelated model.
+Both sources were converted to metres, centred at ground level, and aligned front −Z / up +Y. Paint, canopy and window geometry was grouped into the documented material slots. OORO passenger display hardware and UV-mapped advertising overlays were added; both vehicles received compact roof toppers and the cab a neutral registration plate. In December 2026 projection faces without body contact were omitted to avoid stretched geometry; rear and side overlays still require further artist adjustment. Geometry was Draco compressed. The four preview PNGs are captures of these same modified vehicles in the OORO runtime renderer, not photographs or images of an unrelated model.
 
 The original creators do not endorse OORO or these modifications. Retain this attribution with redistributed GLBs and derived previews.
 
