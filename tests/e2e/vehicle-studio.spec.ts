@@ -114,6 +114,9 @@ test("wheel and mobile vertical touch remain native over an active canvas", asyn
 
 test("local upload validation and text export work without loading WebGL", async ({ page }) => {
   await page.goto("/studio");
+  // Wait for a real client-side interaction before uploading to the SSR input.
+  const cab = page.getByRole("button", { name: "City cab", exact: true });
+  await expect(async () => { await cab.click(); await expect(cab).toHaveAttribute("aria-pressed", "true", { timeout: 1000 }); }).toPass({ timeout: 10000 });
   await page.getByLabel("Upload placement creative").setInputFiles({ name: "bad.svg", mimeType: "image/svg+xml", buffer: Buffer.from("<svg/>") });
   await expect(page.locator(".studio-error")).toHaveText("Choose a PNG, JPEG or MP4 file.");
   const downloaded = page.waitForEvent("download");

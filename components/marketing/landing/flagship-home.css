@@ -25,10 +25,36 @@
 .orbit-hero-visual-chapter{--hero-stage-height:620px;position:relative;min-height:calc(var(--hero-stage-height) + 225svh);min-width:0}
 .orbit-site .orbit-hero-grid{align-items:start}
 .orbit-site .orbit-hero-visual-chapter .orbit-hero-visual{position:sticky;top:100px;height:var(--hero-stage-height)}
-.orbit-hero-visual:has(.flagship-product[data-camera-phase=screen]) .orbit-passenger-view{opacity:0;pointer-events:none}
+.orbit-hero-visual:has(.flagship-product[data-state=ready][data-camera-phase=screen]) .orbit-passenger-view{opacity:0;pointer-events:none}
 @media(max-width:999px){.orbit-hero-visual-chapter{--hero-stage-height:500px}}
 @media(max-width:699px){.orbit-hero-visual-chapter{--hero-stage-height:440px}.orbit-site .orbit-hero-visual-chapter .orbit-hero-visual{top:78px}}
 @media(prefers-reduced-motion:reduce){.orbit-hero-visual-chapter{min-height:var(--hero-stage-height)}.orbit-site .orbit-hero-visual-chapter .orbit-hero-visual{position:relative;top:auto}}
 
 .flagship-product[data-state=fallback]>div:has(>canvas){opacity:0}
 @media(min-width:1000px) and (prefers-reduced-motion:no-preference){.orbit-site .orbit-hero-copy{position:sticky;top:100px;align-self:start}}
+
+/* Keep a stable preview visible when the renderer is paused offscreen or by the visitor. */
+.flagship-product[data-state=paused] .flagship-product-poster{visibility:visible}
+.flagship-product[data-state=paused]>div:has(>canvas){opacity:0}
+@media(max-width:699px){
+  .orbit-site .orbit-hero-visual{width:100%;margin-inline:0;min-width:0}
+  .orbit-site .orbit-visual-coordinate{display:none}
+  .orbit-site .orbit-marquee{min-width:0}
+  .orbit-site .orbit-eyebrow,.orbit-site .orbit-hero .orbit-eyebrow,
+  .orbit-site .orbit-card-index,.orbit-site .orbit-card-foot,
+  .orbit-site .orbit-hero-bottom .orbit-mono,.orbit-site .orbit-demo-caption,
+  .orbit-site .orbit-hardware-specs small,.orbit-site .orbit-route-detail>.orbit-mono,
+  .orbit-site .orbit-journey-copy>.orbit-mono,.orbit-site .orbit-gallery-heading>.orbit-mono,
+  .orbit-site .orbit-creative>.orbit-mono,.orbit-site .orbit-load-more p,
+  .orbit-site .orbit-route-panel>.orbit-mono,.orbit-site .orbit-format-preview>.orbit-mono,
+  .orbit-site .orbit-format-duration,.orbit-site .orbit-field-video>figcaption,
+  .orbit-site .orbit-estimator>.orbit-mono,.orbit-site .orbit-panel-top>.orbit-mono{font-size:11px;line-height:1.5}
+  .orbit-site .orbit-hero-note,.orbit-site .orbit-hero-bottom p{font-size:11px;line-height:1.5}
+  .orbit-site .orbit-bento-wide{padding:28px 0;min-height:0}
+  .orbit-site .orbit-bento-wide .orbit-mini-cabin{position:static;width:100%;height:auto;display:block;margin:24px 0 0;overflow:hidden}
+  .orbit-site .orbit-bento-wide .orbit-mini-cabin img{display:block;width:100%;height:auto;aspect-ratio:16/10;object-fit:cover}
+  .orbit-site .orbit-bento-card>p{font-size:14px;line-height:1.7}
+  .orbit-site .orbit-bento-card:not(.orbit-bento-wide){padding-block:26px}
+  .orbit-site .orbit-mobile-nav a{min-height:48px;padding-block:10px}
+  .flagship-product-label,.flagship-product-label a{font-size:11px}
+}
