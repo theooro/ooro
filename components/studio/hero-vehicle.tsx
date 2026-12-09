@@ -33,25 +33,50 @@ export function HeroVehicle({ paused, assets = emptyVehicleAssets }: { paused: b
     return () => { cancelled = true; clearTimeout(timer); };
   }, [active, reduced, economy, failed]);
   useEffect(() => {
-    if (!active || reduced || paused || !enabled) return;
+    if (!active || reduced || paused) return;
     let frame = 0;
+    let chapterTop = 0, chapterHeight = 1, stageTop = 0, stageHeight = 1, pinTop = 100;
+    const chapter = host.current?.closest<HTMLElement>(".orbit-hero-visual-chapter");
+    const stage = host.current?.parentElement;
+    if (!chapter || !stage) return;
+    const measure = () => {
+      const chapterBounds = chapter.getBoundingClientRect();
+      const stageBounds = stage.getBoundingClientRect();
+      chapterTop = chapterBounds.top + window.scrollY;
+      chapterHeight = chapterBounds.height;
+      stageTop = stageBounds.top + window.scrollY;
+      stageHeight = stageBounds.height;
+      pinTop = parseFloat(getComputedStyle(stage).top) || 100;
+    };
+    measure();
     const update = () => {
       frame = 0;
-      const chapter = host.current?.closest<HTMLElement>(".orbit-hero-visual-chapter");
-      const stage = host.current?.parentElement;
-      if (!chapter || !stage) return;
-      // Phones use the static-flow hero composition; the long camera chapter is
-      // reserved for viewports wide enough to show the full vehicle.
-      if (window.matchMedia("(max-width: 767px)").matches) { setProgress(0); return; }
-      const rect = chapter.getBoundingClientRect();
-      const pinTop = parseFloat(getComputedStyle(stage).top) || 100;
-      const distance = Math.max(1, rect.height - stage.getBoundingClientRect().height);
-      setProgress(Math.min(1, Math.max(0, (pinTop - rect.top) / distance)));
+      // Scroll callbacks use cached geometry and scrollY only: no synchronous
+      // layout reads run inside the frame-paced scroll path.
+      // Phones keep the compact, unpinned layout while the camera makes a
+      // restrained orbit as the stage passes through the viewport.
+      if (window.matchMedia("(max-width: 767px)").matches) {
+        const viewportTop = stageTop - window.scrollY;
+        const travel = Math.max(1, window.innerHeight + stageHeight);
+        const progress = Math.max(0, Math.min(.36, ((window.innerHeight - viewportTop) / travel) * .36));
+        setProgress(current => Math.abs(current - progress) > .004 ? progress : current);
+        return;
+      }
+      const viewportTop = chapterTop - window.scrollY;
+      const distance = Math.max(1, chapterHeight - stageHeight);
+      const progress = Math.min(1, Math.max(0, (pinTop - viewportTop) / distance));
+      setProgress(current => Math.abs(current - progress) > .004 ? progress : current);
     };
     const scroll = () => { if (!frame) frame = requestAnimationFrame(update); };
-    update(); window.addEventListener("scroll", scroll, { passive: true }); window.addEventListener("resize", scroll, { passive: true });
-    return () => { window.removeEventListener("scroll", scroll); window.removeEventListener("resize", scroll); cancelAnimationFrame(frame); };
-  }, [active, reduced, paused, enabled, host]);
+    const resize = () => { measure(); scroll(); };
+    const observer = new ResizeObserver(measure);
+    observer.observe(chapter); observer.observe(stage);
+    const heroGrid = chapter.closest<HTMLElement>(".orbit-hero-grid");
+    if (heroGrid) observer.observe(heroGrid);
+    void document.fonts?.ready.then(measure);
+    update(); window.addEventListener("scroll", scroll, { passive: true }); window.addEventListener("resize", resize, { passive: true });
+    return () => { observer.disconnect(); window.removeEventListener("scroll", scroll); window.removeEventListener("resize", resize); cancelAnimationFrame(frame); };
+  }, [active, reduced, paused, host]);
   return <div className="flagship-product" ref={host} data-camera-phase={progress < .45 ? "orbit" : progress < .85 ? "dolly" : "screen"} data-scroll-progress={progress.toFixed(3)} data-state={ready && (!assets.models.auto || modelState === "ready") && enabled && !reduced && !economy ? active && !paused ? "ready" : "paused" : "fallback"}>
     <div className="flagship-product-poster" aria-hidden="true" style={assets.posters.auto.night ? { backgroundImage: `url("${assets.posters.auto.night}")` } : undefined} />
     {enabled && !failed && !reduced && !economy && <GraphicsBoundary onError={onError}><Scene vehicle="auto" color="#186346" finish="satin" zones={zones} lighting="night" view="overview" active={active && !paused} playing={progress >= .85 && !paused} reduced={reduced} interactive={false} scrollProgress={progress} modelUrl={assets.models.auto ?? undefined} onSelect={noop} onError={onError} onUnavailable={onError} onReady={onReady} onModelState={setModelState} onCapture={noop} /></GraphicsBoundary>}
