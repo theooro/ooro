@@ -22,6 +22,18 @@ test("camera orbits, enters the doorway, centres on the LCD and holds without sp
   expect(heroCameraPose(1, .5).eye.z).toBeGreaterThan(final.eye.z);
 });
 
+test("camera pose remains finite and inside safe bounds for corrupt scroll or GLB measurements", () => {
+  const invalid = heroCameraPose(Number.NaN, Number.POSITIVE_INFINITY, new Vector3(1e9, -1e9, Number.NaN), new Vector3(1e9, 1e9, Number.NaN));
+  const negative = heroCameraPose(-100, .01);
+  const beyond = heroCameraPose(100, 100);
+  for (const pose of [invalid, negative, beyond]) {
+    for (const value of [...pose.eye.toArray(), ...pose.target.toArray()]) expect(Number.isFinite(value)).toBe(true);
+    expect(pose.eye.length()).toBeLessThan(10);
+  }
+  expect(negative.eye.distanceTo(heroCameraPose(0, 1).eye)).toBe(0);
+  expect(beyond.eye.distanceTo(heroCameraPose(1, 3.5).eye)).toBe(0);
+});
+
 test("UV tangents preserve portrait and landscape aspect including nonuniform model scales", () => {
   const geometry = new PlaneGeometry(2, .5), material = new MeshBasicMaterial();
   const mesh = new Mesh(geometry, material); mesh.scale.set(2, 1, 1);

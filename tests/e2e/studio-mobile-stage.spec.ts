@@ -24,6 +24,9 @@ for (const [width, height] of [[375, 812], [390, 844]]) {
     await page.locator(".studio-view-dock").getByRole("button", { name: "Side panels" }).scrollIntoViewIfNeeded();
     const lastTab = await page.locator(".studio-view-dock").getByRole("button", { name: "Side panels" }).boundingBox();
     expect(lastTab!.x + lastTab!.width).toBeLessThanOrEqual(width + 1);
+    const dock = await page.locator(".studio-view-dock").evaluate(node => ({ scrollWidth: node.scrollWidth, clientWidth: node.clientWidth }));
+    expect(dock.scrollWidth).toBeLessThanOrEqual(dock.clientWidth + 1);
+    await expect(page.locator(".studio-view-dock button[aria-label='Side panels'] .studio-view-label-short")).toHaveText("Sides");
     await page.locator(".studio-controls .studio-hint").last().scrollIntoViewIfNeeded();
     const note = await page.locator(".studio-controls .studio-hint").last().boundingBox();
     const visibleStage = await stage.boundingBox();

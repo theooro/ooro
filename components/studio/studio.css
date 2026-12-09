@@ -47,6 +47,7 @@
 .studio-viewport{contain:layout paint}
 .studio-poster{background-color:var(--studio-void)}
 .studio-poster img{width:100%;height:100%}
+.studio-view-label-short{display:none}
 @media(min-width:768px) and (max-width:1023px){
  .studio-workspace{grid-template-columns:minmax(0,1fr) minmax(260px,34%);margin-inline:3%}
  .studio-toolbar{flex-wrap:wrap;align-items:flex-start}
@@ -62,4 +63,7 @@
  .studio-segment{min-width:0;max-width:100%;overflow-x:auto;scrollbar-width:none}
  .studio-view-dock{max-width:100%;scroll-snap-type:x proximity}
  .studio-view-dock button{scroll-snap-align:start}
+ .studio-view-dock{justify-content:space-between;gap:2px;padding-inline:8px}
+ .studio-view-dock button{padding-inline:7px;font-size:9px}
 }
+@media(max-width:767px){.studio-view-label-full{display:none}.studio-view-label-short{display:inline}}
