@@ -133,3 +133,27 @@ test('campaign workflow and format panels remain structured, legible cards', asy
   await expect(format.locator('.orbit-format-info .orbit-text-link')).toHaveCSS('min-height', '44px');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test('placement cards have paired actions and the moving road pauses offscreen', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/', { waitUntil: 'networkidle' });
+  const cards = page.locator('.orbit-placement-card');
+  await expect(cards).toHaveCount(3);
+  for (const card of await cards.all()) {
+    await expect(card.locator('h4')).toBeVisible();
+    await expect(card.locator('p')).toBeVisible();
+    await expect(card.getByRole('link')).toHaveCount(2);
+    for (const action of await card.getByRole('link').all()) await expect(action).toHaveAttribute('href', /^(\/advertise|\/coverage)$/);
+  }
+  const road = page.locator('.orbit-road-section');
+  await road.scrollIntoViewIfNeeded();
+  await expect(road.getByRole('heading', { name: /Always moving/ })).toBeVisible();
+  await expect(road.locator('.orbit-road-capabilities article')).toHaveCount(3);
+  await expect.poll(() => road.getAttribute('data-in-view')).toBe('true');
+  await expect(road.locator('.orbit-road-car')).toHaveCSS('animation-name', 'orbit-road-travel');
+  await page.locator('#top').scrollIntoViewIfNeeded();
+  await expect.poll(() => road.getAttribute('data-in-view')).toBe('false');
+  await expect(road.locator('.orbit-road-car')).toHaveCSS('animation-name', 'none');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
