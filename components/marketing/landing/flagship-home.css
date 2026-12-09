@@ -58,3 +58,23 @@
   .orbit-site .orbit-mobile-nav a{min-height:48px;padding-block:10px}
   .flagship-product-label,.flagship-product-label a{font-size:11px}
 }
+
+/* Phone layouts keep the existing hero in normal document flow. The long
+   desktop camera runway was leaving an empty carbon stage after the vehicle. */
+@media(max-width:767px){
+  .orbit-site{width:100%;min-width:0;overflow-x:clip}
+  .orbit-site :is(.orbit-shell,.orbit-hero-grid,.orbit-hero-copy,.orbit-hero-visual-chapter,.orbit-hero-visual){min-width:0;max-width:100%}
+  .orbit-site .orbit-hero h1{max-width:100%;font-size:clamp(56px,17.5vw,72px);letter-spacing:-.085em;overflow-wrap:normal}
+  .orbit-hero-visual-chapter{--hero-stage-height:clamp(300px,88vw,360px);min-height:var(--hero-stage-height);height:auto;overflow:visible}
+  .orbit-site .orbit-hero-visual-chapter .orbit-hero-visual{position:relative;top:auto;height:var(--hero-stage-height);margin:0;padding:0}
+  .orbit-hero-visual:has(.flagship-product[data-state=ready][data-camera-phase=screen]) .orbit-passenger-view{opacity:1;pointer-events:auto}
+  .orbit-site .orbit-hero-visual .orbit-passenger-view{inset:auto 10px 10px auto;width:min(56%,220px);height:112px;min-height:0;padding:0;margin:0;overflow:hidden;border-radius:6px;box-sizing:border-box}
+  .orbit-site .orbit-hero-visual .orbit-passenger-photo{position:absolute;inset:0;overflow:hidden;border:0;border-radius:0;box-shadow:none;background:#17191b}
+  .orbit-site .orbit-hero-visual .orbit-passenger-photo img{width:100%;height:100%;object-fit:cover;object-position:center}
+  .orbit-site .orbit-hero-visual .orbit-passenger-view figcaption{position:absolute;inset:auto 0 0;margin:0;padding:6px 8px;display:grid;gap:1px;background:rgba(7,7,9,.94);font-size:9px;line-height:1.3;white-space:normal}
+  .orbit-site .orbit-hero-visual .orbit-passenger-view figcaption span{max-width:100%;overflow-wrap:anywhere}
+  .orbit-site .orbit-hero-visual .orbit-passenger-view figcaption span:last-child{color:#fff}
+  .orbit-site .orbit-features .orbit-bento-card{background:#121216;backdrop-filter:none;-webkit-backdrop-filter:none;opacity:1;visibility:visible;transform:none}
+  .orbit-site .orbit-features .orbit-bento-card :is(h3,p,svg,.orbit-card-index,.orbit-card-foot){opacity:1;visibility:visible}
+  .orbit-site .orbit-features .orbit-bento-wide .orbit-mini-cabin{background:#17191b}
+}

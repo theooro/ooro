@@ -35,7 +35,7 @@
  .studio-viewport .studio-stage-bottom{bottom:6px}
  .studio-controls{padding-bottom:104px}
  .studio-controls :is(input,select,button,a){scroll-margin-top:calc(27svh + 120px);scroll-margin-bottom:104px}
- .studio-action-bar{min-height:48px;padding:0 12px env(safe-area-inset-bottom);gap:8px}
+ .studio-action-bar{min-height:52px;padding:2px 12px max(2px,env(safe-area-inset-bottom));gap:8px}
  .studio-action-bar button,.studio-action-bar .studio-primary{min-height:48px;white-space:nowrap;font-size:11px}
  .studio-action-bar .studio-primary{padding-block:6px}
 }

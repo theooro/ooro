@@ -42,3 +42,51 @@ test('paused and resized hero keeps its poster and passenger photograph visible'
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
 });
+
+test('mobile hero has no sticky dead runway and contains its passenger inset', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/', { waitUntil: 'networkidle' });
+  const stage = page.locator('.orbit-hero-visual');
+  await expect(stage).toHaveCSS('position', 'relative');
+  const dimensions = await page.evaluate(() => {
+    const chapter = document.querySelector('.orbit-hero-visual-chapter')!.getBoundingClientRect();
+    const stage = document.querySelector('.orbit-hero-visual')!.getBoundingClientRect();
+    const card = document.querySelector('.orbit-passenger-view')!.getBoundingClientRect();
+    const caption = document.querySelector('.orbit-passenger-view figcaption')!.getBoundingClientRect();
+    return { chapter: chapter.height, stage: stage.height, card, caption, scrollWidth: document.documentElement.scrollWidth, viewport: innerWidth };
+  });
+  expect(dimensions.chapter).toBeLessThanOrEqual(dimensions.stage + 1);
+  expect(dimensions.chapter).toBeLessThan(400);
+  expect(dimensions.card.x).toBeGreaterThanOrEqual(0);
+  expect(dimensions.card.right).toBeLessThanOrEqual(375);
+  expect(dimensions.caption.bottom).toBeLessThanOrEqual(dimensions.card.bottom);
+  expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.viewport);
+  await expect(page.locator('#hardware')).toBeVisible();
+  await expect(page.locator('#hardware .orbit-eyebrow')).toContainText('THE SCREEN, REIMAGINED');
+});
+
+test('feature and campaign cards stay rendered through fast scroll and viewport changes', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/', { waitUntil: 'networkidle' });
+  for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }, { width: 1440, height: 900 }, { width: 375, height: 812 }]) {
+    await page.setViewportSize(viewport);
+    const h1 = await page.locator('#top h1').boundingBox();
+    expect(h1!.x).toBeGreaterThanOrEqual(0);
+    expect(h1!.x + h1!.width).toBeLessThanOrEqual(viewport.width + 1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+  for (const [selector, heading] of [['#features .orbit-bento-card', 'Small footprint.'], ['#campaigns .orbit-creative', 'Your next']]) {
+    const card = page.locator(selector).first();
+    await card.scrollIntoViewIfNeeded();
+    await expect(card).toBeVisible();
+    await expect(card.getByRole('heading').first()).toContainText(heading);
+    const style = await card.evaluate(node => ({ opacity: getComputedStyle(node).opacity, visibility: getComputedStyle(node).visibility, background: getComputedStyle(node).backgroundColor }));
+    expect(style.opacity).toBe('1');
+    expect(style.visibility).toBe('visible');
+    expect(style.background).not.toBe('rgba(0, 0, 0, 0)');
+  }
+  await expect(page.locator('.orbit-mini-cabin img')).toBeVisible();
+  await expect.poll(() => page.locator('.orbit-mini-cabin img').evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
+});

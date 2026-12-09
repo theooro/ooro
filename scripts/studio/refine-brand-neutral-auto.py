@@ -19,35 +19,80 @@ def material(name, color, metallic, roughness):
     bs.inputs['Base Color'].default_value = (*color, 1)
     bs.inputs['Metallic'].default_value = metallic
     bs.inputs['Roughness'].default_value = roughness
+    if 'Sheen Weight' in bs.inputs: bs.inputs['Sheen Weight'].default_value = .12
     return m
 
 rubber = material('Tire tread rubber', (.012, .014, .014), 0, .88)
 wiper_mat = material('Wiper rubber and satin steel', (.045, .05, .052), .24, .48)
+
+def solid_material(m, color, metallic, roughness):
+    m.use_nodes = True
+    m.node_tree.nodes.clear()
+    bs = m.node_tree.nodes.new('ShaderNodeBsdfPrincipled')
+    output = m.node_tree.nodes.new('ShaderNodeOutputMaterial')
+    m.node_tree.links.new(bs.outputs['BSDF'], output.inputs['Surface'])
+    bs.inputs['Base Color'].default_value = (*color, 1)
+    bs.inputs['Metallic'].default_value = metallic
+    bs.inputs['Roughness'].default_value = roughness
+    m.diffuse_color = (*color, 1)
+    return m
+
 canopy = bpy.data.objects.get('Canopy_Roof')
 if canopy:
     for m in canopy.data.materials:
         if not m: continue
         m.name = 'Canopy_Roof'
-        m.diffuse_color = (.028, .032, .032, 1)
-        m.use_nodes = True
-        bs = m.node_tree.nodes.get('Principled BSDF')
-        bs.inputs['Base Color'].default_value = (.028, .032, .032, 1)
-        bs.inputs['Metallic'].default_value = 0
-        bs.inputs['Roughness'].default_value = .91
-        if 'Sheen Weight' in bs.inputs: bs.inputs['Sheen Weight'].default_value = .22
+        solid_material(m, (.88, .59, .035), 0, .82)
 # The source splits the soft shell between a named roof mesh and a textured
-# source panel named "conopy_trim". Darken both pieces so a single shell does
-# not retain an unrelated bright-yellow texture after the material cleanup.
+# source panel named "conopy_trim". Use a solid fabric colour so the panel does
+# not inherit the source's white, uneven texture under studio reflections.
 source_shell = bpy.data.materials.get('conopy_trim')
-if source_shell and source_shell.use_nodes:
-    source_shell.diffuse_color = (.035, .038, .038, 1)
-    source_shell.node_tree.nodes.clear()
-    bs = source_shell.node_tree.nodes.new('ShaderNodeBsdfPrincipled')
-    output = source_shell.node_tree.nodes.new('ShaderNodeOutputMaterial')
-    source_shell.node_tree.links.new(bs.outputs['BSDF'], output.inputs['Surface'])
-    bs.inputs['Base Color'].default_value = (.035, .038, .038, 1)
-    bs.inputs['Metallic'].default_value = 0
-    bs.inputs['Roughness'].default_value = .92
+if source_shell: solid_material(source_shell, (.88, .59, .035), 0, .84)
+metal_trim = bpy.data.materials.get('Metal_trim')
+if metal_trim: solid_material(metal_trim, (.105, .12, .13), .62, .38)
+
+# The source placed a large, reflective accessory beside the cab frame that
+# read as a horn in the OORO front-quarter render. Remove that pair and add
+# compact, neutral rear-view mirrors in their place.
+for obj in list(bpy.context.scene.objects):
+    if obj.type != 'MESH' or obj.name not in {'defaultMaterial', 'defaultMaterial.001'}: continue
+    mats = {m.name for m in obj.data.materials if m}
+    bounds = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+    lo = Vector([min(v[i] for v in bounds) for i in range(3)])
+    hi = Vector([max(v[i] for v in bounds) for i in range(3)])
+    center = (lo + hi) / 2
+    if center.x > .6 and .3 < center.y < .7 and center.z > 1 and mats & {'Metal_trim', 'Tyres'}:
+        bpy.data.objects.remove(obj, do_unlink=True)
+
+mirror_housing = material('Mirror housing satin black', (.018, .02, .022), .18, .44)
+mirror_glass = material('Mirror glass neutral', (.19, .22, .23), .6, .26)
+mirror_stem = material('Mirror stem anodised steel', (.09, .1, .105), .72, .34)
+
+def rod(name, start, end, radius, mat):
+    a, b = Vector(start), Vector(end); direction = b - a
+    bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=radius, depth=direction.length, location=(a + b) / 2)
+    obj = bpy.context.object; obj.name = name
+    obj.rotation_mode = 'QUATERNION'; obj.rotation_quaternion = direction.to_track_quat('Z', 'Y')
+    obj.data.materials.append(mat)
+    for poly in obj.data.polygons: poly.use_smooth = True
+    return obj
+
+for side in [-1, 1]:
+    rod(f'Mirror stem {side}', (side*.53, .47, 1.02), (side*.69, .52, 1.13), .012, mirror_stem)
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=20, ring_count=12, radius=1, location=(side*.735, .53, 1.145))
+    housing = bpy.context.object; housing.name = f'Mirror housing {side}'; housing.scale = (.078, .045, .105)
+    housing.data.materials.append(mirror_housing)
+    for poly in housing.data.polygons: poly.use_smooth = True
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=20, ring_count=12, radius=1, location=(side*.774, .53, 1.145))
+    lens = bpy.context.object; lens.name = f'Mirror glass {side}'; lens.scale = (.018, .034, .075)
+    lens.data.materials.append(mirror_glass)
+    for poly in lens.data.polygons: poly.use_smooth = True
+
+# Runtime paint swatches tint the neutral body material. Removing the source
+# color map prevents pale panels from washing through green, white or custom
+# finishes while retaining its authored geometry and normals.
+body_material = bpy.data.materials.get('Body_Paint')
+if body_material: solid_material(body_material, (.8, .8, .8), .18, .48)
 
 # Source wheel bounds were measured after metre normalization. The rear wheels
 # share an axle; the single front wheel is aligned to the fork and mudguard.
@@ -142,7 +187,7 @@ join_meshes(trim, 'Mesh_Trim_Chrome_Rubber')
 scene = bpy.context.scene
 scene['sourceModel'] = 'Autorickshaw1 — IanWhittaker'
 scene['license'] = 'CC-BY-4.0'
-scene['modifications'] = 'modified by OORO: normalized original artist vehicle, matte canopy material calibration, tire tread lugs, windshield wiper, display and branding slots; no manufacturer marks.'
+scene['modifications'] = 'modified by OORO: normalized original artist vehicle, green-compatible solid paint, taut yellow canopy material, compact paired rear-view mirrors replacing a protruding source accessory, tire tread lugs, windshield wiper, display and branding slots; no manufacturer marks.'
 bpy.ops.export_scene.gltf(filepath=destination, export_format='GLB', export_extras=True,
     export_draco_mesh_compression_enable=True, export_draco_mesh_compression_level=6,
     export_draco_position_quantization=14, export_draco_texcoord_quantization=12)

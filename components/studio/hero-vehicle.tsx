@@ -40,6 +40,9 @@ export function HeroVehicle({ paused, assets = emptyVehicleAssets }: { paused: b
       const chapter = host.current?.closest<HTMLElement>(".orbit-hero-visual-chapter");
       const stage = host.current?.parentElement;
       if (!chapter || !stage) return;
+      // Phones use the static-flow hero composition; the long camera chapter is
+      // reserved for viewports wide enough to show the full vehicle.
+      if (window.matchMedia("(max-width: 767px)").matches) { setProgress(0); return; }
       const rect = chapter.getBoundingClientRect();
       const pinTop = parseFloat(getComputedStyle(stage).top) || 100;
       const distance = Math.max(1, rect.height - stage.getBoundingClientRect().height);
