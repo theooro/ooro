@@ -4,11 +4,11 @@ for (const viewport of [
   { name: "mobile", width: 390, height: 844 },
   { name: "desktop", width: 1440, height: 900 },
 ]) {
-  test(`network onboarding has a working direct-entry back fallback on ${viewport.name}`, async ({ page, context }) => {
+  test(`network onboarding has a working direct-entry back fallback on ${viewport.name}`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     // The middleware checks session-cookie presence; the network page itself does not
     // read protected account data, so this exercises only navigation and layout.
-    await context.addCookies([{ name: "ooro_web_session", value: "navigation-test", domain: "127.0.0.1", path: "/" }]);
+    await context.addCookies([{ name: "ooro_web_session", value: "navigation-test", url: baseURL! }]);
     await page.goto("/onboarding/network");
 
     const back = page.getByRole("button", { name: "Go back" });
@@ -25,8 +25,8 @@ for (const viewport of [
   });
 }
 
-test("verification resubmission remains recoverable after a network failure", async ({ page, context }) => {
-  await context.addCookies([{ name: "ooro_web_session", value: "navigation-test", domain: "127.0.0.1", path: "/" }]);
+test("verification resubmission remains recoverable after a network failure", async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: "ooro_web_session", value: "navigation-test", url: baseURL! }]);
   let postAttempts = 0;
   let getAttempts = 0;
   await page.route("**/api/verification", async route => {
@@ -44,7 +44,7 @@ test("verification resubmission remains recoverable after a network failure", as
   const response = page.getByLabel("Your response");
   await response.fill("I have added the requested business document.");
   await page.getByRole("button", { name: "Resubmit for review" }).click();
-  await expect(page.getByRole("alert")).toContainText("Check your connection");
+  await expect(page.locator('[role="alert"]').filter({ hasText: "Check your connection" })).toBeVisible();
   await expect(response).toHaveValue("I have added the requested business document.");
   await page.getByRole("button", { name: "Resubmit for review" }).click();
   await expect(page.getByRole("heading", { name: "Application received" })).toBeVisible();

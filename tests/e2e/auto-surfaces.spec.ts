@@ -27,3 +27,53 @@ test("auto creative controls accept a grid on each placement", async ({ page }) 
   }
   await expect(page.locator(".studio-error")).toBeEmpty();
 });
+
+test("cab placements accept image creatives across all surfaces and video on the passenger screen", async ({ page }) => {
+  test.setTimeout(360000);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.goto("/studio");
+  await page.getByRole("button", { name: "City cab", exact: true }).click();
+  await page.getByRole("button", { name: "Open interactive 3D" }).click();
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-state", "ready", { timeout: 30000 });
+
+  const jpeg = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement("canvas"); canvas.width = 320; canvas.height = 180;
+    const context = canvas.getContext("2d")!; context.fillStyle = "#f6f0df"; context.fillRect(0, 0, 320, 180);
+    context.fillStyle = "#24312b"; context.fillRect(0, 0, 160, 180); context.fillStyle = "#f0c84a"; context.fillRect(160, 0, 160, 180);
+    context.fillStyle = "#fff"; context.font = "bold 24px sans-serif"; context.fillText("OORO TEST", 22, 100);
+    return canvas.toDataURL("image/jpeg", 0.92).split(",")[1];
+  }), "base64");
+  const png = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement("canvas"); canvas.width = 320; canvas.height = 180;
+    const context = canvas.getContext("2d")!; context.fillStyle = "#f0c84a"; context.fillRect(0, 0, 320, 180);
+    context.fillStyle = "#151515"; context.font = "bold 26px sans-serif"; context.fillText("PNG SCREEN TEST", 18, 100);
+    return canvas.toDataURL("image/png").split(",")[1];
+  }), "base64");
+
+  for (const [surface, preset, asset] of [
+    ["screen", "Passenger screen", { name: "cab-passenger.png", mimeType: "image/png", buffer: png }],
+    ["rear", "Rear panel", { name: "cab-rear.jpg", mimeType: "image/jpeg", buffer: jpeg }],
+    ["roof", "Roof branding", { name: "cab-roof.png", mimeType: "image/png", buffer: png }],
+    ["side", "Side panels", { name: "cab-side.jpg", mimeType: "image/jpeg", buffer: jpeg }],
+  ] as const) {
+    await page.getByRole("button", { name: preset, exact: true }).click();
+    await page.getByLabel("Ad surface", { exact: true }).selectOption(surface);
+    await expect(page.getByLabel("Ad surface", { exact: true })).toHaveValue(surface);
+    await page.getByLabel("Upload placement creative").setInputFiles(asset);
+    await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-filename").last()).toHaveText(asset.name);
+    await expect(page.locator(".studio-error")).toBeEmpty();
+    await page.waitForTimeout(400);
+    await page.locator(".studio-viewport").screenshot({ path: `tmp/cab-${surface}-creative-qa.png`, animations: "disabled" });
+  }
+
+  await page.getByRole("button", { name: "Passenger screen", exact: true }).click();
+  await page.getByLabel("Ad surface", { exact: true }).selectOption("screen");
+  await page.getByRole("button", { name: "Field-film demo", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Pause creative", exact: true })).toBeEnabled();
+  await page.waitForTimeout(700);
+  await expect(page.locator(".studio-error")).toBeEmpty();
+  expect(errors).toEqual([]);
+});

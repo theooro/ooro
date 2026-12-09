@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useThree } from "@react-three/fiber";
 import { Box3, LoadingManager, Mesh, MeshBasicMaterial, MeshStandardMaterial, MeshPhysicalMaterial, Vector3, type Group, type Material, type Object3D, type Texture } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
@@ -31,6 +31,13 @@ export function ProductionVehicle({ url, vehicle, color, finish, zones, textures
   const [model, setModel] = useState<Group | null>(null);
   const originals = useRef(new Map<Mesh, Material | Material[]>());
   const invalidate = useThree(s => s.invalidate);
+  const compact = useThree(s => s.size.width < 700);
+  const placementBindings = useMemo(() => ({
+    screen: { enabled: zones.screen.enabled, texture: textures.screen },
+    rear: { enabled: zones.rear.enabled, texture: textures.rear },
+    roof: { enabled: zones.roof.enabled, texture: textures.roof },
+    side: { enabled: zones.side.enabled, texture: textures.side },
+  }), [zones.screen.enabled, zones.rear.enabled, zones.roof.enabled, zones.side.enabled, textures.screen, textures.rear, textures.roof, textures.side]);
   useEffect(() => {
     let disposed = false, loaded: Group | null = null;
     const ownedOriginals = originals.current;
@@ -48,8 +55,17 @@ export function ProductionVehicle({ url, vehicle, color, finish, zones, textures
         release(gltf.scene); throw new Error("Export in metres, +Y up, front toward −Z, with the vehicle centred at ground level. Model dimensions are outside the vehicle contract.");
       }
       const required = surfaces[vehicle];
+      const artistSlots = !!gltf.scene.getObjectByName("Mesh_Screen_Display");
       const canonical = !!gltf.scene.getObjectByName("Screen_Passenger_Display");
-      const requiredNames = canonical ? [...canonicalSlots, "Body_Paint", "Canopy_Roof", "Glass_Windshield", "Glass_Windows"] : Object.values(required).flat().filter(name => name.startsWith("Mesh_") && name !== "Mesh_Screen_Interior_R");
+      const requiredNames = artistSlots
+        ? ["Mesh_Body_Paint", "Mesh_Canopy_Roof", "Mesh_Windshield_Glass", "Glass_Windows", "Mesh_Trim_Chrome_Rubber", "Mesh_Screen_Display", "Mesh_Rear_Panel", "Mesh_Roof_Topper", "Mesh_Side_Panels"]
+        : canonical ? [...canonicalSlots, "Body_Paint", "Canopy_Roof", "Glass_Windshield", "Glass_Windows"] : Object.entries(required).flatMap(([zone, names]) => {
+          const found = names.filter(name => gltf.scene.getObjectByName(name));
+          if (zone === "side" && found.some(name => name.endsWith("_L") || name === "Slot_Side_Left") && found.some(name => name.endsWith("_R") || name === "Slot_Side_Right")) {
+            return [found.find(name => name.endsWith("_L") || name === "Slot_Side_Left")!, found.find(name => name.endsWith("_R") || name === "Slot_Side_Right")!];
+          }
+          return [found[0] ?? names[0]];
+        });
       const missing = requiredNames.filter(name => !gltf.scene.getObjectByName(name));
       if (missing.length) { release(gltf.scene); throw new Error(`Model is missing placement meshes: ${missing.join(", ")}.`); }
       let triangles = 0;
@@ -77,42 +93,74 @@ export function ProductionVehicle({ url, vehicle, color, finish, zones, textures
     if (!model) return;
     const temporary: Material[] = [];
     const restore: (() => void)[] = [];
-    const flips = new Map<Texture, boolean>();
     model.traverse(node => {
       if (!(node instanceof Mesh)) return;
-      const original = originals.current.get(node)!;
-      const paint = node.name === "Body_Paint" || (Array.isArray(original) ? original : [original]).some(material => ["Body_Paint", "Paint_Body"].includes(material.name));
-      const key = (Object.keys(surfaces[vehicle]) as Placement[]).find(zone => surfaces[vehicle][zone].includes(node.name));
-      if (key && zones[key].enabled) {
-        const texture = textures[key];
-        // glTF UV origin differs from Three's CanvasTexture/VideoTexture default.
-        if (texture) { if (!flips.has(texture)) flips.set(texture, texture.flipY); texture.flipY = false; texture.needsUpdate = true; }
-        const replacement = key === "screen" ? new MeshBasicMaterial({ map: texture, toneMapped: false }) : new MeshStandardMaterial({ map: texture, transparent: true, roughness: .5 });
-        replacement.onBeforeCompile = containArtwork; replacement.customProgramCacheKey = artworkProgramKey;
-        temporary.push(replacement); node.material = replacement;
-      } else if (["Glass_Windshield", "Glass_Windows"].includes(node.name)) {
-        const glass = new MeshPhysicalMaterial({ color: "#ffffff", transmission: .9, roughness: .05, ior: 1.5, thickness: .012, metalness: 0, transparent: true, depthWrite: false });
-        temporary.push(glass); node.material = glass; node.castShadow = false;
-      } else if (paint) {
-        const replacements = (Array.isArray(original) ? original : [original]).map(material => {
-          const replacement = new MeshPhysicalMaterial();
-          if (material instanceof MeshStandardMaterial) MeshStandardMaterial.prototype.copy.call(replacement, material);
-          replacement.defines = { STANDARD: "", PHYSICAL: "" };
-          replacement.clearcoat = 1; replacement.clearcoatRoughness = .12;
-          if (vehicle === "auto") { replacement.roughnessMap = null; replacement.metalnessMap = null; replacement.normalScale.multiplyScalar(.35); }
-          replacement.color.set(color); replacement.metalness = finish === "metallic" ? .8 : .18;
-          replacement.roughness = finish === "matte" ? .85 : finish === "metallic" ? .25 : .48;
-          temporary.push(replacement); return replacement;
-        });
-        // A single-material glTF primitive has no geometry groups. Converting its
-        // material to an array would make Three skip the entire painted surface.
-        node.material = Array.isArray(original) ? replacements : replacements[0];
-      }
+      const original = originals.current.get(node);
+      if (!original) return;
+      const paint = ["Body_Paint", "Mesh_Body_Paint"].includes(node.name) || (Array.isArray(original) ? original : [original]).some(material => ["Body_Paint", "Paint_Body"].includes(material.name));
+      if (!paint) return;
+      const replacements = (Array.isArray(original) ? original : [original]).map(material => {
+        const replacement = new MeshPhysicalMaterial();
+        if (material instanceof MeshStandardMaterial) MeshStandardMaterial.prototype.copy.call(replacement, material);
+        replacement.defines = { STANDARD: "", PHYSICAL: "" };
+        replacement.clearcoat = 1; replacement.clearcoatRoughness = .12;
+        if (vehicle === "auto") { replacement.roughnessMap = null; replacement.metalnessMap = null; replacement.normalScale.multiplyScalar(.35); }
+        replacement.color.set(color); replacement.metalness = finish === "metallic" ? .8 : .18;
+        replacement.roughness = finish === "matte" ? .85 : finish === "metallic" ? .25 : .48;
+        temporary.push(replacement); return replacement;
+      });
+      node.material = Array.isArray(original) ? replacements : replacements[0];
       restore.push(() => { node.material = original; });
     });
     invalidate();
+    return () => { restore.forEach(fn => fn()); temporary.forEach(material => material.dispose()); };
+  }, [model, vehicle, color, finish, invalidate]);
+
+  useEffect(() => {
+    if (!model) return;
+    const temporary: Material[] = [];
+    const restore: (() => void)[] = [];
+    model.traverse(node => {
+      if (!(node instanceof Mesh) || !["Glass_Windshield", "Mesh_Windshield_Glass", "Glass_Windows"].includes(node.name)) return;
+      const original = originals.current.get(node);
+      if (!original) return;
+      const glass = new MeshPhysicalMaterial({
+        color: "#b5c0c2", transmission: compact ? 0 : .1, roughness: .16, ior: 1.5,
+        thickness: .012, clearcoat: .2, transparent: true, opacity: compact ? .16 : .1, depthWrite: false,
+      });
+      temporary.push(glass); node.material = glass; node.castShadow = false;
+      restore.push(() => { node.material = original; node.castShadow = true; });
+    });
+    invalidate();
+    return () => { restore.forEach(fn => fn()); temporary.forEach(material => material.dispose()); };
+  }, [model, compact, invalidate]);
+
+  useEffect(() => {
+    if (!model) return;
+    const temporary: Material[] = [];
+    const restore: (() => void)[] = [];
+    const flips = new Map<Texture, boolean>();
+    for (const key of Object.keys(surfaces[vehicle]) as Placement[]) {
+      const matches = surfaces[vehicle][key].map(name => model.getObjectByName(name)).filter((node): node is Mesh => node instanceof Mesh);
+      const nodes = key === "side" ? matches.slice(0, 2) : matches.slice(0, 1);
+      for (const node of nodes) {
+        const original = originals.current.get(node);
+        if (!original) continue;
+        const binding = placementBindings[key];
+        const texture = binding.enabled ? binding.texture : null;
+        // glTF UV origin differs from Three's CanvasTexture/VideoTexture default.
+        if (texture) { if (!flips.has(texture)) flips.set(texture, texture.flipY); texture.flipY = false; texture.needsUpdate = true; }
+        const replacement = key === "screen"
+          ? new MeshBasicMaterial({ map: texture, toneMapped: false })
+          : new MeshStandardMaterial({ map: texture, transparent: true, opacity: texture ? 1 : 0, roughness: .5 });
+        replacement.onBeforeCompile = containArtwork; replacement.customProgramCacheKey = artworkProgramKey;
+        temporary.push(replacement); node.material = replacement;
+        restore.push(() => { node.material = original; });
+      }
+    }
+    invalidate();
     return () => { restore.forEach(fn => fn()); temporary.forEach(material => material.dispose()); flips.forEach((flip, texture) => { texture.flipY = flip; texture.needsUpdate = true; }); };
-  }, [model, vehicle, color, finish, zones, textures, invalidate]);
+  }, [model, vehicle, placementBindings, invalidate]);
   useEffect(() => { if (model) onLoaded(); }, [model, onLoaded]);
   if (!model) return null;
   return <primitive object={model} dispose={null} onClick={(event: { stopPropagation: () => void; object: Object3D }) => {

@@ -105,7 +105,8 @@ test("wheel and mobile vertical touch remain native over an active canvas", asyn
   const canvas = page.locator("canvas");
   await expect(canvas).toBeVisible({ timeout: 30000 });
   await expect(canvas).toHaveCSS("touch-action", "pan-y");
-  await canvas.hover();
+  // Hover an unoccluded part of the canvas; overlayed placement pins are controls.
+  await canvas.hover({ position: { x: 8, y: 8 } });
   const start = await page.evaluate(() => scrollY);
   await page.mouse.wheel(0, 400);
   await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(start + 200);

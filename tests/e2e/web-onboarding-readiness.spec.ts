@@ -1,34 +1,24 @@
 import { expect, test } from "@playwright/test";
 
-test("campaign planner initializes dates in IST after client hydration", async ({ page }) => {
+test("campaign planner presents the current no-date 30-day scenario clearly", async ({ page }) => {
   await page.goto("/advertise");
-  const start = page.getByLabel("Start date");
-  const end = page.getByLabel("End date");
-  await expect(start).not.toHaveValue("");
-  await expect(end).not.toHaveValue("");
-  const ist = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
-  const value = (type: string) => ist.find(x => x.type === type)?.value;
-  const today = [value("year"), value("month"), value("day")].join("-");
-  await expect(start).toHaveAttribute("min", today);
-  await expect(end).toHaveAttribute("min", today);
-  expect(await start.inputValue()).toBe(today);
-  expect(await end.inputValue()).toBe(today);
+  await expect(page.getByRole("heading", { name: "Plan your campaign" })).toBeVisible();
+  await expect(page.getByText(/30-day figure is a planning estimate, not a campaign delivery window/i)).toBeVisible();
+  await expect(page.locator('input[type="date"]')).toHaveCount(0);
 });
 
-test("campaign forecast rejects past dates instead of generating stale estimates", async ({ request }) => {
+test("campaign forecast validates request fields before requiring inventory data", async ({ request }) => {
   const response = await request.post("/api/campaigns/forecast", {
     data: {
-      budget: 3000,
+      budget: 100,
       latitude: 12.9716,
       longitude: 77.5946,
       radiusKm: 3,
-      startDate: "2024-01-01",
-      endDate: "2024-01-05",
       deliveryTier: "STANDARD",
     },
   });
   expect(response.status()).toBe(422);
-  expect((await response.json()).error.message).toMatch(/future campaign date range/i);
+  expect((await response.json()).error).toMatchObject({ code: "MINIMUM_BUDGET" });
 });
 
 test("customer login cannot navigate to an external next URL even after login", async ({ page }) => {

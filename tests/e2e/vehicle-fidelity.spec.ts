@@ -89,26 +89,75 @@ test("canonical GLB slots bind to existing controls with clearcoat, glass and HD
   expect(errors).toEqual([]);
 });
 
+test("brand-neutral production auto keeps every UV surface and camera preset wired", async ({ page }) => {
+  test.setTimeout(90000);
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/studio");
+  await page.getByRole("button", { name: "Open interactive 3D" }).click();
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-state", "ready", { timeout: 30000 });
+  await expect(page.locator(".studio-error")).toBeEmpty();
+  for (const [preset, placement] of [["Overview", "screen"], ["Passenger screen", "screen"], ["Rear panel", "rear"], ["Roof branding", "roof"], ["Side panels", "side"]]) {
+    await page.getByRole("button", { name: preset, exact: true }).click();
+    await page.getByLabel("Ad surface", { exact: true }).selectOption(placement);
+    await expect(page.locator("canvas")).toBeVisible();
+  }
+  expect(errors).toEqual([]);
+});
+
+test("studio renderer retains its controls while resizing and caps mobile pixel ratio", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/studio");
+  await page.getByRole("button", { name: "Open interactive 3D" }).click();
+  await page.getByText("Use a production vehicle model", { exact: true }).click();
+  await page.getByLabel("Production vehicle GLB").setInputFiles({ name: "resize-auto.glb", mimeType: "model/gltf-binary", buffer: studioModelFixture(true, true) });
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-model-state", "ready", { timeout: 30000 });
+  const desktopRatio = await page.locator("canvas").evaluate(element => { const canvas = element as HTMLCanvasElement; return canvas.width / canvas.getBoundingClientRect().width; });
+  expect(desktopRatio).toBeLessThanOrEqual(1.51);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.locator("canvas").evaluate(element => { const canvas = element as HTMLCanvasElement; return canvas.width / canvas.getBoundingClientRect().width; })).toBeLessThanOrEqual(1.21);
+  await page.getByRole("button", { name: "Passenger screen", exact: true }).click();
+  await expect(page.locator(".studio-view-dock button[aria-pressed=true]")).toHaveText("Passenger screen");
+  expect(errors).toEqual([]);
+});
+
 
 test("distributed vehicle assets contain genuine credited Draco geometry and exact slots", () => {
-  const slots = ["Body_Paint", "Canopy_Roof", "Glass_Windshield", "Glass_Windows", "Screen_Passenger_Display", "Slot_Rear_Panel", "Slot_Roof_Branding", "Slot_Side_Left", "Slot_Side_Right"];
   for (const vehicle of ["auto", "cab"] as const) {
     const bytes = readFileSync(`public/models/${vehicle}.glb`);
     expect(bytes.readUInt32LE(0)).toBe(0x46546c67);
     expect(bytes.readUInt32LE(8)).toBe(bytes.length);
     const document = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString()) as {
-      asset: { copyright: string; extras: { source: string; license: string } };
-      extensionsUsed: string[]; nodes: { name?: string }[];
-      meshes: { primitives: { indices: number }[] }[]; accessors: { count: number }[];
+      asset: { copyright: string; extras: { source: string; license: string; ooroModifications?: string } };
+      extensionsUsed: string[]; nodes: { name?: string; mesh?: number }[];
+      meshes: { primitives: { indices: number; attributes: Record<string, number> }[] }[]; accessors: { count: number }[];
     };
     expect(document.extensionsUsed).toContain("KHR_draco_mesh_compression");
     expect(document.asset.copyright).toContain("modified by OORO");
     expect(document.asset.extras.source).toMatch(/^https:\/\/sketchfab.com\/3d-models\//);
     expect(document.asset.extras.license).toContain("CC-BY-4.0");
+    const slots = vehicle === "auto"
+      ? ["Mesh_Body_Paint", "Mesh_Canopy_Roof", "Mesh_Windshield_Glass", "Glass_Windows", "Mesh_Trim_Chrome_Rubber", "Mesh_Screen_Display", "Mesh_Rear_Panel", "Mesh_Roof_Topper", "Mesh_Side_Panels"]
+      : ["Body_Paint", "Canopy_Roof", "Glass_Windshield", "Glass_Windows", "Screen_Passenger_Display", "Slot_Rear_Panel", "Slot_Roof_Branding", "Slot_Side_Left", "Slot_Side_Right"];
     for (const slot of slots) expect(document.nodes.some(node => node.name === slot), `${vehicle}/${slot}`).toBe(true);
     const triangles = document.meshes.flatMap(mesh => mesh.primitives).reduce((sum, primitive) => sum + document.accessors[primitive.indices].count / 3, 0);
     expect(triangles).toBeGreaterThan(vehicle === "cab" ? 400000 : 8000);
     expect(triangles).toBeLessThan(600000);
+    if (vehicle === "auto") {
+      expect(triangles).toBeLessThan(45000);
+      expect(document.asset.extras.ooroModifications).toContain("no manufacturer marks");
+      expect(document.nodes.some(node => /bajaj|piaggio|tvs|ape/i.test(node.name ?? ""))).toBe(false);
+      for (const name of ["Mesh_Screen_Display", "Mesh_Rear_Panel", "Mesh_Roof_Topper", "Mesh_Side_Panels"]) {
+        const node = document.nodes.find(candidate => candidate.name === name);
+        expect(node?.mesh).toBeDefined();
+        expect(document.meshes[node!.mesh!].primitives.every(primitive => primitive.attributes.TEXCOORD_0 !== undefined), `${name} UVs`).toBe(true);
+      }
+    }
     for (const lighting of ["day", "night"]) {
       const png = readFileSync(`public/studio/posters/${vehicle}-${lighting}.png`);
       expect(png.subarray(1, 4).toString()).toBe("PNG");

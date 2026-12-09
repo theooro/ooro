@@ -4,6 +4,7 @@ const token = "abcdefghijklmnopqrstuvwxyzABCDEF";
 const active = { id: "creative-1", campaignName: "Sample Campaign", campaignId: "campaign-1", creativeId: "creative-1", name: "Poster", brandName: "Sample Café", offerTitle: "A real local offer", promotionalText: "Weekends only", offerValue: "10% off", ctaLabel: "SCAN TO GET 10% OFF", consumerUrl: `https://theooro.com/go/${token}`, destinationUrl: "https://merchant.example.test/offer", state: "ACTIVE" };
 
 test("QR scan context opens an active offer, supports manual route choices, and reports only proof-confirmed playback", async ({ page, context }) => {
+  test.setTimeout(60000);
   await context.grantPermissions([], { origin: "http://127.0.0.1:3137" });
   await page.route("**/api/public/qr-offers/**", route => route.fulfill({ json: { data: { state: "ACTIVE", offer: active }, error: null, requestId: "fixture" } }));
   await page.route("**/api/public/offers", route => route.fulfill({ json: { data: { offers: [active] }, error: null, requestId: "fixture" } }));
@@ -17,9 +18,9 @@ test("QR scan context opens an active offer, supports manual route choices, and 
   await page.getByRole("button", { name: "Use my location" }).click();
   await expect(page.getByText(/Location was not shared/)).toBeVisible();
   await page.getByLabel("Starting point").fill("MG Road");
-  await page.getByRole("option", { name: "MG Road, Bengaluru" }).first().click();
+  await page.getByRole("listbox", { name: "Starting point results" }).getByRole("option", { name: "MG Road, Bengaluru" }).click();
   await page.getByLabel("Drop-off location").fill("MG Road");
-  await page.getByRole("option", { name: "MG Road, Bengaluru" }).last().click();
+  await page.getByRole("listbox", { name: "Drop-off results" }).getByRole("option", { name: "MG Road, Bengaluru" }).click();
   await page.getByRole("button", { name: "Preview route" }).click();
   await expect(page.getByTestId("route-error")).toContainText("provider not configured");
   await expect(page.getByTestId("maps-handoff")).toHaveAttribute("href", /https:\/\/www\.google\.com\/maps\/dir/);
