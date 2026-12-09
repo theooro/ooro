@@ -64,6 +64,7 @@
 @media(max-width:767px){
   .orbit-site{width:100%;min-width:0;overflow-x:clip}
   .orbit-site :is(.orbit-shell,.orbit-hero-grid,.orbit-hero-copy,.orbit-hero-visual-chapter,.orbit-hero-visual){min-width:0;max-width:100%}
+  .orbit-site .orbit-hero-grid{display:block}
   .orbit-site .orbit-hero h1{max-width:100%;font-size:clamp(56px,17.5vw,72px);letter-spacing:-.085em;overflow-wrap:normal}
   .orbit-hero-visual-chapter{--hero-stage-height:clamp(300px,88vw,360px);min-height:var(--hero-stage-height);height:auto;overflow:visible}
   .orbit-site .orbit-hero-visual-chapter .orbit-hero-visual{position:relative;top:auto;height:var(--hero-stage-height);margin:0;padding:0}
@@ -77,4 +78,41 @@
   .orbit-site .orbit-features .orbit-bento-card{background:#121216;backdrop-filter:none;-webkit-backdrop-filter:none;opacity:1;visibility:visible;transform:none}
   .orbit-site .orbit-features .orbit-bento-card :is(h3,p,svg,.orbit-card-index,.orbit-card-foot){opacity:1;visibility:visible}
   .orbit-site .orbit-features .orbit-bento-wide .orbit-mini-cabin{background:#17191b}
+}
+
+/* Clear, compact campaign steps and format panels, using the existing OORO palette. */
+.orbit-site .orbit-process-grid{gap:14px;align-items:stretch}
+.orbit-site .orbit-process-grid article{min-width:0;min-height:210px;padding:22px;border:1px solid var(--orbit-line);border-radius:10px;background:linear-gradient(145deg,rgba(255,255,255,.035),rgba(255,255,255,.012))}
+.orbit-site .orbit-process-grid article>span{display:grid;place-items:center;width:36px;height:36px;border:1px solid rgba(181,212,45,.42);border-radius:50%;font-size:11px}
+.orbit-site .orbit-process-grid h3{margin-top:auto;padding-top:24px;font-size:clamp(20px,2vw,25px)}
+.orbit-site .orbit-process-grid p{max-width:36ch;font-size:13px;line-height:1.7}
+.orbit-site .orbit-format-layout{min-width:0;gap:clamp(18px,3vw,42px);align-items:stretch}
+.orbit-site .orbit-format-preview,.orbit-site .orbit-format-info{min-width:0;border-radius:10px}
+.orbit-site .orbit-format-preview{min-height:clamp(300px,34vw,400px)}
+.orbit-site .orbit-format-info{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;padding:clamp(20px,3vw,36px);border:1px solid var(--orbit-line);background:linear-gradient(145deg,rgba(255,255,255,.035),rgba(255,255,255,.012))}
+.orbit-site .orbit-format-info>p{max-width:48ch;line-height:1.75}
+.orbit-site .orbit-format-info .orbit-text-link{display:inline-flex;align-items:center;min-height:44px;margin-top:16px;padding:0 14px;border:1px solid var(--orbit-line);border-radius:5px;text-decoration:none}
+.orbit-site .orbit-format-info .orbit-text-link:focus-visible,.orbit-site .orbit-process-grid article:focus-within{outline:2px solid var(--brand-primary);outline-offset:3px}
+.orbit-site .orbit-format-info .orbit-pagination{width:100%;justify-content:space-between;border-top:1px solid var(--orbit-line);padding-top:16px}
+.orbit-site .orbit-pagination button:disabled{opacity:.42;cursor:not-allowed}
+@media(max-width:899px){.orbit-site .orbit-process-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.orbit-site .orbit-process-grid article{padding:18px;min-height:220px}.orbit-site .orbit-process-grid h3{font-size:20px}}
+@media(max-width:767px){
+  .orbit-site .orbit-process-grid{grid-template-columns:minmax(0,1fr);gap:10px;margin-top:24px}
+  .orbit-site .orbit-process-grid article{min-height:0;padding:18px}
+  .orbit-site .orbit-process-grid h3{margin-top:16px;padding-top:0;font-size:21px}
+  .orbit-site .orbit-process-grid p{font-size:13px}
+  .orbit-site .orbit-format-layout{gap:14px}
+  .orbit-site .orbit-format-preview{min-height:290px;padding:26px}
+  .orbit-site .orbit-format-info{padding:22px}
+}
+
+/* View timelines add a small scroll-linked lift where supported; no opacity
+   gating means cards stay legible if scroll timelines are unavailable. */
+@supports (animation-timeline:view()) and (animation-range:entry 0% entry 25%){
+  @media(max-width:767px) and (prefers-reduced-motion:no-preference){
+    @keyframes ooro-mobile-rise{from{transform:translate3d(0,10px,0)}to{transform:translate3d(0,0,0)}}
+    @keyframes ooro-mobile-stage{from{transform:translate3d(0,9px,0) scale(.99)}to{transform:translate3d(0,-5px,0) scale(1.005)}}
+    .orbit-site .orbit-hero-visual{animation:ooro-mobile-stage 1ms linear both;animation-timeline:view(block);animation-range:entry 0% exit 100%}
+    .orbit-site .orbit-process-grid article,.orbit-site .orbit-format-preview,.orbit-site .orbit-creative{animation:ooro-mobile-rise 1ms linear both;animation-timeline:view(block);animation-range:entry 0% entry 28%}
+  }
 }

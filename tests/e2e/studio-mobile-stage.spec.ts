@@ -42,3 +42,20 @@ for (const [width, height] of [[375, 812], [390, 844]]) {
     await page.screenshot({ path: `tmp/studio-mobile-stage-${width}.png` });
   });
 }
+
+test('studio stage and poster stay inside the viewport through narrow, tablet and desktop resizes', async ({ page }) => {
+  await page.goto('/studio', { waitUntil: 'networkidle' });
+  const stage = page.locator('.studio-viewport');
+  const poster = page.locator('.studio-poster img');
+  for (const [width, height] of [[320, 720], [360, 780], [699, 900], [700, 900], [767, 900], [768, 900], [820, 900], [1024, 900], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(50);
+    const bounds = await stage.boundingBox();
+    expect(bounds, `stage at ${width}px`).not.toBeNull();
+    expect(bounds!.x).toBeGreaterThanOrEqual(-1);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width + 1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await expect(poster).toBeVisible();
+    expect(await poster.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
+  }
+});

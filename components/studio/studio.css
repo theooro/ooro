@@ -39,3 +39,27 @@
  .studio-action-bar button,.studio-action-bar .studio-primary{min-height:48px;white-space:nowrap;font-size:11px}
  .studio-action-bar .studio-primary{padding-block:6px}
 }
+
+/* Keep the preview and its server-rendered poster stable across responsive
+   column changes. The canvas remains an enhancement over the same reserved box. */
+.vehicle-studio,.studio-workspace,.studio-stage-column,.studio-controls,.studio-viewport{min-width:0;max-width:100%}
+.vehicle-studio{overflow-x:clip}
+.studio-viewport{contain:layout paint}
+.studio-poster{background-color:var(--studio-void)}
+.studio-poster img{width:100%;height:100%}
+@media(min-width:768px) and (max-width:1023px){
+ .studio-workspace{grid-template-columns:minmax(0,1fr) minmax(260px,34%);margin-inline:3%}
+ .studio-toolbar{flex-wrap:wrap;align-items:flex-start}
+ .studio-segment{max-width:100%;overflow-x:auto;scrollbar-width:thin}
+ .studio-segment button{flex:none}
+ .studio-view-dock{scroll-padding-inline:12px;overscroll-behavior-x:contain}
+ .studio-controls{padding:16px}
+}
+@media(max-width:767px){
+ .studio-workspace{width:100%;max-width:100%}
+ .studio-viewport{width:100%;height:27svh;min-height:190px;max-height:240px}
+ .studio-toolbar{min-width:0;flex-wrap:nowrap}
+ .studio-segment{min-width:0;max-width:100%;overflow-x:auto;scrollbar-width:none}
+ .studio-view-dock{max-width:100%;scroll-snap-type:x proximity}
+ .studio-view-dock button{scroll-snap-align:start}
+}
