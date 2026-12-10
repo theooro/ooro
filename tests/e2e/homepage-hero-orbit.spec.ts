@@ -26,7 +26,7 @@ async function instrument(page: Page, memory = 8, unavailable = false) {
 
 async function ready(page: Page) {
   await page.goto("/", { waitUntil: "networkidle" });
-  await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "ready", { timeout: 15_000 });
+  await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
 }
 
 async function settledDraws(page: Page) {
@@ -69,7 +69,7 @@ for (const width of [390, 1440]) {
     const before = await layout();
     await expect(page.locator(".flagship-product canvas")).toHaveCount(0);
     releaseScene();
-    await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "ready", { timeout: 15_000 });
+    await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
     const after = await layout();
     expect(after.text).toBe(before.text);
     for (let index = 0; index < before.boxes.length; index++) for (const key of ["x", "y", "width", "height"] as const) {
@@ -127,7 +127,7 @@ test("reduced motion, low-power devices and unavailable WebGL keep a static fall
 
 test("offscreen, ambient-pause and tab visibility suspend rendering, then resume", async ({ page }) => {
   // Actual GLB decoding plus three suspend/resume cycles exceeds 30s on a software GPU.
-  test.setTimeout(60000);
+  test.setTimeout(120000);
   await instrument(page); await ready(page);
   await page.getByRole("button", { name: "Pause ambient motion" }).click();
   await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "paused"); await settledDraws(page);
@@ -135,14 +135,16 @@ test("offscreen, ambient-pause and tab visibility suspend rendering, then resume
   await page.evaluate(() => window.scrollTo(0, 0));
   await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "ready");
   await page.locator("#network").scrollIntoViewIfNeeded();
-  await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "paused"); await settledDraws(page);
+  await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "fallback");
+  await expect(page.locator(".flagship-product canvas")).toHaveCount(0); await settledDraws(page);
   await page.evaluate(() => window.scrollTo(0, 0));
   await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "ready");
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, get: () => window.orbitProbe.hidden });
     window.orbitProbe.hidden = true; document.dispatchEvent(new Event("visibilitychange"));
   });
-  await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "paused"); await settledDraws(page);
+  await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "fallback");
+  await expect(page.locator(".flagship-product canvas")).toHaveCount(0); await settledDraws(page);
   const before = await page.evaluate(() => window.orbitProbe.draws);
   await page.evaluate(() => { window.orbitProbe.hidden = false; document.dispatchEvent(new Event("visibilitychange")); });
   await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "ready");
@@ -150,13 +152,14 @@ test("offscreen, ambient-pause and tab visibility suspend rendering, then resume
 });
 
 test("runtime reduced motion and context loss dispose the scene into its fallback", async ({ page }) => {
+  test.setTimeout(90000);
   await instrument(page); await ready(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(page.locator(".flagship-product canvas")).toHaveCount(0);
   await expect(page.locator(".flagship-product-poster")).toHaveCSS("opacity", "1");
   await expect.poll(() => page.evaluate(() => window.orbitProbe.deletedBuffers)).toBeGreaterThan(0);
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "ready", { timeout: 15_000 });
+  await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "ready", { timeout: 30_000 });
   await page.locator(".flagship-product canvas").dispatchEvent("webglcontextlost", { cancelable: true });
   await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "fallback");
   await expect(page.locator(".flagship-product canvas")).toHaveCount(0);

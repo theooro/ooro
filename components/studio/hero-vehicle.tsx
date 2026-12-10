@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Image from "next/image";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { initialPlacements } from "./studio-config";
@@ -14,7 +15,7 @@ zones.screen.artwork = { url: "/studio/ooro-sample-ad.mp4", name: "OORO sample c
 const noop = () => {};
 
 export function HeroVehicle({ paused, assets = emptyVehicleAssets }: { paused: boolean; assets?: VehicleAssets }) {
-  const { host, active, reduced, economy } = useViewportActivity();
+  const { host, active, reduced, economy } = useViewportActivity("240px 0px");
   const [enabled, setEnabled] = useState(false), [ready, setReady] = useState(false);
   const [modelState, setModelState] = useState<"ready" | "fallback">("fallback");
   const [failed, setFailed] = useState(false), [progress, setProgress] = useState(0);
@@ -25,12 +26,29 @@ export function HeroVehicle({ paused, assets = emptyVehicleAssets }: { paused: b
     if (reduced || economy || !enabled) setReady(false);
   }, [reduced, economy, enabled]);
   useEffect(() => {
+    // The scene is unmounted outside the near-viewport window, so a returning
+    // visitor sees the poster until this renderer and its model are ready again.
+    if (!active) { setReady(false); setModelState("fallback"); }
+  }, [active]);
+  useEffect(() => {
     if (!active || reduced || economy || failed) return;
     let cancelled = false;
-    const load = () => { if (!cancelled && supportsWebGL()) setEnabled(true); };
-    // Start only after the semantic page, real field poster and fonts have painted.
-    const timer = setTimeout(load, 1500);
-    return () => { cancelled = true; clearTimeout(timer); };
+    let loadTimer = 0;
+    const frame = requestAnimationFrame(() => {
+      // Two animation frames let the SSR poster and surrounding hero paint first.
+      const painted = requestAnimationFrame(() => {
+        const load = () => { if (!cancelled && supportsWebGL()) setEnabled(true); };
+        loadTimer = window.setTimeout(load, 320);
+      });
+      cleanupPaint = () => cancelAnimationFrame(painted);
+    });
+    let cleanupPaint = () => {};
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      cleanupPaint();
+      clearTimeout(loadTimer);
+    };
   }, [active, reduced, economy, failed]);
   useEffect(() => {
     if (!active || reduced || paused) return;
@@ -77,9 +95,11 @@ export function HeroVehicle({ paused, assets = emptyVehicleAssets }: { paused: b
     update(); window.addEventListener("scroll", scroll, { passive: true }); window.addEventListener("resize", resize, { passive: true });
     return () => { observer.disconnect(); window.removeEventListener("scroll", scroll); window.removeEventListener("resize", resize); cancelAnimationFrame(frame); };
   }, [active, reduced, paused, host]);
-  return <div className="flagship-product" ref={host} data-camera-phase={progress < .45 ? "orbit" : progress < .85 ? "dolly" : "screen"} data-scroll-progress={progress.toFixed(3)} data-state={ready && (!assets.models.auto || modelState === "ready") && enabled && !reduced && !economy ? active && !paused ? "ready" : "paused" : "fallback"}>
-    <div className="flagship-product-poster" aria-hidden="true" style={assets.posters.auto.night ? { backgroundImage: `url("${assets.posters.auto.night}")` } : undefined} />
-    {enabled && !failed && !reduced && !economy && <GraphicsBoundary onError={onError}><Scene vehicle="auto" color="#186346" finish="satin" zones={zones} lighting="night" view="overview" active={active && !paused} playing={progress >= .85 && !paused} reduced={reduced} interactive={false} scrollProgress={progress} modelUrl={assets.models.auto ?? undefined} onSelect={noop} onError={onError} onUnavailable={onError} onReady={onReady} onModelState={setModelState} onCapture={noop} /></GraphicsBoundary>}
+  const sceneMounted = enabled && active && !failed && !reduced && !economy;
+  const state = sceneMounted && ready && (!assets.models.auto || modelState === "ready") ? paused ? "paused" : "ready" : "fallback";
+  return <div className="flagship-product" ref={host} data-camera-phase={progress < .45 ? "orbit" : progress < .85 ? "dolly" : "screen"} data-scroll-progress={progress.toFixed(3)} data-state={state}>
+    <div className="flagship-product-poster" aria-hidden="true"><Image src="/studio/posters/auto-night-hero.webp" alt="" fill priority unoptimized sizes="(max-width: 699px) 100vw, (max-width: 999px) 55vw, 60vw" /></div>
+    {sceneMounted && <GraphicsBoundary onError={onError}><Scene vehicle="auto" color="#186346" finish="satin" zones={zones} lighting="night" view="overview" active={active && !paused} playing={progress >= .85 && !paused} reduced={reduced} interactive={false} scrollProgress={progress} modelUrl={assets.models.auto ?? undefined} onSelect={noop} onError={onError} onUnavailable={onError} onReady={onReady} onModelState={setModelState} onCapture={noop} /></GraphicsBoundary>}
     <div className="flagship-product-label"><span>OORO / VEHICLE CONCEPT</span><Link href="/studio">Open branding studio ↗</Link></div>
   </div>;
 }
