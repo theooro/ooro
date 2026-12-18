@@ -11,6 +11,7 @@ Broad “digital advertising agency Bangalore” results commonly mean SEO, paid
 | Priority | Primary page | Primary intent | Query family / cluster | Page role |
 |---|---|---|---|---|
 | 1 | `/bengaluru` | Find advertising in Bengaluru | Advertising in Bangalore/Bengaluru; local advertising Bangalore; local business promotion Bengaluru | Existing city commercial overview; broad local intent |
+| 1 | `/bengaluru-advertising-areas` | Turn a Bengaluru area preference into a useful campaign brief | Advertising in Koramangala; HSR Layout advertising; advertising areas Bengaluru; ads near Whitefield and other localities | One area-planning guide with explicit availability limits; not one landing page per neighborhood |
 | 1 | `/advertise` | Plan/request an OORO campaign | Advertising options for small businesses; advertise inside autos; campaign planning | Conversion and tool flow; preserve existing booking behavior |
 | 1 | `/auto-rickshaw-advertising-bangalore` | Evaluate auto-rickshaw placements | Auto-rickshaw advertising Bangalore; auto advertising Bengaluru; advertising inside autos; passenger-facing digital advertising | OORO format explainer, distinguished from exterior wraps |
 | 2 | `/digital-advertising-bengaluru` | Understand DOOH screen advertising | Digital advertising Bangalore (out-of-home context); DOOH advertising Bengaluru | Explicitly excludes search/social agency interpretation |
@@ -23,6 +24,7 @@ Broad “digital advertising agency Bangalore” results commonly mean SEO, paid
 | 3 | `/guides/auto-rickshaw-advertising` | Understand the product mechanics | Auto ads vs billboards; how auto-rickshaw ads work | Format and proof limitations, linked to service page |
 | 3 | `/guides/set-local-advertising-budget` | Build a budget | How to plan a local ad budget; affordable campaign planning | Budget framework, links to tool |
 | 3 | `/guides/dooh-creative-specifications` | Prepare screen creative | How to design digital screen advertising creatives | Accepted formats verified from upload API; dimensions must be confirmed per display |
+| 3 | `/guides/creative-marketing-bengaluru-screen-ad-guide` | Prepare a screen-ready local campaign message | Creative marketing Bengaluru; Bengaluru advertising creative; screen-ad design for local businesses | Practical format-specific guidance; clearly states OORO is not a full-service creative agency |
 | 4 | `/methodology` | Understand OORO estimate assumptions | How to evaluate advertising effectiveness; proof vs estimate | Existing disclosure page; planning assumptions are not independent market research |
 | 4 | `/guides/digital-vs-outdoor-advertising` | Compare channels | Digital advertising vs outdoor advertising | Outline only; do not index/publish until fully researched and written |
 | 4 | `/guides/small-business-marketing-ideas-bengaluru` | Explore small-business tactics | Small business marketing ideas | Outline only; no separate industry pages |
@@ -41,3 +43,5 @@ Broad “digital advertising agency Bangalore” results commonly mean SEO, paid
 ## Review cadence
 
 After Search Console verification: monthly inspect query impressions/clicks, page-index status, brand vs non-brand, Bangalore vs Bengaluru phrasing, `/advertise` organic sessions and qualified enquiries. Consolidate rather than create pages if queries cannibalize.
+
+Do not target the broad query “creative marketing agency Bengaluru” with a service page unless OORO actually provides that service. A phrase can be mentioned in relevant educational guidance, but the page must satisfy the visitor's actual intent and clearly distinguish screen-ad planning from agency services.

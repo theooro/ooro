@@ -1,3 +1,4 @@
+import { parsePairingResponse } from "./pairing-response";
 import { deriveHealth, fleetHealth } from "./health";
 import type { CreateScreenInput, DeviceActivity, DeviceCommand, DeviceHeartbeat, DeviceHealth, PairingCode, Screen, ScreenFilters } from "./types";
 
@@ -62,16 +63,45 @@ class LiveDeviceHealthRepository implements DeviceHealthRepository {
 }
 class MockPairingRepository implements PairingRepository {
   async getActiveCode(screenId: string) { return pairingCodes.find(code => code.screenId === screenId && code.status === "ACTIVE") ?? null; }
-  async createCode(screenId: string) { const alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"; const bytes = new Uint8Array(6); crypto.getRandomValues(bytes); const code = Array.from(bytes, byte => alphabet[byte % alphabet.length]).join(""); const pairingCode: PairingCode = { code, screenId, status: "ACTIVE", createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString() }; pairingCodes.push(pairingCode); return pairingCode; }
+  async createCode(screenId: string) { const existing = pairingCodes.find(code => code.screenId === screenId && code.status === "ACTIVE"); if (existing) return existing; const alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"; const bytes = new Uint8Array(10); crypto.getRandomValues(bytes); const code = Array.from(bytes, byte => alphabet[byte % alphabet.length]).join(""); const pairingCode: PairingCode = { code, screenId, status: "ACTIVE", createdAt: new Date().toISOString(), expiresAt: null }; pairingCodes.push(pairingCode); return pairingCode; }
   async revokeCode(code: string) { const match = pairingCodes.find(item => item.code === code); if (match) match.status = "REVOKED"; }
 }
 class LivePairingRepository implements PairingRepository {
-  async getActiveCode() { return null; }
-  async createCode(screenId: string) { const response = await fetch(`/api/admin/screens/${screenId}/pairing-code`, { method: "POST" }); const payload = await response.json().catch(() => null); if (!response.ok) throw new Error(payload?.error?.message || "Unable to generate pairing code"); return payload.data as PairingCode; }
-  async revokeCode() { return; }
+  async getActiveCode(screenId: string) { const response = await fetch(`/api/admin/screens/${screenId}/pairing-code`, { cache: "no-store" }); const payload = await response.json().catch(() => null); if (!response.ok) throw new Error(payload?.error?.message || "Unable to reveal recovery code"); return payload?.data === null ? null : parsePairingResponse(payload, screenId); }
+  async createCode(screenId: string) { const response = await fetch(`/api/admin/screens/${screenId}/pairing-code`, { method: "POST" }); const payload = await response.json().catch(() => null); if (!response.ok) throw new Error(payload?.error?.message || "Unable to load recovery code"); return parsePairingResponse(payload, screenId); }
+  async revokeCode(code: string, screenId?: string) { if (!screenId) return; const response = await fetch(`/api/admin/screens/${screenId}/pairing-code`, { method: "DELETE" }); if (!response.ok) throw new Error("Unable to revoke recovery code"); void code; }
 }
 class MockCommandRepository implements DeviceCommandRepository { async createCommand(screenId: string, type: DeviceCommand["type"]) { return { id: `command-${Date.now()}`, screenId, type, status: "QUEUED" as const, createdAt: new Date().toISOString() }; } async getLatestCommand() { return null; } }
-class LiveCommandRepository implements DeviceCommandRepository { async createCommand(screenId: string, type: DeviceCommand["type"]) { const response = await fetch(`/api/admin/screens/${screenId}/commands`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ commandType: type }) }); const payload = await response.json().catch(() => null); if (!response.ok) throw new Error(payload?.error?.message || "Unable to queue display command"); const command = payload.data ?? payload; return { id: command.id, screenId, type: command.commandType as DeviceCommand["type"], status: command.status as DeviceCommand["status"], createdAt: command.createdAt }; } async getLatestCommand(screenId: string) { const response = await fetch(`/api/admin/screens/${screenId}/commands`, { cache: "no-store" }); const payload = await response.json().catch(() => null); if (!response.ok) throw new Error(payload?.error?.message || "Unable to load display commands"); const command = payload.data?.[0]; return command ? { id: command.id, screenId, type: command.commandType as DeviceCommand["type"], status: command.status as DeviceCommand["status"], createdAt: command.createdAt } : null; } }
+class LiveCommandRepository implements DeviceCommandRepository {
+  async createCommand(screenId: string, type: DeviceCommand["type"]) {
+    // Keep the key until the server confirms the request. If the response is
+    // lost, retrying the same action returns the original command instead of
+    // queuing a duplicate side effect.
+    const storageKey = `ooro-admin-command:${screenId}:${type}`;
+    let idempotencyKey = window.localStorage.getItem(storageKey);
+    if (!idempotencyKey) {
+      idempotencyKey = crypto.randomUUID();
+      window.localStorage.setItem(storageKey, idempotencyKey);
+    }
+    const response = await fetch(`/api/admin/screens/${encodeURIComponent(screenId)}/commands`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ commandType: type, idempotencyKey }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error?.message || "Unable to queue display command");
+    window.localStorage.removeItem(storageKey);
+    const command = payload.data ?? payload;
+    return { id: command.id, screenId, type: command.commandType as DeviceCommand["type"], status: command.status as DeviceCommand["status"], createdAt: command.createdAt, deliveredAt: command.deliveredAt, acknowledgedAt: command.acknowledgedAt, failedAt: command.failedAt, expiresAt: command.expiresAt, error: command.error };
+  }
+  async getLatestCommand(screenId: string) {
+    const response = await fetch(`/api/admin/screens/${encodeURIComponent(screenId)}/commands`, { cache: "no-store" });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error?.message || "Unable to load display commands");
+    const command = payload.data?.[0];
+    return command ? { id: command.id, screenId, type: command.commandType as DeviceCommand["type"], status: command.status as DeviceCommand["status"], createdAt: command.createdAt, deliveredAt: command.deliveredAt, acknowledgedAt: command.acknowledgedAt, failedAt: command.failedAt, cancelledAt: command.cancelledAt, expiresAt: command.expiresAt, error: command.error } : null;
+  }
+}
 
 export const screenRepository: ScreenRepository = isMockDeviceData ? new MockScreenRepository() : new LiveScreenRepository();
 export const deviceHealthRepository: DeviceHealthRepository = isMockDeviceData ? new MockDeviceHealthRepository() : new LiveDeviceHealthRepository();

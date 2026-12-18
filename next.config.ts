@@ -1,3 +1,4 @@
+import { seoRedirects } from "./src/lib/seo/redirects";
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
@@ -9,9 +10,10 @@ const nextConfig: NextConfig = {
   experimental: { cssChunking: false },
   async redirects() {
     return [
+      ...seoRedirects(),
       { source: "/cities", destination: "/#cities", permanent: false },
       { source: "/network", destination: "/#network", permanent: false },
-      ...["ooro.media", "www.ooro.media", "ooro.network", "www.ooro.network", "ooro.digital", "www.ooro.digital", "oroo.tech", "www.oroo.tech"].map(host => ({
+      ...["www.theooro.com", "ooro.media", "www.ooro.media", "ooro.network", "www.ooro.network", "ooro.digital", "www.ooro.digital", "oroo.tech", "www.oroo.tech"].map(host => ({
         source: "/:path*",
         has: [{ type: "host" as const, value: host }],
         destination: "https://theooro.com/:path*",

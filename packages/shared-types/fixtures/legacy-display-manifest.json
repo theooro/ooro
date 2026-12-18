@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "screenId": "fixture-screen",
+  "timezone": "UTC",
+  "layout": "FOUR_ZONE",
+  "items": [{ "id": "legacy-creative", "campaignId": "legacy-campaign", "creativeId": "legacy-creative", "assetId": "legacy-asset", "type": "image", "url": "https://assets.example.invalid/legacy.png", "checksum": null, "durationSeconds": 10, "priority": 1, "offer": { "brandName": "Legacy brand" } }]
+}

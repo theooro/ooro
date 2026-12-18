@@ -408,6 +408,8 @@ model Display {
   vehicle                   Vehicle?                    @relation(fields: [vehicleId], references: [id])
   deviceTokenHash           String?                     @unique
   state                     String                      @default("UNPAIRED")
+  pairingStatus             String                      @default("UNPAIRED")
+  pairedAt                  DateTime?
   appVersion                String?
   manifestVersion           Int?
   lastLatitude              Float?
@@ -428,9 +430,12 @@ model Display {
   batteryLevel              Int?
   chargingState             String?
   lastNetworkType           String?
+  supportsSponsoredSlot     Boolean                     @default(false)
+  supportsDeliveryQuota     Boolean                     @default(false)
   createdAt                 DateTime                    @default(now())
   updatedAt                 DateTime                    @updatedAt
   pairingCodes              DisplayPairingCode[]
+  recoveryCode              DisplayRecoveryCode?
   heartbeats                DisplayHeartbeat[]
   locationEvents            DisplayLocationEvent[]
   commands                  DisplayCommand[]
@@ -445,6 +450,7 @@ model Display {
   groups                    ScreenGroupMember[]
   tags                      String[]                    @default([])
   zoneConfig                DisplayZoneConfig?
+  sponsorSlotAuthorization  DisplaySponsorSlotAuthorization?
   deviceOsDevice            ManagedDevice?
   layoutAssignments         LayoutAssignment[]
 
@@ -482,12 +488,15 @@ model Campaign {
   pricingSnapshot         Json?
   deliveryTier            String                      @default("STANDARD")
   commercialFundingStatus String                      @default("UNFUNDED")
+  offlinePlaysPerDisplay  Int?
+  unlimitedOfflineDelivery Boolean                    @default(false)
   createdAt               DateTime                    @default(now())
   updatedAt               DateTime                    @updatedAt
   creatives               Creative[]
   schedule                AdSchedule?
   assignments             DisplayCampaignAssignment[]
   trackingLinks           CampaignTrackingLink[]
+  sponsorSlotAuthorizations DisplaySponsorSlotAuthorization[]
 
   @@index([status, startsAt, endsAt])
   @@index([agencyOrganizationId, agencyClientId, updatedAt])
@@ -495,6 +504,7 @@ model Campaign {
 
 model DisplayZoneConfig {
   id                  String   @id @default(uuid()) @db.Uuid
+  layoutType String @default("AD_NAV_OFFER")
   displayId           String   @unique @db.Uuid
   layoutContractVersion Int    @default(2)
   primaryWidthPercent Int      @default(67)
@@ -613,6 +623,7 @@ model Creative {
   type            String
   status          String                 @default("PENDING_REVIEW")
   durationSeconds Int                    @default(10)
+  deliverySlot    String?
   displayOrder    Int                    @default(0)
   brandName       String?
   promotionalText String?
@@ -623,9 +634,43 @@ model Creative {
   campaign        Campaign               @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   asset           Asset?
   trackingLinks   CampaignTrackingLink[]
+  sponsorSlotAuthorizations DisplaySponsorSlotAuthorization[]
+  sourceSubmission CreativeSubmission?
+
 
   @@index([campaignId, status])
 }
+
+model CreativeSubmission {
+  id              String       @id @default(uuid()) @db.Uuid
+  organizationId  String       @db.Uuid
+  submitterUserId String       @db.Uuid
+  submitterEmail  String
+  fileName        String
+  type            String
+  status          String       @default("PENDING_REVIEW")
+  storageKey      String
+  url             String
+  checksum        String
+  mimeType        String
+  sizeBytes       BigInt
+  width           Int?
+  height          Int?
+  durationSeconds Int?
+  reviewerId      String?
+  reviewerRole    String?
+  reviewNotes     String?
+  reviewedAt      DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  scheduledCreativeId String?   @unique @db.Uuid
+  scheduledCreative Creative? @relation(fields: [scheduledCreativeId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, status, createdAt])
+  @@index([submitterUserId, createdAt])
+}
+
 
 model CampaignTrackingLink {
   id             String    @id @default(uuid()) @db.Uuid
@@ -682,6 +727,10 @@ model DisplayCampaignAssignment {
   displayId  String   @db.Uuid
   campaignId String   @db.Uuid
   active     Boolean  @default(true)
+  offlinePlaysAuthorized Int?
+  offlinePlaysConsumed Int @default(0)
+  unlimitedOfflineAuthorized Boolean @default(false)
+  offlineQuotaRevision Int @default(1)
   createdAt  DateTime @default(now())
   display    Display  @relation(fields: [displayId], references: [id], onDelete: Cascade)
   campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
@@ -689,6 +738,23 @@ model DisplayCampaignAssignment {
   @@unique([displayId, campaignId])
   @@index([displayId, active])
 }
+
+model DisplaySponsorSlotAuthorization {
+  id             String   @id @default(uuid()) @db.Uuid
+  displayId      String   @unique @db.Uuid
+  campaignId     String   @db.Uuid
+  creativeId     String   @db.Uuid
+  contractVersion Int    @default(1)
+  slotId         String   @default("V3_SPONSOR")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  display        Display  @relation(fields: [displayId], references: [id], onDelete: Cascade)
+  campaign       Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  creative       Creative @relation(fields: [creativeId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId, creativeId])
+}
+
 
 model GuestCampaignOrder {
   id                     String    @id @default(uuid()) @db.Uuid
@@ -809,6 +875,7 @@ model DisplayPairingCode {
   displayId  String    @db.Uuid
   codeHash   String    @unique
   codeLast4  String
+  purpose    String    @default("SCREEN_PLAYER")
   expiresAt  DateTime
   consumedAt DateTime?
   revokedAt  DateTime?
@@ -816,6 +883,29 @@ model DisplayPairingCode {
   display    Display   @relation(fields: [displayId], references: [id], onDelete: Cascade)
 
   @@index([displayId, expiresAt])
+  @@index([displayId, purpose, expiresAt])
+}
+
+model DisplayRecoveryCode {
+  id             String   @id @default(uuid()) @db.Uuid
+  displayId      String   @unique @db.Uuid
+  codeHash       String   @unique
+  encryptedCode  String
+  codeLast4      String
+  rotatedAt      DateTime @default(now())
+  revokedAt      DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  display        Display  @relation(fields: [displayId], references: [id], onDelete: Cascade)
+}
+
+model PairingAttemptBucket {
+  key          String   @id
+  attempts     Int      @default(0)
+  windowStart  DateTime
+  blockedUntil DateTime?
+  updatedAt    DateTime @updatedAt
+
 }
 
 model DisplayHeartbeat {
@@ -830,6 +920,8 @@ model DisplayHeartbeat {
   networkType        String?
   networkConnected   Boolean?
   manifestVersion    Int?
+  activeLayout       String?
+  layoutContractVersion Int?
   currentCreativeId  String?
   playbackState      String?
   screenState        String?
@@ -875,16 +967,20 @@ model DisplayCommand {
   id             String    @id @default(uuid()) @db.Uuid
   displayId      String    @db.Uuid
   commandType    String
+  idempotencyKey String?
+
   payload        Json?
   status         String    @default("QUEUED")
   createdAt      DateTime  @default(now())
   deliveredAt    DateTime?
   acknowledgedAt DateTime?
   failedAt       DateTime?
+  cancelledAt    DateTime?
   expiresAt      DateTime?
   error          String?
   display        Display   @relation(fields: [displayId], references: [id], onDelete: Cascade)
 
+  @@unique([displayId, idempotencyKey])
   @@index([displayId, status])
 }
 
@@ -1095,6 +1191,7 @@ model ProofOfPlay {
   playerVersion      String?
   slot               String           @default("MAIN")
   playbackCompleted  Boolean
+  timingVerified    Boolean          @default(true)
   status             String           @default("PENDING")
   invalidReason      String?
   displayHeartbeatId String?
@@ -1601,6 +1698,7 @@ model Organization {
   pricingOverrides     OrganizationPricingOverride[]
   agencyProfile        AgencyProfile?
   agencyClients        AgencyClient[]                @relation("AgencyOrganization")
+  creativeSubmissions CreativeSubmission[]
 
   @@index([type, verificationStatus, updatedAt])
 }
@@ -1653,6 +1751,7 @@ model PricingPlan {
   commitmentMonths Int?
   autoDayRate      Int?
   impressionRate   Int?
+  deliveryTier     String                        @default("STANDARD")
   isPublic         Boolean                       @default(false)
   active           Boolean                       @default(true)
   createdAt        DateTime                      @default(now())
@@ -1766,4 +1865,140 @@ model InventoryAllocation {
 
   @@unique([screenId, date, slot])
   @@index([campaignId, date, status])
+}
+
+
+model CompanyAsset {
+  id                String   @id @default(uuid()) @db.Uuid
+  assetCode         String   @unique
+  title             String
+  kind              String   @default("DISPLAY")
+  status            String   @default("DOCUMENTS_PENDING")
+  ownershipStatus   String   @default("UNVERIFIED")
+  legalEntityName   String   @default("ANOK Private Limited")
+  serialNumber      String?
+  deviceId          String?
+  acquisitionCostPaise Int?
+  notes             String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  documents         AssetDocument[]
+  events            AssetEvent[]
+}
+
+model AssetDocument {
+  id               String   @id @default(uuid()) @db.Uuid
+  assetId          String   @db.Uuid
+  type             String
+  objectKey        String   @unique
+  filename         String
+  contentType      String
+  sizeBytes        Int
+  uploadedById     String   @db.Uuid
+  createdAt        DateTime @default(now())
+  asset            CompanyAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  @@index([assetId])
+}
+
+model AssetEvent {
+  id               String   @id @default(uuid()) @db.Uuid
+  assetId          String   @db.Uuid
+  actorId          String?  @db.Uuid
+  action           String
+  createdAt        DateTime @default(now())
+  asset            CompanyAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  @@index([assetId, createdAt])
+}
+
+
+model PartnerOrganization {
+  id String @id @default(uuid()) @db.Uuid
+  name String
+  status String @default("ACTIVE")
+  createdAt DateTime @default(now())
+  clients PartnerClientCredential[]
+  events PartnerEventReceipt[]
+  subscriptions PartnerWebhookSubscription[]
+  deliveries PartnerWebhookDelivery[]
+  campaigns PartnerCampaignSubmission[]
+  @@index([status, createdAt])
+}
+model PartnerClientCredential {
+  id String @id @default(uuid()) @db.Uuid
+  clientId String @unique
+  partnerId String @db.Uuid
+  environment String
+  secretHash String
+  scopes String[]
+  expiresAt DateTime?
+  revokedAt DateTime?
+  rotatedFromId String? @db.Uuid
+  createdAt DateTime @default(now())
+  partner PartnerOrganization @relation(fields:[partnerId], references:[id], onDelete:Restrict)
+  @@index([partnerId, environment, revokedAt])
+}
+model PartnerEventReceipt {
+  id String @id @default(uuid()) @db.Uuid
+  partnerId String @db.Uuid
+  environment String
+  eventId String
+  payloadHash String
+  eventType String
+  occurredAt DateTime
+  requestId String
+  receivedAt DateTime @default(now())
+  partner PartnerOrganization @relation(fields:[partnerId], references:[id], onDelete:Restrict)
+  @@unique([partnerId, environment, eventId])
+  @@index([partnerId, environment, receivedAt])
+}
+model PartnerWebhookSubscription {
+  id String @id @default(uuid()) @db.Uuid
+  partnerId String @db.Uuid
+  environment String
+  endpointUrl String
+  encryptedSecret String
+  eventTypes String[]
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  partner PartnerOrganization @relation(fields:[partnerId], references:[id], onDelete:Restrict)
+  deliveries PartnerWebhookDelivery[]
+  @@index([partnerId, environment, active])
+}
+model PartnerWebhookDelivery {
+  id String @id @default(uuid()) @db.Uuid
+  partnerId String @db.Uuid
+  subscriptionId String @db.Uuid
+  environment String
+  eventId String
+  eventType String
+  body Json
+  status String @default("PENDING")
+  attempts Int @default(0)
+  replayCount Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  claimedAt DateTime?
+  lastStatusCode Int?
+  lastErrorCode String?
+  deliveredAt DateTime?
+  createdAt DateTime @default(now())
+  partner PartnerOrganization @relation(fields:[partnerId], references:[id], onDelete:Restrict)
+  subscription PartnerWebhookSubscription @relation(fields:[subscriptionId], references:[id], onDelete:Restrict)
+  @@unique([subscriptionId, environment, eventId])
+  @@index([status, nextAttemptAt])
+  @@index([partnerId, environment, createdAt])
+}
+model PartnerCampaignSubmission {
+  id String @id @default(uuid()) @db.Uuid
+  partnerId String @db.Uuid
+  environment String
+  idempotencyKey String
+  campaignId String? @db.Uuid
+  status String @default("DRAFT")
+  payload Json
+  createdAt DateTime @default(now())
+  partner PartnerOrganization @relation(fields:[partnerId], references:[id], onDelete:Restrict)
+  @@unique([campaignId])
+  @@unique([partnerId, environment, idempotencyKey])
+  @@index([partnerId, environment, status, createdAt])
 }

@@ -2,6 +2,8 @@ package com.ooro.screenplayer
 
 import com.ooro.screenplayer.player.downloadVerifiedAsset
 import com.ooro.screenplayer.player.sha256
+import com.ooro.screenplayer.model.CreativeType
+import com.ooro.screenplayer.model.ManifestItem
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -9,6 +11,18 @@ import java.net.InetAddress
 import java.net.ServerSocket
 
 class AssetDownloadTest {
+    @Test fun cacheIdentityUsesContentHashAndRejectsMissingChecksum() {
+        val hash = "a".repeat(64)
+        val first = ManifestItem("item-a", "c", "cr-a", CreativeType.IMAGE, "https://assets.test/a.png", hash, 10, 0, null, null, emptySet(), null, null)
+        val sameBytes = first.copy(id = "item-b", creativeId = "cr-b")
+        val changedBytes = first.copy(checksum = "b".repeat(64))
+        assertEquals(first.contentCacheName(), sameBytes.contentCacheName())
+        assertNotEquals(first.contentCacheName(), changedBytes.contentCacheName())
+        val directory = kotlin.io.path.createTempDirectory("ooro-no-checksum-").toFile()
+        try { assertFails { downloadVerifiedAsset("https://assets.test/asset", File(directory, "x.part"), File(directory, "x"), null) } }
+        finally { directory.deleteRecursively() }
+    }
+
     @Test fun downloadHandlesSuccess404NetworkFailureAndChecksumMismatchWithoutDestroyingLkg() {
         val directory = kotlin.io.path.createTempDirectory("ooro-download-").toFile()
         val target = File(directory, "asset")

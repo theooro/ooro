@@ -1,13 +1,14 @@
 import type { Metadata } from "next";
 import { siteUrl } from "@/lib/site";
 import "./globals.css";
+import { organizationGraph, serializeJsonLd } from "@/src/lib/seo/schema-factory";
 
 const siteName = "OORO";
-const siteDescription = "OORO is a smart mobility advertising network that helps brands reach people in the real world through digital displays on moving vehicles, starting in Bengaluru, Karnataka, India.";
+const siteDescription = "OORO is an advertising technology company building a digital advertising network inside auto-rickshaws, starting in Bengaluru, India. OORO helps businesses showcase their brands to passengers through connected digital displays and is developing software to manage and measure offline advertising campaigns.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
-  icons: { icon: "/favicon-32.png", shortcut: "/favicon-32.png", apple: "/apple-touch-icon.png" },
+  icons: { icon: [{ url: "/favicon.ico" }, { url: "/favicon-32.png", sizes: "32x32", type: "image/png" }], shortcut: "/favicon.ico", apple: "/apple-touch-icon.png" },
   title: { default: "OORO | Digital advertising in autos and cabs in Bengaluru", template: "%s | OORO" },
   description: siteDescription,
   publisher: "OORO",
@@ -20,9 +21,10 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   const structuredData = {
     "@context": "https://schema.org",
     "@graph": [
-      { "@type": "Organization", "@id": `${siteUrl}/#organization`, name: siteName, alternateName: ["Ooro", "Ooro mobility", "OORO advertising"], url: siteUrl, logo: `${siteUrl}/ooro-mark-3d.png`, description: siteDescription, areaServed: { "@type": "City", name: "Bengaluru" } },
+      ...organizationGraph(),
+
       { "@type": "WebSite", "@id": `${siteUrl}/#website`, url: siteUrl, name: siteName, alternateName: "Ooro", description: siteDescription, publisher: { "@id": `${siteUrl}/#organization` }, inLanguage: "en-IN" },
     ],
   };
-  return <html lang="en"><body>{children}<script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }}/></body></html>;
+  return <html lang="en"><body>{children}<script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(structuredData) }}/></body></html>;
 }

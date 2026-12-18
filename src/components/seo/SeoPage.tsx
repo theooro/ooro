@@ -1,0 +1,7 @@
+import Link from "next/link";
+import { PublicPage } from "@/components/marketing/public-page";
+import { pageGraph, serializeJsonLd, type Faq } from "@/src/lib/seo/schema-factory";
+export function SeoPage({ path, title, description, eyebrow, faqs = [], children, graph }: { path: string; title: string; description: string; eyebrow: string; faqs?: readonly Faq[]; children: React.ReactNode; graph?: ReturnType<typeof pageGraph> }) {
+  const data = graph ?? pageGraph({ path, title, description, crumbs: [{ name: title, path }], faqs });
+  return <PublicPage eyebrow={eyebrow} title={title} description={description}><div className="container-ooro pt-8"><nav aria-label="Breadcrumb"><ol className="flex flex-wrap gap-x-2 gap-y-3 text-sm"><li><Link className="underline" href="/">Home</Link></li><li aria-hidden="true">/</li><li aria-current="page">{title}</li></ol></nav></div>{children}{faqs.length > 0 && <section className="container-ooro py-14"><h2 className="text-2xl font-semibold">Questions before you plan</h2><div className="mt-6 max-w-4xl divide-y divide-black/15 border-y border-black/15">{faqs.map(faq => <details className="py-5" key={faq.question}><summary className="min-h-11 cursor-pointer text-base font-semibold focus-visible:outline-2 focus-visible:outline-offset-4">{faq.question}</summary><p className="mt-3 text-base leading-7 text-neutral-700">{faq.answer}</p></details>)}</div></section>}<script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(data) }} /></PublicPage>;
+}

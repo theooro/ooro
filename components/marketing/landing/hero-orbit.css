@@ -1,0 +1,9 @@
+/* The existing hero geometry is unchanged. All new pixels stay behind its media. */
+.orbit-passenger-view { isolation:isolate; }
+.hero-orbit { position:absolute; inset:0; overflow:hidden; contain:strict; z-index:0; pointer-events:none; }
+.hero-orbit canvas { position:absolute; inset:0; display:block; width:100%; height:100%; opacity:0; pointer-events:none; }
+.hero-orbit .hero-orbit-fallback { inset:6% 8%; box-shadow:none; }
+.hero-orbit[data-state="ready"] canvas,.hero-orbit[data-state="paused"] canvas { opacity:1; }
+.hero-orbit[data-state="ready"] .hero-orbit-fallback,.hero-orbit[data-state="paused"] .hero-orbit-fallback { opacity:0; }
+.orbit-passenger-view>.orbit-passenger-photo,.orbit-passenger-view>.orbit-cabin-stamp,.orbit-passenger-view>figcaption { z-index:1; }
+@media(prefers-reduced-motion:reduce){.hero-orbit canvas{display:none}.hero-orbit .hero-orbit-fallback{opacity:1}}

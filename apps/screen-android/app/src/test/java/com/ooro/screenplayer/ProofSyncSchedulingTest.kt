@@ -9,6 +9,8 @@ import com.ooro.screenplayer.sync.classifyProofRows
 import com.ooro.screenplayer.sync.shouldContinueStaleProofScan
 import com.ooro.screenplayer.sync.shouldRetryProofBatch
 import com.ooro.screenplayer.sync.shouldRunWorkerNetworkCheck
+import com.ooro.screenplayer.sync.recordProofThenSchedule
+import kotlinx.coroutines.runBlocking
 
 class ProofSyncSchedulingTest {
     @Test fun heartbeatDoesNotStartRedundantWorkerWhenQueueIsEmpty() {
@@ -19,6 +21,27 @@ class ProofSyncSchedulingTest {
     @Test fun heartbeatSchedulesWorkerWhenProofsArePending() {
         assertTrue(shouldEnqueueProofSync(1))
         assertTrue(shouldEnqueueProofSync(12))
+    }
+
+    @Test fun playbackProofSchedulesOnlyAfterTheDurableInsertCompletes() = runBlocking {
+        var recorded = false
+        var scheduled = false
+        recordProofThenSchedule(
+            record = { recorded = true },
+            schedule = { assertTrue(recorded); scheduled = true },
+        )
+        assertTrue(scheduled)
+    }
+
+    @Test fun failedProofInsertDoesNotScheduleAnEmptyOrPrematureWorker() = runBlocking {
+        var scheduled = false
+        runCatching {
+            recordProofThenSchedule(
+                record = { error("database insert failed") },
+                schedule = { scheduled = true },
+            )
+        }
+        assertFalse(scheduled)
     }
 
     @Test fun emptyOneTimeWorkerSkipsDuplicateHeartbeatButPeriodicWorkerStillRuns() {
