@@ -133,8 +133,9 @@ test("studio renderer retains its controls while resizing and caps mobile pixel 
   expect(desktopRatio).toBeLessThanOrEqual(1.51);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => page.locator("canvas").evaluate(element => { const canvas = element as HTMLCanvasElement; return canvas.width / canvas.getBoundingClientRect().width; })).toBeLessThanOrEqual(1.21);
+  const passengerScreenView = page.locator(".studio-view-dock button[aria-pressed=true]");
   await page.getByRole("button", { name: "Passenger screen", exact: true }).click();
-  await expect(page.locator(".studio-view-dock button[aria-pressed=true]")).toHaveText("Passenger screen");
+  await expect(passengerScreenView).toHaveAttribute("aria-label", "Passenger screen");
   expect(errors).toEqual([]);
 });
 
