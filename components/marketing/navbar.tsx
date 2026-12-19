@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { ArrowUpRight, Menu, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Brand } from "../brand";
+import { ThemeSelector } from "../themes/selector";
 
 const links = [["Bengaluru advertising", "/digital-advertising-bengaluru"], ["How it works", "/how-it-works"], ["For brands", "/for-brands"], ["Guides", "/guides"], ["Coverage", "/coverage"]] as const;
 
@@ -64,6 +65,7 @@ export function Navbar({ homepage = false }: { homepage?: boolean }) {
           {label}
         </Link>)}
       </nav>
+      <ThemeSelector />
       <div className="hidden items-center gap-3 lg:flex">
         <Link href="/login" className="px-4 py-2.5 text-[13px] font-medium text-neutral-300 transition hover:text-white focus-visible:outline-2 focus-visible:outline-[#dfff00]">Log in</Link>
         <Link href="/advertise" className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#dfff00] px-5 py-2.5 text-[13px] font-semibold text-black transition hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#dfff00]">Plan a campaign <ArrowUpRight size={15} /></Link>

@@ -1,0 +1,671 @@
+.theme-picker {
+  position: relative;
+  z-index: 5;
+  flex: none;
+  font:
+    500 14px/1.3 Geist,
+    Arial,
+    sans-serif;
+}
+.theme-picker.theme-picker button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  cursor: pointer;
+  border-radius: 24px;
+  color: inherit;
+}
+.theme-picker.theme-picker > button {
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+}
+.theme-picker .theme-panel {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: min(316px, 94vw);
+  background: #171917;
+  color: #fff;
+  border: 1px solid #585a53;
+  border-radius: 20px;
+  box-shadow: 0 14px 38px #0003;
+  padding: 4px 12px 14px;
+  max-height: calc(100dvh - 110px);
+  overflow: auto;
+}
+.ooro-app-shell .theme-panel {
+  left: 0;
+}
+.theme-panel > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.theme-panel [role="menu"] {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.theme-picker .theme-panel [role="menuitemradio"] {
+  flex-wrap: wrap;
+  padding: 8px 4px;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  font-size: 13px;
+}
+.theme-picker .theme-panel [aria-checked="true"] {
+  border-color: #c3fc59;
+}
+.theme-picker.theme-picker button:hover {
+  background: #8883;
+}
+.theme-picker.theme-picker button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+.theme-panel i {
+  width: 100%;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+}
+.sample-light {
+  background: #f7f7f4;
+  color: #111;
+}
+.sample-dark {
+  background: #050505;
+  color: #c3fc59;
+}
+.sample-sketch {
+  background: repeating-linear-gradient(-45deg, #faf6ec 0 7px, #dddbcf 8px);
+  color: #23251d;
+}
+.sample-creative {
+  background: radial-gradient(ellipse at bottom, #535e41, #070907);
+  color: #c3fc59;
+}
+.ooro-motion .nav .actions {
+  gap: clamp(7px, 1.2vw, 20px);
+}
+@media (max-width: 1250px) {
+  .theme-picker > button span {
+    display: none;
+  }
+  .theme-picker.theme-picker > button {
+    padding: 0;
+  }
+}
+@media (max-width: 860px) {
+  .theme-picker {
+    position: static;
+  }
+  .theme-picker .theme-panel {
+    position: fixed;
+    top: 74px;
+    right: 3vw;
+    left: auto;
+  }
+  .ooro-app-shell .theme-panel {
+    left: 3vw;
+  }
+}
+@media (max-width: 450px) {
+  .ooro-motion .nav .actions {
+    gap: 4px;
+  }
+  .ooro-motion .nav .actions .pill {
+    padding-inline: 9px;
+  }
+  .ooro-motion .nav .actions .icon {
+    display: none;
+  }
+}
+@media (max-width: 360px) {
+  .ooro-motion .nav .actions .pill {
+    padding-inline: 5px;
+    font-size: 10px;
+  }
+}
+html[data-theme="sketch"] .ooro-motion.ooro-motion {
+  --base: #f8f6ef;
+  --white: #171914;
+  --sub: #484b43;
+  --dim: #585c50;
+  --panel: #fffef9;
+  --line: #17191455;
+  --ink: #344d0a;
+}
+html[data-theme="creative"] .ooro-motion {
+  --base: #0b0d0c;
+  --white: #f5f6f2;
+  --sub: #b4bab2;
+  --panel: #1a1e1a;
+}
+html[data-theme="sketch"]
+  :is(.hero, #page-content, .ooro-app-shell:not(.ooro-admin) main) {
+  background-color: #f8f6ef;
+  background-image: radial-gradient(#17191421 0.7px, transparent 0.9px);
+  background-size: 17px 17px;
+}
+html[data-theme="sketch"]
+  :is(
+    .pill,
+    .trio article,
+    .lab,
+    .area-list,
+    .story-tabs,
+    .container-ooro article,
+    form input:not([type="range"]),
+    form select,
+    form textarea
+  ) {
+  border: 1px solid #262821;
+  box-shadow: 3px 3px #272a22;
+  border-radius: 5px;
+}
+html[data-theme="sketch"] .ooro-motion .pill:not(.outline) {
+  color: #101510;
+  background: var(--lime);
+}
+html[data-theme="sketch"] .ooro-motion :is(.vehicle, .field) {
+  outline: 4px double #797a72;
+  outline-offset: 3px;
+}
+html[data-theme="creative"]
+  :is(.hero, main:has(#page-content) > div:first-of-type) {
+  background:
+    radial-gradient(ellipse at 76% 40%, #30362f, transparent 46%), #0b0d0c;
+}
+html[data-theme="creative"] :is(.ooro-motion h1, .container-ooro h1) {
+  text-shadow:
+    0 1px #777,
+    0 3px #434641,
+    0 6px 12px #0005;
+}
+html[data-theme="creative"]
+  :is(.pill, .lab, .trio article, .container-ooro article) {
+  box-shadow:
+    inset 0 1px 1px #fff4,
+    0 4px 0 #0006,
+    0 12px 30px #0002;
+}
+html[data-theme="creative"]
+  :is(#page-content, .ooro-app-shell:not(.ooro-admin) main) {
+  background: #151816;
+  color: #f5f6f2;
+}
+html[data-theme="creative"]
+  :is(#page-content, .ooro-app-shell:not(.ooro-admin) main)
+  :is(.bg-white, input, select, textarea) {
+  background: #202420;
+  color: #fff;
+  border-color: #777;
+}
+html[data-theme="creative"]
+  :is(#page-content, .ooro-app-shell:not(.ooro-admin) main)
+  :is(
+    .text-neutral-700,
+    .text-neutral-600,
+    .text-neutral-500,
+    .text-neutral-800,
+    .text-neutral-900
+  ) {
+  color: #d4d9d1;
+}
+html:is([data-theme="creative"], [data-theme="sketch"])
+  .ooro-motion
+  :is(.art, .motion) {
+  display: none;
+}
+html:is([data-theme="creative"], [data-theme="sketch"]) .ooro-motion .stage {
+  min-height: max(100svh, min(56vw, 950px), 730px);
+}
+html:is([data-theme="creative"], [data-theme="sketch"])
+  :is(.ooro-motion, main:has(#page-content))
+  footer:before,
+html[data-theme="sketch"] .mapScene:after {
+  content: "";
+  display: block;
+  width: 100%;
+  aspect-ratio: 9;
+  background: url(/ooro-street.svg) repeat-x center bottom/auto 100%;
+  pointer-events: none;
+}
+html[data-theme="sketch"] .mapScene:after {
+  position: absolute;
+  bottom: 0;
+}
+html[data-theme="sketch"] .ooro-motion footer:before {
+  filter: brightness(0.32);
+}
+.ooro-motion .creative-show {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 49%;
+  text-align: center;
+  font-size: 14px;
+}
+.ooro-motion .vehicle-window,
+.drawing-box {
+  position: relative;
+  aspect-ratio: 1.6;
+  width: 100%;
+}
+.drawing {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.ooro-motion .drawing-box > canvas {
+  position: absolute;
+  left: 40.7%;
+  top: 32.1%;
+  width: 16%;
+  aspect-ratio: 16/9;
+}
+.ooro-motion .angle1 > canvas {
+  left: 23.4%;
+  top: 23.1%;
+  width: 53.2%;
+}
+.ooro-motion .angle2 > canvas {
+  left: 6%;
+  top: 10%;
+  width: 88%;
+}
+.showroom {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  touch-action: pan-y;
+  cursor: grab;
+}
+.vehicle-window.live .drawing-box {
+  visibility: hidden;
+}
+.enlarge {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 25%;
+  border: 3px solid #20201e;
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: 0 6px 12px #0003;
+}
+.vehicle-window:has(.angle1, .angle2) .enlarge {
+  visibility: hidden;
+}
+.spark {
+  display: none;
+}
+.ooro-motion :is(.view-row, .art-controls) {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin: 10px auto;
+}
+.ooro-motion
+  :is(.view-row, .art-controls, .lab)
+  :is(button, select, .choose-art, a:not(.pill)),
+.lab summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--white);
+  background: var(--panel);
+  font:
+    500 14px Geist,
+    Arial,
+    sans-serif;
+  cursor: pointer;
+}
+.ooro-motion
+  :is(.creative-show, .lab)
+  :is(button:hover, .choose-art:focus-within, a:hover) {
+  outline: 2px solid currentColor;
+}
+.ooro-motion
+  :is(.view-row, .art-controls, .comparison)
+  button[aria-pressed="true"] {
+  background: var(--lime);
+  color: #151816;
+}
+.ooro-motion .view-row button {
+  min-width: 44px;
+}
+.ooro-motion :is(.creative-show, .lab) p {
+  font-size: 14px;
+  color: var(--sub);
+}
+.ooro-motion .art-controls select {
+  margin-left: 4px;
+  max-width: 55vw;
+}
+#creative-lab {
+  scroll-margin-top: 120px;
+}
+.ooro-motion .lab {
+  text-align: center;
+  padding: clamp(12px, 3vw, 44px);
+  background: var(--panel);
+  margin: 0 0 50px;
+  border: 1px solid var(--line);
+}
+.lab .choose-art {
+  position: relative;
+  overflow: hidden;
+}
+.choose-art input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+  width: 100%;
+}
+.ooro-motion .lab h3 {
+  font-size: clamp(24px, 4vw, 54px);
+  margin: 18px auto;
+}
+.ooro-motion .lab :is(.storyboard, .comparison) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  margin: 32px 0;
+}
+.ooro-motion .lab .comparison {
+  grid-template-columns: 1fr 1fr;
+}
+.ooro-motion .comparison button {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  min-width: 0;
+}
+.ooro-motion .lab figcaption {
+  position: static;
+  display: block;
+  color: inherit;
+  padding: 10px 0;
+  background: none;
+  font: 14px var(--mono);
+}
+.pencil {
+  filter: grayscale(1) sepia(0.25);
+  opacity: 0.85;
+}
+.lab .phone {
+  max-width: 300px;
+  margin: 20px auto;
+  padding: 24px;
+  border: 5px solid currentColor;
+  border-radius: 28px;
+}
+.lab .phone strong {
+  display: block;
+  margin: 18px 0;
+}
+@media (max-width: 1060px) {
+  .ooro-motion .view-row button {
+    padding: 5px;
+    font-size: 12px;
+  }
+  .ooro-motion .view-row {
+    gap: 4px;
+  }
+}
+@media (max-width: 740px), (max-aspect-ratio: 4/5) and (max-width: 1040px) {
+  .ooro-motion .creative-show {
+    position: relative;
+    grid-row: 2;
+    inset: auto;
+    transform: none;
+    width: 100%;
+    max-width: 550px;
+    margin: 10px auto;
+  }
+  .ooro-motion .lab :is(.storyboard, .comparison) {
+    grid-template-columns: 1fr;
+  }
+  .ooro-motion .lab .comparison [aria-pressed="false"] canvas {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-theme="sketch"] .creative-show .trace {
+    stroke-dasharray: 1;
+    animation: trace 0.55s both;
+  }
+  @keyframes trace {
+    from {
+      stroke-dashoffset: 1;
+    }
+  }
+  [data-theme="sketch"] .creative-show .drawing-box canvas {
+    animation: print-ad 0.25s 0.5s both;
+  }
+  @keyframes print-ad {
+    from {
+      opacity: 0;
+    }
+  }
+}
+
+.ooro-motion .watch-art {
+  display: none;
+}
+.ooro-motion .demo-screen[data-art="0"] .watch-art {
+  position: absolute;
+  inset: 0;
+  display: block;
+  background: #0b0d0c;
+}
+.watch-art span {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  padding: 2px 5px;
+  color: white;
+  background: #101010;
+  font-size: clamp(10px, 2.5cqw, 14px);
+}
+html[data-theme="sketch"] .mapScene {
+  background: #edeadf;
+}
+html[data-theme="sketch"]
+  .roads
+  :is(path[fill="#191b1a"], rect[fill="#191b1a"]) {
+  fill: #edeadf;
+}
+html[data-theme="sketch"] .roads path[fill="#242e2b"] {
+  fill: #c0d4b7;
+}
+html[data-theme="sketch"] .roads .route {
+  stroke: #4b652c;
+}
+html[data-theme="sketch"] .mapScene:after {
+  filter: brightness(0.48);
+  bottom: 15%;
+  z-index: -1;
+}
+html[data-theme="sketch"] .map .spread {
+  background: #282e27;
+  color: white;
+}
+html[data-theme="creative"] .mapScene {
+  box-shadow: inset 0 0 45px black;
+}
+html[data-theme="creative"] .pin span {
+  box-shadow:
+    0 4px #111,
+    0 9px 16px #0008;
+}
+html[data-theme="sketch"] .ooro-motion .drawing-box .drawing {
+  background: transparent;
+}
+@media (max-width: 480px) {
+  .ooro-motion .view-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) 44px;
+  }
+  .ooro-motion .view-row button:last-child {
+    grid-area: 1/3/3/4;
+    height: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ooro-motion .creative-show *,
+  .ooro-motion .lab * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+html[data-theme="creative"]
+  :is(#page-content, .ooro-app-shell:not(.ooro-admin) main)
+  button.bg-white.text-black {
+  background: #f5f6f2;
+  color: #151816;
+}
+html[data-theme="creative"]
+  :is(#page-content, .ooro-app-shell:not(.ooro-admin) main)
+  :is(input, select, textarea) {
+  color-scheme: dark;
+}
+html[data-theme="sketch"] .mapScene:after {
+  z-index: 0;
+  opacity: 0.64;
+  bottom: 4%;
+}
+html[data-theme="sketch"] .mapScene .pin {
+  z-index: 1;
+}
+html[data-theme="sketch"] .area-list {
+  padding: 8px;
+}
+html[data-theme="sketch"] .ooro-motion .trace {
+  stroke: #3a4136;
+}
+.ooro-motion .lab a[href="#network"] {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  text-decoration: underline;
+}
+.ooro-motion .art-controls button {
+  min-width: 44px;
+}
+@media (min-width: 741px) and (max-width: 950px) and (min-aspect-ratio: 4/5) {
+  .ooro-motion .stage:has(.creative-show) .calls {
+    flex-wrap: wrap;
+    max-width: 39vw;
+  }
+  .ooro-motion .stage:has(.creative-show) .intro {
+    max-width: 39vw;
+  }
+}
+
+.theme-picker .theme-panel {
+  width: min(336px, 94vw);
+}
+.theme-picker .theme-panel [role="menu"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.theme-picker .theme-panel [role="menuitemradio"] {
+  min-height: 70px;
+  display: grid;
+  grid-template-columns: 52px 1fr 18px;
+  text-align: left;
+  gap: 10px;
+}
+.theme-panel [role="menuitemradio"] > span {
+  display: grid;
+  gap: 3px;
+}
+.theme-panel small {
+  font-size: 11px;
+  line-height: 1.25;
+  color: #bbc0b8;
+}
+.theme-panel i {
+  width: 48px;
+  height: 48px;
+}
+.theme-panel [role="menu"] strong {
+  grid-column: 1/-1;
+  padding-left: 8px;
+  color: #ccd0c7;
+  font-size: 13px;
+}
+.theme-picker .theme-panel [role="menuitemradio"]:nth-of-type(-n + 2) {
+  display: flex;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.theme-picker .theme-panel [role="menuitemradio"]:nth-of-type(n + 3) {
+  grid-column: 1/-1;
+  padding-inline: 10px;
+}
+.theme-panel i {
+  width: 40px;
+  height: 40px;
+}
+.theme-picker .theme-panel [aria-checked="true"] {
+  border-color: #b5d42d;
+}
+.ooro-motion .lab .storyboard {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: start;
+}
+.storyboard .art-controls {
+  grid-column: 1/-1;
+}
+.storyboard figure {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.storyboard[data-step="0"] figure:nth-of-type(1),
+.storyboard[data-step="1"] figure:nth-of-type(2),
+.storyboard[data-step="2"] figure:nth-of-type(3),
+.storyboard[data-step="3"] figure:nth-of-type(4) {
+  outline: 2px solid var(--ink);
+  background: var(--base);
+}
+.storyboard .phone {
+  padding: 8px;
+  border-width: 3px;
+  margin: 0 auto;
+}
+@media (max-width: 1000px) {
+  .ooro-motion .lab .storyboard {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .ooro-motion .lab .storyboard {
+    grid-template-columns: 1fr;
+  }
+  .storyboard figure:not([style]) {
+    display: none;
+  }
+  .storyboard[data-step="0"] figure:nth-of-type(1),
+  .storyboard[data-step="1"] figure:nth-of-type(2),
+  .storyboard[data-step="2"] figure:nth-of-type(3),
+  .storyboard[data-step="3"] figure:nth-of-type(4) {
+    display: block;
+  }
+}
