@@ -86,6 +86,8 @@ function Auto({ color, finish, zones, textures, onSelect }: Omit<ModelProps, "ve
     <ArtworkPanel zone="rear" position={[0, .99, 1.477]} size={[1.15, .56]} texture={textures.rear} enabled={zones.rear.enabled} onSelect={onSelect} />
     <ArtworkPanel zone="roof" position={[0, 2.005, .3]} rotation={[-Math.PI / 2, 0, 0]} size={[.95, 1.8]} texture={textures.roof} enabled={zones.roof.enabled} onSelect={onSelect} />
     <Tube points={[[0, .9, -.58], [0, 1.2, -.71], [-.2, 1.2, -.71], [.2, 1.2, -.71]]} radius={.018} color="#17181c" />
+    {/* Internal partition behind the driver; screen face and creative point +Z toward passengers. */}
+    <Panel name="Passenger_Screen_Partition" position={[0, 1.23, -.18]} size={[.62, .7, .045]} color="#292a2e" roughness={.8} metal={.42} />
     <Screen position={[0, 1.2, -.1]} zone={zones.screen} texture={textures.screen} onSelect={onSelect} />
   </group>;
 }
@@ -121,6 +123,8 @@ function Cab({ color, finish, zones, textures, onSelect }: Omit<ModelProps, "veh
     <Panel position={[0, 1.79, .05]} size={[.65, .2, .23]} color="#e2b928" roughness={.3} />
     <ArtworkPanel zone="roof" position={[0, 1.79, .172]} size={[.59, .14]} texture={textures.roof} enabled={zones.roof.enabled} onSelect={onSelect} />
     <ArtworkPanel zone="rear" position={[0, .75, 2.116]} size={[.94, .3]} texture={textures.rear} enabled={zones.rear.enabled} onSelect={onSelect} />
+    {/* Screen mounts to the cabin partition and faces rear passengers along +Z. */}
+    <Panel name="Passenger_Screen_Partition" position={[-.38, 1.22, -.18]} size={[.86, .72, .05]} color="#24252b" roughness={.82} metal={.38} />
     <Screen position={[-.38, 1.2, -.09]} zone={zones.screen} texture={textures.screen} onSelect={onSelect} />
   </group>;
 }

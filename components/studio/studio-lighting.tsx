@@ -1,9 +1,7 @@
 "use client";
 
 import { memo, Suspense } from "react";
-import { Environment } from "@react-three/drei/core/Environment";
-import { Lightformer } from "@react-three/drei/core/Lightformer";
-import { ContactShadows } from "@react-three/drei/core/ContactShadows";
+import { ContactShadows, Environment, Lightformer } from "@react-three/drei";
 import type { Lighting } from "./studio-config";
 
 /** One cached 1K HDRI and one-shot softbox capture; no continuous environment loop. */

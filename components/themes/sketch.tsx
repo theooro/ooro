@@ -4,7 +4,7 @@ export function Auto({ view }: { view: number }) {
   const id = useId();
   return (
     <svg
-      viewBox="0 0 720 450"
+      viewBox={view === 3 ? "280 105 150 145" : "0 0 720 450"}
       aria-hidden="true"
       className="drawing"
       stroke="#23281f"
@@ -168,8 +168,7 @@ export function Auto({ view }: { view: number }) {
           <path d="M180 203 227 148M77 196 47 159" strokeWidth="5" />
           <rect x="211" y="115" width="30" height="46" rx="9" fill="#353830" />
           <rect x="32" y="126" width="25" height="39" rx="9" />
-          {view !== 3 && (
-            <g>
+          <g>
               <path
                 d="M99 97Q121 46 197 44L490 34Q602 28 629 97L641 253 582 250 558 119 456 105 306 108 210 117Z"
                 fill={`url(#${id}roof)`}
@@ -188,15 +187,19 @@ export function Auto({ view }: { view: number }) {
                 fill="none"
                 strokeWidth="6"
               />
-            </g>
-          )}
+          </g>
           <path
             d="M310 109V290M391 106V284M310 232L391 228"
             strokeWidth="6"
             fill="none"
           />
-          <path d="M303 151H388V237H304Z" fill="#292a26" />
-          <rect x="287" y="138" width="127" height="80" rx="6" fill="#141714" />
+          {/* Side-on cutaway: show an internal metal partition, not an ad panel facing the street. */}
+          <path d="M310 151V237M388 151V237M310 151H388M310 237H388M310 191H388" fill="none" stroke="#a3a293" strokeWidth="3" />
+          <path d="M317 156V231M381 156V231" fill="none" stroke="#55584e" strokeWidth="2" />
+          {/* From outside, only the enclosure's narrow profile is visible; the screen face points to the passenger bench. */}
+          <rect x="333" y="145" width="19" height="80" rx="5" fill="#343a34" />
+          <path d="M336 154H349M336 216H349M325 160 333 160M325 209 333 209M352 160 361 160M352 209 361 209" fill="none" stroke="#9ba293" strokeWidth="2" />
+          <image href="/ooro-mark.svg" x="337" y="177" width="11" height="11" />
           <path
             className="trace"
             pathLength="1"
