@@ -280,10 +280,6 @@ html[data-theme="sketch"] .ooro-motion footer:before {
   top: 10%;
   width: 88%;
 }
-.ooro-motion .angle0 > canvas,
-.ooro-motion .angle3 > canvas {
-  display: none;
-}
 .showroom {
   position: absolute;
   inset: 0;
@@ -292,8 +288,7 @@ html[data-theme="sketch"] .ooro-motion footer:before {
   cursor: grab;
 }
 .vehicle-window.live .drawing-box {
-  /* Keep the authored poster as a true fallback under transparent WebGL. */
-  visibility: visible;
+  visibility: hidden;
 }
 .enlarge {
   position: absolute;

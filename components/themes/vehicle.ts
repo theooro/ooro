@@ -400,22 +400,8 @@ export function createAutoRickshaw(screen: T.Texture, small: boolean) {
         ],
         0.016,
       );
-    // Two metal rails bridge the internal partition to the display enclosure.
-    // The passenger-facing screen plane points toward -Z, where the bench sits.
-    for (const x of [-0.17, 0.17]) {
-      tube([[x, 1.15, 0.13], [x, 1.15, 0.045], [x, 1.15, -0.035]], 0.012, steel);
-      tube([[x, 0.96, 0.13], [x, 0.96, 0.045], [x, 0.96, -0.035]], 0.012, steel);
-      panel([0.035, 0.045, 0.018], [x, 1.15, 0.12], rubber, 0.006);
-      panel([0.035, 0.045, 0.018], [x, 0.96, 0.12], rubber, 0.006);
-    }
-    panel([0.432, 0.257, 0.043], [0, 1.054, -0.016], rubber, 0.018);
-    const mark = new T.TextureLoader().load("/ooro-mark.svg");
-    mark.colorSpace = T.SRGBColorSpace;
-    const markMaterial = new T.MeshBasicMaterial({ map: mark, transparent: true, toneMapped: false });
-    // Original mark on the driver-facing enclosure rear.
-    const rearLogo = new T.Mesh(new T.PlaneGeometry(0.068, 0.068), markMaterial);
-    rearLogo.position.set(0, 1.054, 0.006);
-    group.add(rearLogo);
+    panel([0.19, 0.145, 0.09], [0, 1.04, 0.05], steel);
+    panel([0.432, 0.257, 0.043], [0, 1.054, -0.016], rubber);
     const display = new T.Mesh(
       new T.PlaneGeometry(0.398, 0.224),
       new T.MeshBasicMaterial({ map: screen, toneMapped: false }),
@@ -423,12 +409,6 @@ export function createAutoRickshaw(screen: T.Texture, small: boolean) {
     display.rotation.y = Math.PI;
     display.position.set(0, 1.054, -0.039);
     group.add(display);
-    // The tiny logo sits on the passenger-facing lower bezel and follows the
-    // same inward-facing screen normal. It never turns toward the street.
-    const passengerLogo = new T.Mesh(new T.PlaneGeometry(0.024, 0.024), markMaterial);
-    passengerLogo.rotation.y = Math.PI;
-    passengerLogo.position.set(0, 0.936, -0.04);
-    group.add(passengerLogo);
   }
   nose();
   wheels();

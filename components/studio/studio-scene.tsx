@@ -32,16 +32,14 @@ const cameras: Record<VehicleKind, Record<View, { eye: [number, number, number];
     screen: { eye: [0, 1.24, .98], target: [0, 1.2, .351] },
     rear: { eye: [2.5, 1.5, 4.6], target: [0, 1.1, 1] },
     roof: { eye: [2.4, 4.5, 3], target: [0, 1.5, .3] },
-    // Outside side view stays on the driver-facing/back side of the mounted
-    // screen. The passenger-facing ad plane points toward +Z inside the cabin.
-    side: { eye: [4.6, 1.8, -.3], target: [0, 1, 0] },
+    side: { eye: [4.6, 1.8, .3], target: [0, 1, .4] },
   },
   cab: {
     overview: { eye: [3.8, 2.1, -4.6], target: [0, .85, 0] },
     screen: { eye: [-.38, 1.28, 1.18], target: [-.38, 1.2, .56] },
     rear: { eye: [2.7, 1.9, 5.3], target: [0, .85, 1.6] },
     roof: { eye: [2.6, 4.4, 3.6], target: [0, 1.5, 0] },
-    side: { eye: [5.5, 2.1, -.8], target: [0, .8, 0] },
+    side: { eye: [5.5, 2.1, 1.1], target: [0, .8, .2] },
   },
 };
 const pinPositions: Record<VehicleKind, Record<Placement, [number, number, number]>> = {

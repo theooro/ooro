@@ -9,9 +9,6 @@ export function mountViewer(
   const context = canvas.getContext("webgl2", {
     alpha: true,
     antialias: true,
-    // The showroom is deliberately on-demand. Preserve the last completed
-    // frame between interactions instead of clearing to black while idle.
-    preserveDrawingBuffer: true,
     failIfMajorPerformanceCaveat: true,
   });
   if (!context) throw Error("Use static view");
@@ -20,9 +17,7 @@ export function mountViewer(
     context,
     alpha: true,
     antialias: true,
-    preserveDrawingBuffer: true,
   });
-  renderer.setClearColor(0x000000, 0);
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera(32, 1.6, 0.01, 40);
   const texture = new T.CanvasTexture(ad);
@@ -41,7 +36,7 @@ export function mountViewer(
     visible = true,
     start = 0,
     view = 0,
-    angle = 0.69,
+    angle = 0,
     drag: number | undefined,
     ratio = small ? 1.15 : 1.5;
   const from = eye.clone(),
@@ -83,20 +78,15 @@ export function mountViewer(
   function move(index: number, immediate = false) {
     view = index;
     const [x, y, z, h, f] = [
-      // Nose points +Z, so this angle shows the enclosure back/edge rather
-      // than advertising toward people outside the passenger entrance.
-      [3.8 * Math.cos(angle), 1.58, 3.8 * Math.sin(angle), 0.84, 35],
-      // Rear-bench eye point, looking forward at the internal partition.
-      [0, 1.16, -0.88, 1.13, 38],
-      // Passenger-side close view of the actual mounted 16:9 display.
-      [0.12, 1.075, -0.47, 1.07, 34],
-      // Inspect the mounting arrangement without removing the roof.
-      [0.82, 1.24, -0.58, 1.06, 38],
+      [4.6 * Math.cos(angle), 1.69, 4.6 * Math.sin(angle), 0.8, 31],
+      [0, 1.23, -0.91, 1.035, 39],
+      [0, 1.054, -0.46, 1.054, 36],
+      [1.55, 1.4, -1.85, 0.99, 36],
     ][index];
     from.copy(camera.position);
     oldAim.copy(aim);
     oldFov = camera.fov;
-    shell.visible = true;
+    shell.visible = index !== 3;
     eye.set(x, y, z);
     target.set(0, h, 0);
     fov = f;

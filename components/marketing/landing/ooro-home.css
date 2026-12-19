@@ -527,22 +527,3 @@ html:has(.orbit-site) { scroll-behavior:auto; background:#08090c; }
 .orbit-site .orbit-footer-preserved .container-ooro {width:min(100% - 48px,1328px)}
 .orbit-site .orbit-footer-preserved :where(h3) {font-family:var(--font-sans)}
 @media(max-width:699px){.orbit-site .orbit-footer-preserved .container-ooro{width:calc(100% - 40px)}}
-
-/* Keep both hero presentations mounted so theme changes retain their state.
-   Sketch/Creative use the perspective-correct passenger showroom. */
-.legacy-theme-visual { display:contents; }
-.legacy-theme-visual[hidden], .ooro-motion[hidden] { display:none !important; }
-.orbit-hero-visual .ooro-motion { position:relative; width:100%; min-width:0; color:var(--orbit-text); }
-.orbit-hero-visual .ooro-motion .creative-show { position:relative; inset:auto; transform:none; width:100%; max-width:690px; margin:auto; }
-.orbit-hero-visual .ooro-motion .vehicle-window { aspect-ratio:1.6; }
-.orbit-hero-visual .ooro-motion .ad-proof { display:flex; align-items:center; gap:12px; width:min(100%,420px); min-height:62px; margin:10px auto; padding:8px 12px; border:1px solid var(--orbit-line); border-radius:8px; background:var(--orbit-surface); color:var(--orbit-text); text-align:left; }
-.orbit-hero-visual .ooro-motion .ad-proof .enlarge { position:relative; inset:auto; display:block; flex:none; width:98px; border:2px solid #252923; border-radius:4px; box-shadow:0 3px 9px #0003; }
-.orbit-hero-visual .ooro-motion .ad-proof .enlarge canvas { display:block; width:100%; height:auto; }
-.orbit-hero-visual .ooro-motion .ad-proof>span:last-child { display:grid; gap:2px; font-size:12px; line-height:1.4; }
-.orbit-hero-visual .ooro-motion .ad-proof small { color:var(--orbit-muted); font-size:10px; }
-.orbit-hero-visual .ooro-motion .passenger-callout { display:block; min-height:44px; margin:8px auto; padding:8px 14px; border:1px solid var(--brand-primary); border-radius:6px; background:var(--brand-primary); color:var(--surface-void); font-weight:650; }
-.orbit-hero-visual .ooro-motion .view-row { display:flex; flex-wrap:wrap; justify-content:center; gap:6px; margin:8px auto; }
-.orbit-hero-visual .ooro-motion .view-row button { min-width:44px; min-height:44px; padding:8px 10px; border:1px solid var(--orbit-line); border-radius:6px; background:var(--orbit-surface); color:var(--orbit-text); }
-.orbit-hero-visual .ooro-motion .view-row button[aria-pressed="true"] { border-color:var(--brand-primary); background:var(--brand-primary); color:var(--surface-void); }
-.orbit-hero-visual .ooro-motion .view-row+p { color:var(--orbit-muted); text-align:center; font-size:11px; }
-@media(max-width:699px){.orbit-hero-visual .ooro-motion .ad-proof{width:calc(100% - 24px)}.orbit-hero-visual .ooro-motion .view-row{gap:4px}.orbit-hero-visual .ooro-motion .view-row button{padding-inline:8px;font-size:11px}.orbit-hero-visual .ooro-motion .vehicle-window{min-height:210px}}

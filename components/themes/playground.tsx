@@ -330,6 +330,7 @@ export function Playground() {
       }
     }
   }
+  if (!enabled) return null;
   const [category, brand, title, action] = concepts[art.index];
   const options = (
     <label>
@@ -358,7 +359,6 @@ export function Playground() {
     </div>
   );
   return (
-    <div className="ooro-motion" hidden={!enabled}>
     <div className="creative-show">
       <Stage art={art} creative={theme === "creative"} />
       {controls}
@@ -523,7 +523,6 @@ export function Playground() {
           </section>,
           lab,
         )}
-    </div>
     </div>
   );
 }
