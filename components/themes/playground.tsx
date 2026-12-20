@@ -2,12 +2,14 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTheme } from "./selector";
+import { Car, Armchair, Monitor, Wrench, RotateCcw } from "lucide-react";
+import cabin from "../marketing/landing/media/passenger-display.webp";
 import { Auto } from "./sketch";
 import { concepts, paint, type Art } from "./art";
 
 const views = ["Exterior", "Passenger", "Screen", "Installation"];
-const label = "Illustrative creative • Sample campaign";
-function Print({ art, idea = false }: { art: Art; idea?: boolean }) {
+const label = "Sample campaign";
+export function Print({ art, idea = false }: { art: Art; idea?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     paint(ref.current!, art, 0, idea);
@@ -26,11 +28,50 @@ function Print({ art, idea = false }: { art: Art; idea?: boolean }) {
     />
   );
 }
+const details = [
+  "Passenger-facing display",
+  "Integrated mounting",
+  "Protected enclosure",
+];
+
+function Installation({ art }: { art: Art }) {
+  const [active, select] = useState<number | null>(null);
+  const dimensional = useTheme() === "creative";
+  return (
+    <div className="installation-detail" onPointerMove={event => {
+      if (!dimensional || event.pointerType !== "mouse") return;
+      const node = event.currentTarget;
+      const rect = node.getBoundingClientRect();
+      node.style.setProperty("--yaw", ((event.clientX - rect.left) / rect.width - .5) * 7 + "deg");
+      node.style.setProperty("--pitch", (.5 - (event.clientY - rect.top) / rect.height) * 5 + "deg");
+    }} onPointerLeave={event => {
+      event.currentTarget.style.removeProperty("--yaw");
+      event.currentTarget.style.removeProperty("--pitch");
+    }}>
+      <div className="cabin-detail" role="group" aria-label="Landscape screen mounted behind the driver, facing the rear bench">
+        <Print art={art} />
+        {details.map((text, i) => (
+          <button type="button" key={text} aria-label={text}
+            onPointerEnter={() => select(i)} onPointerLeave={event => {
+              if (!event.currentTarget.matches(":focus")) select(null);
+            }} onFocus={() => select(i)} onBlur={() => select(null)}
+            onClick={() => select(i)} onKeyDown={event => {
+              if (event.key === "Escape") select(null);
+            }}>0{i + 1}</button>
+        ))}
+      </div>
+      <span>{active === null ? "Behind the driver · Facing the rear bench" : details[active]}</span>
+    </div>
+  );
+}
+
 function Poster({ art, view }: { art: Art; view: number }) {
   return (
     <div className={"drawing-box angle" + view}>
-      <Auto view={view} />
-      <Print art={art} />
+      {view === 2 && <Auto view={view} />}
+      {view===0 && <div className="product-still" />}
+      {view===1 && <div className="passenger-still" style={{backgroundImage:'url('+cabin.src+')'}}><Print art={art}/></div>}
+      {view===2 && <Print art={art} />}
     </div>
   );
 }
@@ -39,6 +80,7 @@ type Viewer = ReturnType<typeof import("./viewer").mountViewer>;
 function Stage({ art, creative }: { art: Art; creative: boolean }) {
   const [view, set] = useState(0),
     [live, show] = useState(false);
+  const installing = view === 3;
   const [still, preferStill] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null),
     screen = useRef<HTMLCanvasElement>(null);
@@ -60,6 +102,7 @@ function Stage({ art, creative }: { art: Art; creative: boolean }) {
   }, [creative]);
   useEffect(() => {
     if (
+      installing ||
       !creative ||
       still ||
       !window.IntersectionObserver ||
@@ -121,19 +164,21 @@ function Stage({ art, creative }: { art: Art; creative: boolean }) {
       instance.current = null;
       show(false);
     };
-  }, [creative, still]);
+  }, [creative, still, installing]);
   function change(i: number) {
     angle.current = i;
+    const stage = screen.current?.closest(".creative-show")?.querySelector(".vehicle-window");
+    if (stage && stage.getBoundingClientRect().top < 80) stage.scrollIntoView({block:"center",behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth"});
     set(i);
-    instance.current?.setView(i);
+    if (i !== 3) instance.current?.setView(i);
   }
   return (
     <>
       <div
         className={creative && live ? "vehicle-window live" : "vehicle-window"}
       >
-        <Poster art={art} view={view} />
-        {creative && !still && (
+        {installing ? <Installation art={art} /> : <Poster art={art} view={view} />}
+        {creative && !still && !installing && (
           <canvas
             className="showroom"
             ref={canvas}
@@ -143,34 +188,7 @@ function Stage({ art, creative }: { art: Art; creative: boolean }) {
           />
         )}
       </div>
-      <button
-        className="ad-proof"
-        onClick={() => change(2)}
-        aria-label="Inspect campaign on screen"
-      >
-        <span className="enlarge">
-          <canvas
-            width="1024"
-            height="576"
-            ref={screen}
-            role="img"
-            aria-label={
-              art.image
-                ? "Private artwork"
-                : concepts[art.index][1] +
-                  " · " +
-                  concepts[art.index][art.offer ? 3 : 2].replaceAll("|", " ")
-            }
-          />
-        </span>
-        <span>
-          <b>{art.image ? "My artwork" : concepts[art.index][1]}</b>
-          {art.image
-            ? "Local preview"
-            : concepts[art.index][art.offer ? 3 : 2].replaceAll("|", " ")}
-          <small>Inspect screen ↗</small>
-        </span>
-      </button>
+      <canvas ref={screen} hidden width="1024" height="576" style={{display:"none"}}/>
       <div className="view-row">
         {views.map((name, i) => (
           <button
@@ -178,23 +196,14 @@ function Stage({ art, creative }: { art: Art; creative: boolean }) {
             onClick={() => change(i)}
             aria-pressed={view === i}
           >
-            {name}
+            {[Car,Armchair,Monitor,Wrench].map((Icon,j)=>i===j && <Icon key={j} size={16} aria-hidden/>)}{name}
           </button>
         ))}
         <button onClick={() => change(0)} aria-label="Reset view">
-          ↺
+          <RotateCcw size={16}/>
         </button>
       </div>
-      <p aria-live="polite">
-        {
-          [
-            "Open entry · Passenger-facing display",
-            "Passenger viewing position · Behind the driver",
-            "Campaign creative · 16:9 passenger screen",
-            "Installation · Bracket on the partition",
-          ][view]
-        }
-      </p>
+      <button className="ad-proof" onClick={()=>change(1)}>See it from the passenger seat ↗</button>
     </>
   );
 }
@@ -253,8 +262,7 @@ function MotionPreview({ art }: { art: Art }) {
 }
 
 export function Playground() {
-  const theme = useTheme(),
-    enabled = theme === "creative" || theme === "sketch";
+  const theme = useTheme();
   const [art, set] = useState<Art>({
     index: 0,
     offer: false,
@@ -266,10 +274,13 @@ export function Playground() {
     [error, warn] = useState("");
   const [step, focusStep] = useState(1);
   const [lab, target] = useState<HTMLElement | null>(null);
+  const [expanded, expand] = useState<Element | null>(null);
   const [simulator, connect] = useState<Element | null>(null);
   const file = useRef<HTMLInputElement>(null),
     sequence = useRef(0);
   useEffect(() => {
+    expand(document.querySelector(".expanded-art"));
+    try{const index=Number(sessionStorage.getItem("ooro-example"));if(concepts[index])set(a=>({...a,index}))}catch{}
     connect(document.querySelector(".demo-screen"));
     target(document.getElementById("creative-lab"));
     const invalidate = () => ++sequence.current;
@@ -285,7 +296,13 @@ export function Playground() {
     };
   }, []);
   useEffect(() => () => art.image?.close(), [art.image]);
+  useEffect(()=>{
+    function pick(e:Event){reset((e as CustomEvent<number>).detail)}
+    window.addEventListener("ooro-sample",pick);
+    return ()=>window.removeEventListener("ooro-sample",pick)
+  });
   function reset(index = art.index) {
+    try{sessionStorage.setItem("ooro-example",String(index))}catch{}
     sequence.current++;
     warn("");
     if (file.current) file.current.value = "";
@@ -330,7 +347,6 @@ export function Playground() {
       }
     }
   }
-  if (!enabled) return null;
   const [category, brand, title, action] = concepts[art.index];
   const options = (
     <label>
@@ -354,9 +370,8 @@ export function Playground() {
   );
   const controls = (
     <div className="art-controls">
-      {options}
-      <a href="#creative-lab">Preview my ad ↓</a>
-      <a href="/studio">Open branding studio ↗</a>
+      <div className="campaign-strip">{concepts.map(([,brand],index)=><button key={brand} aria-label={brand} aria-pressed={!art.image && art.index===index} onClick={()=>reset(index)}><Print art={{index,place:"",offer:false,fill:false}}/></button>)}</div>
+      <span aria-live="polite">{art.image?"Private preview":brand}</span><a href="#creative-lab">Preview my ad ↓</a>
     </div>
   );
   return (
@@ -369,6 +384,7 @@ export function Playground() {
           ? "Private preview. Your image stays on this device."
           : label}
       </p>
+      {expanded && createPortal(<Print art={art}/>,expanded)}
       {simulator &&
         createPortal(
           <div className="watch-art">
@@ -380,7 +396,8 @@ export function Playground() {
       {lab &&
         createPortal(
           <section className="lab" aria-label="Creative playground">
-            <p>{art.image ? "Local preview" : label}</p>
+            <div className="lab-settings">
+            <span className="orbit-mono">{art.image ? "Local preview" : "Sample campaign"}</span>
             <h3>{art.image ? "Your artwork in the ride" : brand}</h3>
             <div className="art-controls">
               {options}
@@ -426,6 +443,7 @@ export function Playground() {
                     aria-pressed={format === name}
                     onClick={() => {
                       mode(name);
+                      focusStep(name === "Neighborhood" ? 2 : 1);
                       set({
                         ...art,
                         offer: name === "QR interaction",
@@ -440,11 +458,10 @@ export function Playground() {
             )}
             {format === "Neighborhood" && (
               <p>
-                Planning example for {area}.{" "}
-                <a href="#network">Choose a neighborhood</a>. Inventory and
-                routes require confirmation.
+                Planning example for {area}. Inventory and routes require confirmation. <a href="#network">Choose a neighborhood</a>
               </p>
             )}
+            </div>
             {format === "Compare" ? (
               <div className="comparison">
                 {[false, true].map((offer, i) => (
@@ -498,10 +515,10 @@ export function Playground() {
                 </figure>
                 <figure>
                   <figcaption>04 / Passenger interaction</figcaption>
+                  <Print art={{ ...art, offer: true }} />
                   <details className="phone">
                     <summary>Preview sample offer</summary>
                     <strong>{art.image ? "Your offer" : brand}</strong>
-                    <Print art={{ ...art, offer: true }} />
                     <p>Illustrative only · No redemption</p>
                   </details>
                 </figure>

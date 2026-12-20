@@ -23,49 +23,29 @@ for (const width of [375, 414, 1440]) test(`homepage contains visible sections d
   }
 });
 
-test('paused and resized hero keeps its poster and passenger photograph visible', async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 812 });
-  await page.addInitScript(() => {
-    localStorage.setItem("ooro-theme", "dark");
-    Object.defineProperty(navigator, 'deviceMemory', { configurable: true, value: 8 });
-    Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, value: 8 });
-  });
-  await page.goto('/', { waitUntil: 'networkidle' });
-  await expect(page.locator('.flagship-product')).toHaveAttribute('data-state', 'ready', { timeout: 30000 });
-  await page.getByRole('button', { name: 'Pause ambient motion' }).click();
-  await expect(page.locator('.flagship-product')).toHaveAttribute('data-state', 'paused');
-  await expect(page.locator('.flagship-product-poster')).toHaveCSS('visibility', 'visible');
-  for (const viewport of [{ width: 414, height: 896 }, { width: 1440, height: 900 }, { width: 375, height: 812 }]) {
-    await page.setViewportSize(viewport);
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await expect(page.locator('.orbit-header')).toBeVisible();
-    await expect(page.locator('.orbit-hero .orbit-passenger-photo img')).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+test('pausing motion and resizing preserve the selected passenger view', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button',{name:'Pause ambient motion'}).click();
+  await page.locator('.ad-proof').click();
+  for (const width of [375,414,1440]) {
+    await page.setViewportSize({width,height:900});
+    await expect(page.locator('.vehicle-window .passenger-still')).toBeVisible();
+    await expect(page.locator('.vehicle-window .passenger-still canvas')).toBeVisible();
+    await expect(page.locator('#features .orbit-mini-cabin img')).toBeVisible();
   }
 });
 
-test('mobile hero has no sticky dead runway and contains its passenger inset', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("ooro-theme", "dark"));
-  await page.setViewportSize({ width: 375, height: 812 });
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto('/', { waitUntil: 'networkidle' });
-  const stage = page.locator('.orbit-hero-visual');
-  await expect(stage).toHaveCSS('position', 'relative');
-  const dimensions = await page.evaluate(() => {
-    const chapter = document.querySelector('.orbit-hero-visual-chapter')!.getBoundingClientRect();
-    const stage = document.querySelector('.orbit-hero-visual')!.getBoundingClientRect();
-    const card = document.querySelector('.orbit-passenger-view')!.getBoundingClientRect();
-    const caption = document.querySelector('.orbit-passenger-view figcaption')!.getBoundingClientRect();
-    return { chapter: chapter.height, stage: stage.height, card, caption, scrollWidth: document.documentElement.scrollWidth, viewport: innerWidth };
-  });
-  expect(dimensions.chapter).toBeLessThanOrEqual(dimensions.stage + 1);
-  expect(dimensions.chapter).toBeLessThan(400);
-  expect(dimensions.card.x).toBeGreaterThanOrEqual(0);
-  expect(dimensions.card.right).toBeLessThanOrEqual(375);
-  expect(dimensions.caption.bottom).toBeLessThanOrEqual(dimensions.card.bottom);
-  expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.viewport);
-  await expect(page.locator('#hardware')).toBeVisible();
-  await expect(page.locator('#hardware .orbit-eyebrow')).toContainText('THE SCREEN, REIMAGINED');
+test('mobile showroom contains all camera and campaign controls above the hero footer', async ({page}) => {
+  await page.setViewportSize({width:375,height:812});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.goto('/');
+  await expect(page.locator('.orbit-hero-visual')).toHaveCSS('position','relative');
+  await expect(page.locator('.orbit-hero-visual .ad-proof')).toBeVisible();
+  await expect(page.locator('.orbit-hero-bottom')).toBeVisible();
+  const controls=await page.locator('.orbit-hero-visual .ad-proof').boundingBox();
+  const footer=await page.locator('.orbit-hero-bottom').boundingBox();
+  expect(controls!.y+controls!.height).toBeLessThanOrEqual(footer!.y);
+  await expect(page.locator('.vehicle-window .product-still')).toBeVisible();
 });
 
 test('feature and campaign cards stay rendered through fast scroll and viewport changes', async ({ page }) => {
@@ -84,11 +64,11 @@ test('feature and campaign cards stay rendered through fast scroll and viewport 
     expect(h1!.x + h1!.width).toBeLessThanOrEqual(viewport.width + 1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
-  for (const [selector, heading] of [['#features .orbit-bento-card', 'Small footprint.'], ['#campaigns .orbit-creative', 'Your next']]) {
+  for (const [selector, heading] of [['#features .orbit-bento-card', 'Small footprint.'], ['#campaigns .portfolio-piece a', 'MORNING DEPT.']]) {
     const card = page.locator(selector).first();
     await card.scrollIntoViewIfNeeded();
     await expect(card).toBeVisible();
-    await expect(card.getByRole('heading').first()).toContainText(heading);
+    await expect(card.locator('h3, strong').first()).toContainText(heading);
     const style = await card.evaluate(node => ({ opacity: getComputedStyle(node).opacity, visibility: getComputedStyle(node).visibility, background: getComputedStyle(node).backgroundColor, border: getComputedStyle(node).borderBottomColor }));
     expect(style.opacity).toBe('1');
     expect(style.visibility).toBe('visible');
@@ -98,25 +78,16 @@ test('feature and campaign cards stay rendered through fast scroll and viewport 
   await expect.poll(() => page.locator('.orbit-mini-cabin img').evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
 });
 
-test('mobile hero camera follows a bounded orbit as the compact stage scrolls past', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("ooro-theme", "dark"));
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.goto('/', { waitUntil: 'networkidle' });
-  const position = await page.locator('.orbit-hero-visual').evaluate(node => {
-    const bounds = node.getBoundingClientRect();
-    return { top: bounds.top + scrollY, height: bounds.height, viewport: innerHeight };
-  });
-  const centerScroll = position.top + position.height / 2;
-  await page.evaluate(y => window.scrollTo(0, Math.max(0, y - innerHeight)), centerScroll);
-  await page.waitForTimeout(100);
-  const start = Number(await page.locator('.flagship-product').getAttribute('data-scroll-progress'));
-  await page.evaluate(y => window.scrollTo(0, y), centerScroll);
-  await page.waitForTimeout(150);
-  const end = Number(await page.locator('.flagship-product').getAttribute('data-scroll-progress'));
-  expect(end - start).toBeGreaterThan(.1);
-  expect(end).toBeLessThanOrEqual(.36);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+test('scrolling past the mobile showroom preserves the selected camera', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/');
+  const installation=page.locator('.view-row button').nth(3);
+  await installation.click();
+  await page.locator('#hardware').scrollIntoViewIfNeeded();
+  await page.locator('.vehicle-window').scrollIntoViewIfNeeded();
+  await expect(installation).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('.vehicle-window .cabin-detail canvas')).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
 
 test('campaign workflow and format panels remain structured, legible cards', async ({ page }) => {
@@ -137,7 +108,7 @@ test('campaign workflow and format panels remain structured, legible cards', asy
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test('placement cards have paired actions and the moving road pauses offscreen', async ({ page }) => {
+test('placement cards share campaign and coverage actions and the moving road pauses offscreen', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.goto('/', { waitUntil: 'networkidle' });
@@ -146,17 +117,23 @@ test('placement cards have paired actions and the moving road pauses offscreen',
   for (const card of await cards.all()) {
     await expect(card.locator('h4')).toBeVisible();
     await expect(card.locator('p')).toBeVisible();
-    await expect(card.getByRole('link')).toHaveCount(2);
-    for (const action of await card.getByRole('link').all()) await expect(action).toHaveAttribute('href', /^(\/advertise|\/coverage)$/);
   }
+  const actions = page.locator('#campaigns .orbit-placement-actions a');
+  await expect(actions).toHaveCount(2);
+  await expect(actions.first()).toHaveAttribute('href', '/advertise');
+  await expect(actions.last()).toHaveAttribute('href', '/coverage');
   const road = page.locator('.orbit-road-section');
   await road.scrollIntoViewIfNeeded();
   await expect(road.getByRole('heading', { name: /Always moving/ })).toBeVisible();
-  await expect(road.locator('.orbit-road-capabilities article')).toHaveCount(3);
-  await expect.poll(() => road.getAttribute('data-in-view')).toBe('true');
-  await expect(road.locator('.orbit-road-car')).toHaveCSS('animation-name', 'orbit-road-travel');
-  await page.locator('#top').scrollIntoViewIfNeeded();
-  await expect.poll(() => road.getAttribute('data-in-view')).toBe('false');
-  await expect(road.locator('.orbit-road-car')).toHaveCSS('animation-name', 'none');
+  const auto = road.locator('.city-auto');
+  const position = () => auto.evaluate(el => el.getBoundingClientRect().left);
+  const start = await position();
+  await expect.poll(position).toBeGreaterThan(start + 2);
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+  await expect(auto).not.toBeInViewport();
+  await page.waitForTimeout(150);
+  const paused = await position();
+  await page.waitForTimeout(300);
+  expect(await position()).toBe(paused);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

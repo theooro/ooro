@@ -16,7 +16,7 @@ const noop = () => {};
 export function HeroVehicle({ paused, assets = emptyVehicleAssets }: { paused: boolean; assets?: VehicleAssets }) {
   const { host, active, reduced, economy } = useViewportActivity();
   const [enabled, setEnabled] = useState(false), [ready, setReady] = useState(false);
-  const [modelState, setModelState] = useState<"ready" | "fallback">("fallback");
+  const [modelState, setModelState] = useState<"ready" | "fallback" | "failed">("fallback");
   const [failed, setFailed] = useState(false), [progress, setProgress] = useState(0);
   const onReady = useCallback(() => setReady(true), []);
   const onError = useCallback(() => { setFailed(true); setEnabled(false); }, []);

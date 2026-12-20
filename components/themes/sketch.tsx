@@ -29,12 +29,16 @@ export function Auto({ view }: { view: number }) {
       </defs>
       {view === 1 || view === 2 ? (
         <g>
+          {view === 1 && <g>
           <path d="M30 440 90 46Q360 -6 630 46L690 440Z" fill="#b4b49d" />
           <path d="M54 362 103 63Q360 11 617 63L666 362Z" />
           <path
             d="M150 32V432M570 32V432M44 259H676M12 333H708"
             strokeWidth="14"
           />
+          <path d="M118 217Q360 200 602 217L587 87Q360 46 133 87Z" fill="#d9e9de"/>
+          <path d="M284 300L251 193Q245 164 321 144Q294 63 359 65Q426 63 399 144Q476 159 466 193L438 300" fill="#886d55"/>
+          <path d="M143 167H577M143 288H577" strokeWidth="10"/>
           <rect
             x="268"
             y="279"
@@ -43,6 +47,7 @@ export function Auto({ view }: { view: number }) {
             rx="17"
             fill="#46443a"
           />
+          </g>}
           <rect
             x={view === 1 ? 162 : 36}
             y={view === 1 ? 96 : 38}
@@ -51,6 +56,7 @@ export function Auto({ view }: { view: number }) {
             rx="16"
             fill="#151a17"
           />
+          <image href="/ooro-mark.svg" x="354" y={view===1?318:400} width="12" height="12"/>
         </g>
       ) : (
         <g>
@@ -168,8 +174,7 @@ export function Auto({ view }: { view: number }) {
           <path d="M180 203 227 148M77 196 47 159" strokeWidth="5" />
           <rect x="211" y="115" width="30" height="46" rx="9" fill="#353830" />
           <rect x="32" y="126" width="25" height="39" rx="9" />
-          {view !== 3 && (
-            <g>
+          <g>
               <path
                 d="M99 97Q121 46 197 44L490 34Q602 28 629 97L641 253 582 250 558 119 456 105 306 108 210 117Z"
                 fill={`url(#${id}roof)`}
@@ -188,15 +193,19 @@ export function Auto({ view }: { view: number }) {
                 fill="none"
                 strokeWidth="6"
               />
-            </g>
-          )}
+          </g>
           <path
             d="M310 109V290M391 106V284M310 232L391 228"
             strokeWidth="6"
             fill="none"
           />
-          <path d="M303 151H388V237H304Z" fill="#292a26" />
-          <rect x="287" y="138" width="127" height="80" rx="6" fill="#141714" />
+          {/* Side-on cutaway: show an internal metal partition, not an ad panel facing the street. */}
+          <path d="M310 151V237M388 151V237M310 151H388M310 237H388M310 191H388" fill="none" stroke="#a3a293" strokeWidth="3" />
+          <path d="M317 156V231M381 156V231" fill="none" stroke="#55584e" strokeWidth="2" />
+          {/* From outside, only the enclosure's narrow profile is visible; the screen face points to the passenger bench. */}
+          <rect x="333" y="145" width="19" height="80" rx="5" fill="#343a34" />
+          <path d="M336 154H349M336 216H349M325 160 333 160M325 209 333 209M352 160 361 160M352 209 361 209" fill="none" stroke="#9ba293" strokeWidth="2" />
+          <image href="/ooro-mark.svg" x="337" y="177" width="11" height="11" />
           <path
             className="trace"
             pathLength="1"

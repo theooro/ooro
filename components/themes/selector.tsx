@@ -1,185 +1,76 @@
 "use client";
+import {useRef,useState,useSyncExternalStore,useEffect} from "react";
+import {Sun,Moon,Monitor,PenTool,Sparkle,ChevronDown,Check} from "lucide-react";
+import {Auto} from "./sketch";
+import {reveal} from "./reveal";
 
-import { useRef, useSyncExternalStore, useState, useEffect } from "react";
-import { Sun, Moon, Pencil, Check, X } from "lucide-react";
-import { reveal } from "./reveal";
-
-function Star() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M10 0Q11 9 20 10Q11 11 10 20Q9 11 0 10Q9 9 10 0"
-      />
-    </svg>
-  );
-}
-const choices = [
-  ["light", "Light", Sun, ""],
-  ["dark", "Dark", Moon, ""],
-  ["sketch", "2D Sketch", Pencil, "Burn reveal · Ink on warm paper"],
-  ["creative", "3D Creative", Star, "Star reveal · Interactive auto"],
+const editions=[
+ ["original","OORO Original","The everyday OORO experience.",Sun],
+ ["creative","Supernova","Explore advertising in another dimension.",Sparkle],
+ ["sketch","Afterburn","The city, drawn by hand.",PenTool]
 ] as const;
-type Theme = (typeof choices)[number][0];
-function subscribe(fn: () => void) {
-  window.addEventListener("ooro-theme", fn);
-  return () => window.removeEventListener("ooro-theme", fn);
-}
-function current() {
-  return (
-    choices.find(
-      ([id]) => id === document.documentElement.dataset.theme,
-    )?.[0] ?? "creative"
-  );
-}
-export function useTheme() {
-  return useSyncExternalStore(subscribe, current, () => "creative" as Theme);
-}
-function select(theme: Theme) {
-  const html = document.documentElement;
-  const previous = html.dataset.theme;
-  const anchor = document
-    .elementsFromPoint(innerWidth / 2, innerHeight * 0.4)
-    .find((el) => el.matches("section:not(.lab),article,footer,form"));
-  const y = anchor?.getBoundingClientRect().top;
-  html.dataset.theme = theme;
-  try {
-    localStorage.setItem("ooro-theme", theme);
-  } catch {}
-  window.dispatchEvent(new Event("ooro-theme"));
-  reveal(previous === theme ? undefined : theme);
-  if (anchor && y !== undefined && scrollY > 100)
-    requestAnimationFrame(() => {
-      if (anchor.isConnected && anchor.getClientRects().length)
-        scrollBy({
-          top: anchor.getBoundingClientRect().top - y,
-          behavior: "instant",
-        });
-    });
-}
-export function ThemeSelector() {
-  const theme = useTheme();
-  useEffect(() => () => reveal(), []);
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const [, name, Icon] = choices.find(([id]) => id === theme)!;
-  function close() {
-    setOpen(false);
-    trigger.current?.focus({ preventScroll: true });
+function subscribe(fn:()=>void){
+ const device=matchMedia("(prefers-color-scheme: dark)");
+ function update(){
+  const root=document.documentElement;
+  if(root.dataset.appearance==="system" && ["dark","light"].includes(root.dataset.theme||"")){
+   root.dataset.theme=device.matches?"dark":"light";fn()
   }
-  useEffect(() => {
-    if (!open) return;
-    panel.current
-      ?.querySelector<HTMLButtonElement>("[aria-checked=true]")
-      ?.focus({ preventScroll: true });
-    const outside = (e: PointerEvent) => {
-      if (!trigger.current?.parentElement?.contains(e.target as Node))
-        setOpen(false);
-    };
-    document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
-  }, [open]);
-  return (
-    <div
-      className="theme-picker"
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          close();
-          return;
-        }
-        if (
-          ![
-            "ArrowUp",
-            "ArrowDown",
-            "ArrowLeft",
-            "ArrowRight",
-            "Home",
-            "End",
-          ].includes(e.key)
-        )
-          return;
-        e.preventDefault();
-        if (!open) {
-          setOpen(true);
-          return;
-        }
-        const list = Array.from(
-          panel.current!.querySelectorAll<HTMLButtonElement>(
-            "[role=menuitemradio]",
-          ),
-        );
-        const i = list.indexOf(document.activeElement as HTMLButtonElement);
-        list[
-          e.key === "Home"
-            ? 0
-            : e.key === "End"
-              ? list.length - 1
-              : (i +
-                  ({ ArrowLeft: 3, ArrowRight: 1, ArrowUp: 3, ArrowDown: 1 }[
-                    e.key
-                  ] ?? 0)) %
-                choices.length
-        ].focus();
-      }}
-    >
-      <button
-        type="button"
-        ref={trigger}
-        aria-label={"Theme: " + name}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
-        <Icon size={18} />
-        <span>{name}</span>
-      </button>
-      {open && (
-        <div ref={panel} className="theme-panel">
-          <div>
-            Choose your view
-            <button type="button" aria-label="Close themes" onClick={close}>
-              <X size={18} />
-            </button>
-          </div>
-          <div role="menu" aria-label="Website theme">
-            <strong>01 / Original</strong>
-            {choices.map(([id, label, Glyph, description]) => (
-              <button
-                key={id}
-                type="button"
-                role="menuitemradio"
-                aria-label={label}
-                aria-checked={theme === id}
-                onClick={() => {
-                  close();
-                  select(id);
-                }}
-              >
-                <i className={"sample-" + id}>
-                  <Glyph size={24} />
-                </i>
-                <span>
-                  <b>
-                    {id === "sketch"
-                      ? "02 / "
-                      : id === "creative"
-                        ? "03 / "
-                        : ""}
-                    {label}
-                  </b>
-                  <small>{description}</small>
-                </span>
-                {theme === id && <Check size={16} />}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
+ }
+ device.addEventListener("change",update);
+ window.addEventListener("ooro-theme",fn);
+ return ()=>{device.removeEventListener("change",update);window.removeEventListener("ooro-theme",fn)}
+}
+export function useTheme(){
+ return useSyncExternalStore(subscribe,()=>document.documentElement.dataset.theme||"light",()=>"light");
+}
+export function ThemeSelector(){
+ const theme=useTheme();
+ const [open,toggle]=useState(false);
+ const trigger=useRef<HTMLButtonElement>(null);
+ const panel=useRef<HTMLDivElement>(null);
+ const [id,name,,Glyph]=editions.find(([key])=>theme===key)||editions[0];
+ const Icon=theme==="dark"?Moon:Glyph;
+ const [appearance,setAppearance]=useState("system");
+ useEffect(()=>{setAppearance(document.documentElement.dataset.appearance||"system")},[open]);
+ useEffect(()=>{
+  if(!open)return;
+  panel.current?.querySelector<HTMLButtonElement>('[aria-checked=true]')?.focus({preventScroll:true});
+  const outside=(e:PointerEvent)=>{if(!panel.current?.parentElement?.contains(e.target as Node))toggle(false)};
+  document.addEventListener("pointerdown",outside);
+  return ()=>document.removeEventListener("pointerdown",outside)
+ },[open]);
+ function close(){toggle(false);trigger.current?.focus({preventScroll:true})}
+ function choose(key:string,button:HTMLButtonElement,pref=appearance){
+  const rect=button.getBoundingClientRect();
+  const root=document.documentElement;
+  const value=key==="original"?(pref==="system"?(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):pref):key;
+  const anchor=document.elementsFromPoint(innerWidth/2,innerHeight*.6).find(e=>e.matches("section,article,form,footer"));
+  const y=anchor?.getBoundingClientRect().top;
+  setAppearance(pref);
+  if(key!=="original"||id==="original")close();
+  reveal(theme===value?"":key,rect,()=>{
+    root.dataset.theme=value;root.dataset.appearance=pref;
+    try{localStorage.setItem("ooro-theme",key);localStorage.setItem("ooro-appearance",pref)}catch{}
+    window.dispatchEvent(new Event("ooro-theme"));
+    if(anchor && y!==undefined && scrollY>100)requestAnimationFrame(()=>scrollBy({top:anchor.getBoundingClientRect().top-y,behavior:"instant"}))
+  })
+ }
+ return <div className="theme-picker" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))toggle(false)}} onKeyDown={e=>{
+  if(e.key==="Escape")close();
+  if(!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Home","End"].includes(e.key))return;
+  e.preventDefault();if(!open)return toggle(true);
+  const buttons=Array.from(panel.current!.querySelectorAll("button"));
+  const index=buttons.indexOf(document.activeElement as HTMLButtonElement);
+  buttons[e.key==="Home"?0:e.key==="End"?buttons.length-1:(index+buttons.length+(/Up|Left/.test(e.key)?-1:1))%buttons.length].focus()
+ }}>
+ <button ref={trigger} aria-label={"Theme: "+name} aria-expanded={open} onClick={()=>toggle(!open)}><Icon size={17}/><span>{name}</span><ChevronDown size={14}/></button>
+ {open&&<div className="edition-panel" ref={panel}>
+ <div role="radiogroup" aria-label="Experience">{editions.map(([key,title,description,Symbol])=>
+ <button key={key} role="radio" aria-label={title} aria-checked={key===id} onClick={e=>choose(key,e.currentTarget)}>
+ <i className={"mini-"+key}>{key==="sketch"&&<Auto view={0}/>}</i>
+ <span><b><Symbol size={15}/>{title}</b><small>{description}</small></span>{key===id&&<Check size={17}/>}</button>)}</div>
+ {id==="original"&&<div className="appearances" aria-label="Original appearance" role="group">{(["light","dark","system"] as const).map((pref,i)=>{
+ const Mark=[Sun,Moon,Monitor][i];return <button key={pref} aria-pressed={appearance===pref} onClick={e=>choose(id,e.currentTarget,pref)}><Mark size={15}/>{pref}</button>
+ })}</div>}</div>}</div>
 }

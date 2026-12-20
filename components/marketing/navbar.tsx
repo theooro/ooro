@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Brand } from "../brand";
 import { ThemeSelector } from "../themes/selector";
 
-const links = [["Bengaluru advertising", "/digital-advertising-bengaluru"], ["How it works", "/how-it-works"], ["For brands", "/for-brands"], ["Guides", "/guides"], ["Coverage", "/coverage"]] as const;
+const links = [["Creative Studio", "/studio"], ["Bengaluru advertising", "/digital-advertising-bengaluru"], ["How it works", "/how-it-works"], ["For brands", "/for-brands"], ["Guides", "/guides"], ["Coverage", "/coverage"]] as const;
 
 export function Navbar({ homepage = false }: { homepage?: boolean }) {
   const rootRef = useRef<HTMLElement>(null);
