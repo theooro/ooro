@@ -67,3 +67,55 @@
  .studio-view-dock button{padding-inline:7px;font-size:9px}
 }
 @media(max-width:767px){.studio-view-label-full{display:none}.studio-view-label-short{display:inline}}
+.studio-toolbar .open-model {display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 16px;font-size:14px;border:1px solid var(--studio-line);border-radius:9px;white-space:nowrap}
+.studio-toolbar .open-model.studio-primary {background:#c0dd32;color:#131609;font-weight:600}
+.studio-workspace .studio-viewport {background:radial-gradient(ellipse at 50% 64%,#353a3e,#131518 65%,#0d0e11)}
+.studio-workspace .studio-poster {background:transparent}
+.studio-workspace .studio-poster img {padding:4%}
+@media(max-width:540px){
+ .studio-workspace .studio-toolbar {padding:6px 8px;gap:4px}
+ .studio-workspace .studio-toolbar button {font-size:12px;padding-inline:8px;min-height:42px}
+}
+.studio-workspace .studio-pins button {transform:translate(-14px,-50%);color:white}
+.studio-workspace .studio-pins button>span+span {display:none}
+.studio-workspace .studio-pins button:is(:hover,:focus-visible)>span+span {display:block;font-size:12px}
+@media(min-width:901px){
+ .studio-workspace .studio-viewport {height:clamp(350px,58svh,620px)}
+ .studio-workspace .studio-view-dock {justify-content:center;padding:8px;gap:6px;flex-wrap:wrap}
+ .studio-workspace .studio-view-dock button {font-size:14px;min-height:44px;border-radius:8px}
+}
+
+/* Appearance controls the workspace. Lighting controls the 3D render. */
+html[data-theme] .vehicle-studio {
+  --studio-void:var(--sheet);--studio-surface:var(--card);--studio-text:var(--type);
+  --studio-raised:color-mix(in srgb,var(--type) 8%,var(--sheet));
+  --studio-muted:color-mix(in srgb,var(--type) 76%,var(--sheet));
+  --studio-line:color-mix(in srgb,var(--type) 20%,var(--sheet));--studio-signal:#c2de47;
+  background:var(--grain,none),var(--sheet);color:var(--studio-text)
+}
+html:is([data-theme=light],[data-theme=sketch]) .vehicle-studio {--studio-signal:#556b0c;color-scheme:light}
+html:is([data-theme=dark],[data-theme=creative]) .vehicle-studio {color-scheme:dark}
+.vehicle-studio .studio-header {padding-block:14px;position:relative;z-index:12;background:var(--studio-void)}
+.vehicle-studio .studio-header .theme-picker,.vehicle-studio .studio-controls select,.vehicle-studio .studio-slider output,.vehicle-studio .studio-explainer strong,.vehicle-studio .studio-noscript {color:var(--studio-text)}
+.vehicle-studio .studio-intro {padding-block:clamp(28px,3vw,48px);gap:22px}
+.vehicle-studio .studio-intro h1 {font-size:clamp(38px,4vw,64px);letter-spacing:-.05em}
+.vehicle-studio .studio-intro>p {max-width:46ch;font-size:16px}
+.vehicle-studio .studio-kicker {font-size:12px;line-height:1.5;letter-spacing:.08em}
+.vehicle-studio .studio-segment button[aria-pressed=true] {background:var(--studio-text);color:var(--studio-void)}
+.vehicle-studio .studio-toolbar .studio-primary {color:#131609!important}
+.vehicle-studio .studio-error {color:var(--studio-signal)}
+.vehicle-studio .studio-workspace {box-shadow:var(--depth);border-radius:var(--corner,18px)}
+.vehicle-studio .studio-controls :is(label,select,.studio-hint,summary,.studio-filename) {font-size:13px}
+.vehicle-studio .studio-control-heading {font-size:16px}
+.vehicle-studio .studio-header nav {font-size:14px}
+.vehicle-studio .studio-stage-bottom {color:#fff;text-shadow:0 1px 4px #000}
+html:is([data-theme=light],[data-theme=sketch]) .vehicle-studio .studio-viewport {background:radial-gradient(ellipse at center,#fff,var(--studio-raised))}
+html:is([data-theme=light],[data-theme=sketch]) .studio-viewport[data-state=fallback] .studio-stage-bottom {color:var(--type);text-shadow:none}
+html[data-theme=sketch] .studio-poster img[src*="ride.webp"] {content:url(/ride-ink.webp)}
+html[data-theme=creative] .vehicle-studio .studio-viewport {background:radial-gradient(ellipse at 50% 58%,#345048,#101616 72%)}
+@media(max-width:760px){
+  .vehicle-studio .studio-header {display:grid;grid-template-columns:1fr auto;gap:8px 12px}
+  .vehicle-studio .studio-header nav {grid-column:1/-1;justify-content:space-between;font-size:13px}
+  .vehicle-studio .studio-workspace {border-radius:0}
+  .vehicle-studio .studio-action-bar {box-shadow:0 -4px 16px #0001}
+}

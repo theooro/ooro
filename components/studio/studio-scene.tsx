@@ -24,26 +24,28 @@ export interface SceneProps {
   onPins?: (pins: { zone: Placement; x: number; y: number; visible: boolean }[]) => void;
   interactive?: boolean; scrollProgress?: number;
   modelUrl?: string;
-  onModelState?: (state: "ready" | "fallback") => void;
+  onModelState?: (state: "ready" | "fallback" | "failed") => void;
 }
 const cameras: Record<VehicleKind, Record<View, { eye: [number, number, number]; target: [number, number, number] }>> = {
   auto: {
-    overview: { eye: [2.8, 1.9, -3.3], target: [0, .95, 0] },
-    screen: { eye: [0, 1.24, .98], target: [0, 1.2, .351] },
+    overview: { eye: [3.1, 1.64, -2.65], target: [0, .85, 0] },
+    screen: { eye: [0, 1.22, .99], target: [0, 1.2, .351] },
     rear: { eye: [2.5, 1.5, 4.6], target: [0, 1.1, 1] },
     roof: { eye: [2.4, 4.5, 3], target: [0, 1.5, .3] },
-    side: { eye: [4.6, 1.8, .3], target: [0, 1, .4] },
+    // Outside side view stays on the driver-facing/back side of the mounted
+    // screen. The passenger-facing ad plane points toward +Z inside the cabin.
+    side: { eye: [4.6, 1.8, -.3], target: [0, 1, 0] },
   },
   cab: {
     overview: { eye: [3.8, 2.1, -4.6], target: [0, .85, 0] },
     screen: { eye: [-.38, 1.28, 1.18], target: [-.38, 1.2, .56] },
     rear: { eye: [2.7, 1.9, 5.3], target: [0, .85, 1.6] },
     roof: { eye: [2.6, 4.4, 3.6], target: [0, 1.5, 0] },
-    side: { eye: [5.5, 2.1, 1.1], target: [0, .8, .2] },
+    side: { eye: [5.5, 2.1, -.8], target: [0, .8, 0] },
   },
 };
 const pinPositions: Record<VehicleKind, Record<Placement, [number, number, number]>> = {
-  auto: { screen: [0, 1.21, -.06], rear: [0, 1, 1.5], roof: [0, 2, .3], side: [.73, .74, .7] },
+  auto: { screen: [0, 1.2, .35], rear: [0, .55, 1], roof: [0, 1.69, .32], side: [.65, .52, .42] },
   cab: { screen: [-.38, 1.22, .56], rear: [0, .9, 2.16], roof: [0, 1.95, .05], side: [.9, .75, .3] },
 };
 
@@ -61,7 +63,7 @@ function World(props: SceneProps) {
   const modelReady = useCallback(() => setReadyModel(modelUrl), [modelUrl]);
   const modelError = useCallback((message: string) => { setFailedModel(modelUrl); onError(message); }, [modelUrl, onError]);
   const { onModelState } = props;
-  useEffect(() => { onModelState?.(modelUrl && readyModel === modelUrl && failedModel !== modelUrl ? "ready" : "fallback"); }, [modelUrl, readyModel, failedModel, onModelState]);
+  useEffect(() => { onModelState?.(modelUrl && failedModel === modelUrl ? "failed" : modelUrl && readyModel === modelUrl ? "ready" : "fallback"); }, [modelUrl, readyModel, failedModel, onModelState]);
   const vehicleRoot = () => readyModel === props.modelUrl && readyModel && failedModel !== readyModel ? scene.getObjectByName("Production_Vehicle") : scene.getObjectByName("Vehicle_Root");
   const aspectFor = (zone: Placement) => {
     const fallback = props.vehicle === "auto" ? { screen: 16 / 9, rear: 1.15 / .56, roof: .95 / 1.8, side: 1.12 / .25 } : { screen: 16 / 9, rear: .94 / .3, roof: .59 / .14, side: 1.55 / .35 };
@@ -78,6 +80,7 @@ function World(props: SceneProps) {
     invalidate();
     const p = latest.current;
     const viewport = sizeRef.current;
+    camera.updateMatrixWorld();
     p.onPins?.(Object.entries(pinPositions[p.vehicle]).map(([zone, point]) => {
       const projected = new Vector3(...point).project(camera);
       return { zone: zone as Placement, x: (projected.x + 1) / 2 * viewport.width, y: (1 - projected.y) / 2 * viewport.height, visible: projected.z > -1 && projected.z < 1 && Math.abs(projected.x) < .95 && Math.abs(projected.y) < .9 };
@@ -125,11 +128,15 @@ function World(props: SceneProps) {
     if (scrollScene) return;
     const destination = cameras[props.vehicle][props.view];
     const orbit = controls.current;
+    const eye = new Vector3(...destination.eye);
+    const target = new Vector3(...destination.target);
+    const aspect = size.width / Math.max(size.height, 1);
+    if (aspect < 1.34) eye.sub(target).multiplyScalar(1.34 / Math.max(aspect, .8)).add(target);
     const timeline = gsap.timeline({ defaults: { duration: props.reduced || !props.active ? 0 : .85, ease: "power2.inOut", onUpdate: () => { orbit.update(); invalidate(); } } });
-    timeline.to(camera.position, { x: destination.eye[0], y: destination.eye[1], z: destination.eye[2] }, 0);
+    timeline.to(camera.position, { x: eye.x, y: eye.y, z: eye.z }, 0);
     timeline.to(orbit.target, { x: destination.target[0], y: destination.target[1], z: destination.target[2] }, 0);
     return () => { timeline.kill(); };
-  }, [props.vehicle, props.view, props.reduced, props.active, props.interactive, camera, invalidate, scrollScene]);
+  }, [props.vehicle, props.view, props.reduced, props.active, props.interactive, camera, invalidate, scrollScene, size.width, size.height]);
   const screenMeasurement = useRef<{ object: Object3D; center: Vector3; size: Vector3 } | null>(null);
   useEffect(() => {
     if (scrollScene && props.active && !props.reduced) invalidate();
@@ -185,8 +192,8 @@ function World(props: SceneProps) {
   return <>
     <color attach="background" args={[props.lighting === "night" ? "#070709" : "#b8bdc0"]} />
     <hemisphereLight args={["#ffffff", props.lighting === "night" ? "#1c1c22" : "#777d76", props.lighting === "night" ? .8 : 2.2]} />
-    <directionalLight position={[3, 6, 4]} intensity={props.lighting === "night" ? 3 : 4} color="#fff4e8" castShadow={size.width >= 700} shadow-mapSize={[768, 768]} shadow-camera-left={-5} shadow-camera-right={5} shadow-camera-top={5} shadow-camera-bottom={-5} shadow-normalBias={.04} />
-    <directionalLight position={[-4, 3, -3]} intensity={props.lighting === "night" ? 4 : 2} color="#ffffff" />
+    <directionalLight position={[3, 6, 4]} intensity={props.lighting === "night" ? (props.vehicle === "auto" ? 1.7 : 3) : 4} color="#fff4e8" castShadow={size.width >= 700} shadow-mapSize={[768, 768]} shadow-camera-left={-5} shadow-camera-right={5} shadow-camera-top={5} shadow-camera-bottom={-5} shadow-normalBias={.04} />
+    <directionalLight position={[-4, 3, -3]} intensity={props.lighting === "night" ? (props.vehicle === "auto" ? 1.8 : 4) : 2} color="#ffffff" />
     <directionalLight position={[0, 2, 5]} intensity={1.2} color="#ffffff" />
     {props.active && <StudioLighting lighting={props.lighting} shadowKey={`${props.vehicle}:${readyModel ?? "fallback"}`} compact={size.width < 700} />}
     <group name="Vehicle_Root" visible={!modelUrl || failedModel === modelUrl}><VehicleModel {...props} textures={textures} /></group>

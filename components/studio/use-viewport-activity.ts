@@ -26,7 +26,7 @@ export function useViewportActivity() {
 export function supportsWebGL() {
   const canvas = document.createElement("canvas");
   try {
-    const context = canvas.getContext("webgl2", { powerPreference: "low-power", failIfMajorPerformanceCaveat: true });
+    const context = canvas.getContext("webgl2", { powerPreference: "low-power" });
     if (!context) return false;
     context.getExtension("WEBGL_lose_context")?.loseContext();
     return true;
