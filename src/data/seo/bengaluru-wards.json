@@ -1,0 +1,1857 @@
+{
+  "West": [
+    {
+      "name": "Nagasandra",
+      "kannada": "ನಾಗಸಂದ್ರ",
+      "area": 1.911
+    },
+    {
+      "name": "Chokkasandra",
+      "kannada": "ಚೊಕ್ಕಸಂದ್ರ",
+      "area": 1.09
+    },
+    {
+      "name": "Nelagadaranahalli",
+      "kannada": "ನೆಲಗದರನಹಳ್ಳಿ",
+      "area": 2.168
+    },
+    {
+      "name": "Parvathi Nagar",
+      "kannada": "ಪಾರ್ವತಿ ನಗರ",
+      "area": 1.464
+    },
+    {
+      "name": "Rajeshwarinagar",
+      "kannada": "ರಾಜೇಶ್ವರಿನಗರ",
+      "area": 0.471
+    },
+    {
+      "name": "Shivapura",
+      "kannada": "ಶಿವಪುರ",
+      "area": 2.682
+    },
+    {
+      "name": "Rajagopala Nagara",
+      "kannada": "ರಾಜಗೋಪಾಲ ನಗರ",
+      "area": 1.001
+    },
+    {
+      "name": "Hegganahalli",
+      "kannada": "ಹೆಗ್ಗನಹಳ್ಳಿ",
+      "area": 0.881
+    },
+    {
+      "name": "Srigandhanagar",
+      "kannada": "ಶ್ರೀಗಂಧನಗರ",
+      "area": 0.752
+    },
+    {
+      "name": "Sunkadakatte",
+      "kannada": "ಸುಂಕದಕಟ್ಟೆ",
+      "area": 0.77
+    },
+    {
+      "name": "Dodda Bidarakallu",
+      "kannada": "ದೊಡ್ಡ ಬಿದರಕಲ್ಲು",
+      "area": 4.241
+    },
+    {
+      "name": "Andrahalli",
+      "kannada": "ಅಂದ್ರಹಳ್ಳಿ",
+      "area": 5.583
+    },
+    {
+      "name": "Nada prabhu Kempegowda Nagara",
+      "kannada": "ನಾಡ ಪ್ರಭು ಕೆಂಪೇಗೌಡ ನಗರ",
+      "area": 4.211
+    },
+    {
+      "name": "Herohalli",
+      "kannada": "ಹೆರೋಹಳ್ಳಿ",
+      "area": 1.496
+    },
+    {
+      "name": "Byadarahalli",
+      "kannada": "ಬ್ಯಾಡರಹಳ್ಳಿ",
+      "area": 4.158
+    },
+    {
+      "name": "Ullal",
+      "kannada": "ಉಳ್ಳಾಲ",
+      "area": 5.584
+    },
+    {
+      "name": "Nagadevanahalli",
+      "kannada": "ನಾಗದೇವನಹಳ್ಳಿ",
+      "area": 2.483
+    },
+    {
+      "name": "Kengal Hanumanthaiah West",
+      "kannada": "ಕೆಂಗಲ್ ಹನುಮಂತಯ್ಯ ಪಶ್ಚಿಮ",
+      "area": 2.327
+    },
+    {
+      "name": "Shivanapalya",
+      "kannada": "ಶಿವನಪಾಳ್ಯ",
+      "area": 1.683
+    },
+    {
+      "name": "Kengeri Kote ward",
+      "kannada": "ಕೆಂಗೇರಿ ಕೋಟೆ ವಾರ್ಡ್",
+      "area": 15.229
+    },
+    {
+      "name": "Kengeri",
+      "kannada": "ಕೆಂಗೇರಿ",
+      "area": 6.1
+    },
+    {
+      "name": "Bangarappa Nagara",
+      "kannada": "ಬಂಗಾರಪ್ಪ ನಗರ",
+      "area": 6.76
+    },
+    {
+      "name": "Rajarajeshwari Nagara",
+      "kannada": "ರಾಜರಾಜೇಶ್ವರಿ ನಗರ",
+      "area": 4.13
+    },
+    {
+      "name": "Jnana Bharathi Ward",
+      "kannada": "ಜ್ಞಾನ ಭಾರತಿ ವಾರ್ಡ್",
+      "area": 6.617
+    },
+    {
+      "name": "Vinayaka Layout",
+      "kannada": "ವಿನಾಯಕ ಲೇಔಟ್",
+      "area": 2.575
+    },
+    {
+      "name": "Mallathahalli",
+      "kannada": "ಮಲ್ಲತ್ತಹಳ್ಳಿ",
+      "area": 2.619
+    },
+    {
+      "name": "Srigandada Kaval",
+      "kannada": "ಶ್ರೀಗಂಧದ ಕಾವಲ್",
+      "area": 2.243
+    },
+    {
+      "name": "Kottegepalya",
+      "kannada": "ಕೊಟ್ಟಿಗೆಪಾಳ್ಯ",
+      "area": 2.396
+    },
+    {
+      "name": "Chowdeshwari Nagar",
+      "kannada": "ಚೌಡೇಶ್ವರಿ ನಗರ",
+      "area": 1.175
+    },
+    {
+      "name": "Kempegowda Layout",
+      "kannada": "ಕೆಂಪೇಗೌಡ ಬಡಾವಣೆ",
+      "area": 0.634
+    },
+    {
+      "name": "Freedom Fighter Ward",
+      "kannada": "ಫ್ರೀಡಂ ಫೈಟರ್ ವಾರ್ಡ್",
+      "area": 0.498
+    },
+    {
+      "name": "Laggere",
+      "kannada": "ಲಗ್ಗೆರೆ",
+      "area": 0.511
+    },
+    {
+      "name": "Lakshmi Devi Nagar",
+      "kannada": "ಲಕ್ಷ್ಮಿ ದೇವಿ ನಗರ",
+      "area": 0.524
+    },
+    {
+      "name": "Peenya",
+      "kannada": "ಪೀಣ್ಯ",
+      "area": 3.999
+    },
+    {
+      "name": "Goraguntepalya",
+      "kannada": "ಗೋರಗುಂಟೆಪಾಳ್ಯ",
+      "area": 2.114
+    },
+    {
+      "name": "Nalwadi Krishnaraja Wadiyar Ward",
+      "kannada": "ನಾಲ್ವಡಿ ಕೃಷ್ಣರಾಜ ಒಡೆಯರ್ ವಾರ್ಡ್",
+      "area": 1.787
+    },
+    {
+      "name": "Dr. Puneeth Rajkumar Ward",
+      "kannada": "ಡಾ. ಪುನೀತ್ ರಾಜ್‌ಕುಮಾರ್ ವಾರ್ಡ್",
+      "area": 0.56
+    },
+    {
+      "name": "Nandini Layout",
+      "kannada": "ನಂದಿನಿ ಲೇಔಟ್",
+      "area": 0.371
+    },
+    {
+      "name": "Jai Maruthi Nagar",
+      "kannada": "ಜೈ ಮಾರುತಿ ನಗರ",
+      "area": 0.909
+    },
+    {
+      "name": "Mahalakshmipuram",
+      "kannada": "ಮಹಾಲಕ್ಷ್ಮಿಪುರಂ",
+      "area": 0.522
+    },
+    {
+      "name": "Nagapura",
+      "kannada": "ನಾಗಪುರ",
+      "area": 0.968
+    },
+    {
+      "name": "Raja Mayura Varma Ward",
+      "kannada": "ರಾಜ ಮಯೂರ ವರ್ಮಾ ವಾರ್ಡ್",
+      "area": 0.479
+    },
+    {
+      "name": "Kethamaranahalli",
+      "kannada": "ಕೇತಮಾರನಹಳ್ಳಿ",
+      "area": 1.437
+    },
+    {
+      "name": "Shankar Mutt",
+      "kannada": "ಶಂಕರ ಮಠ",
+      "area": 0.499
+    },
+    {
+      "name": "Shakthi Ganapathi Nagara",
+      "kannada": "ಶಕ್ತಿ ಗಣಪತಿ ನಗರ",
+      "area": 0.393
+    },
+    {
+      "name": "Kamalanagara",
+      "kannada": "ಕಮಲಾನಗರ",
+      "area": 0.456
+    },
+    {
+      "name": "Vrishabhavathi Nagar",
+      "kannada": "ವೃಷಭಾವತಿ ನಗರ",
+      "area": 0.59
+    },
+    {
+      "name": "Mathikere",
+      "kannada": "ಮತ್ತಿಕೆರೆ",
+      "area": 0.672
+    },
+    {
+      "name": "Aramane Nagara",
+      "kannada": "ಅರಮನೆ ನಗರ",
+      "area": 0.875
+    },
+    {
+      "name": "Sadashiva Nagara",
+      "kannada": "ಸದಾಶಿವ ನಗರ",
+      "area": 4.97
+    },
+    {
+      "name": "Rajamahal",
+      "kannada": "ರಾಜಮಹಲ್",
+      "area": 2.437
+    },
+    {
+      "name": "Kodandarampura",
+      "kannada": "ಕೋದಂಡರಾಮಪುರ",
+      "area": 0.501
+    },
+    {
+      "name": "Malleshwaram",
+      "kannada": "ಮಲ್ಲೇಶ್ವರಂ",
+      "area": 2.139
+    },
+    {
+      "name": "Subedarpalya",
+      "kannada": "ಸುಬೇದಾರಪಾಳ್ಯ",
+      "area": 0.528
+    },
+    {
+      "name": "Subramanyanagara",
+      "kannada": "ಸುಬ್ರಹ್ಮಣ್ಯನಗರ",
+      "area": 0.83
+    },
+    {
+      "name": "Gayathri Nagara",
+      "kannada": "ಗಾಯತ್ರಿ ನಗರ",
+      "area": 0.438
+    },
+    {
+      "name": "Kuvempu Ward",
+      "kannada": "ಕುವೆಂಪು ವಾರ್ಡ್",
+      "area": 0.468
+    },
+    {
+      "name": "Dayanand Nagara",
+      "kannada": "ದಯಾನಂದ ನಗರ",
+      "area": 0.271
+    },
+    {
+      "name": "Bandi Reddy Circle Ward",
+      "kannada": "ಬಂಡಿ ರೆಡ್ಡಿ ವೃತ್ತ ವಾರ್ಡ್",
+      "area": 0.259
+    },
+    {
+      "name": "Prakash Nagara",
+      "kannada": "ಪ್ರಕಾಶ ನಗರ",
+      "area": 0.397
+    },
+    {
+      "name": "Da.Ra. Bendre Ward",
+      "kannada": "ದ.ರಾ.ಬೇಂದ್ರೆ ವಾರ್ಡ್",
+      "area": 0.527
+    },
+    {
+      "name": "Rama Mandira",
+      "kannada": "ರಾಮ ಮಂದಿರ",
+      "area": 0.662
+    },
+    {
+      "name": "Rajajinagara",
+      "kannada": "ರಾಜಾಜಿನಗರ",
+      "area": 0.879
+    },
+    {
+      "name": "Shivanagara",
+      "kannada": "ಶಿವನಗರ",
+      "area": 0.294
+    },
+    {
+      "name": "Manjunath Nagara",
+      "kannada": "ಮಂಜುನಾಥ್  ನಗರ",
+      "area": 0.285
+    },
+    {
+      "name": "Sane Guruvana Halli",
+      "kannada": "ಸಾಣೆ ಗುರುವನ ಹಳ್ಳಿ",
+      "area": 0.353
+    },
+    {
+      "name": "Basaveshwara Nagara",
+      "kannada": "ಬಸವೇಶ್ವರ ನಗರ",
+      "area": 0.869
+    },
+    {
+      "name": "Kamakshipalya",
+      "kannada": "ಕಾಮಾಕ್ಷಿಪಾಳ್ಯ",
+      "area": 0.669
+    },
+    {
+      "name": "Agrahara Dasarahalli",
+      "kannada": "ಅಗ್ರಹಾರ ದಾಸರಹಳ್ಳಿ",
+      "area": 0.524
+    },
+    {
+      "name": "Dr Rajkumar Ward",
+      "kannada": "ಡಾ. ರಾಜ್‌ಕುಮಾರ್ ವಾರ್ಡ್",
+      "area": 0.984
+    },
+    {
+      "name": "Thimmenahalli",
+      "kannada": "ತಿಮ್ಮೇನಹಳ್ಳಿ",
+      "area": 0.693
+    },
+    {
+      "name": "Kaveripura",
+      "kannada": "ಕಾವೇರಿಪುರ",
+      "area": 1.015
+    },
+    {
+      "name": "Dr. Vishnuvardhan Ward",
+      "kannada": "ಡಾII ವಿಷ್ಣುವರ್ಧನ್ ವಾರ್ಡ್",
+      "area": 0.895
+    },
+    {
+      "name": "Pattegar Palya",
+      "kannada": "ಪಟ್ಟೆಗಾರ್ ಪಾಳ್ಯ",
+      "area": 0.423
+    },
+    {
+      "name": "Marenahalli West",
+      "kannada": "ಮಾರೇನಹಳ್ಳಿ ಪಶ್ಚಿಮ",
+      "area": 0.486
+    },
+    {
+      "name": "Moodalapalya",
+      "kannada": "ಮೂಡಲಪಾಳ್ಯ",
+      "area": 0.402
+    },
+    {
+      "name": "Maruthi Mandira Ward",
+      "kannada": "ಮಾರುತಿ ಮಂದಿರ ವಾರ್ಡ್",
+      "area": 0.552
+    },
+    {
+      "name": "Anubhava Nagara",
+      "kannada": "ಅನುಭವ ನಗರ",
+      "area": 0.619
+    },
+    {
+      "name": "Nagarbhavi",
+      "kannada": "ನಾಗರಭಾವಿ",
+      "area": 2.182
+    },
+    {
+      "name": "Chandra Layout",
+      "kannada": "ಚಂದ್ರ ಲೇಔಟ್",
+      "area": 0.674
+    },
+    {
+      "name": "Nayanda Halli",
+      "kannada": "ನಾಯಂಡ ಹಳ್ಳಿ",
+      "area": 0.878
+    },
+    {
+      "name": "Attigupe",
+      "kannada": "ಅತ್ತಿಗುಪ್ಪೆ",
+      "area": 0.851
+    },
+    {
+      "name": "Hampi Nagar",
+      "kannada": "ಹಂಪಿ ನಗರ",
+      "area": 0.9
+    },
+    {
+      "name": "Hosahalli",
+      "kannada": "ಹೊಸಹಳ್ಳಿ",
+      "area": 0.628
+    },
+    {
+      "name": "Adi Chunchanagiri Ward",
+      "kannada": "ಆದಿ ಚುಂಚನಗಿರಿ ವಾರ್ಡ್",
+      "area": 0.706
+    },
+    {
+      "name": "Vidyaranyanagara",
+      "kannada": "ವಿದ್ಯಾರಣ್ಯನಗರ",
+      "area": 0.305
+    },
+    {
+      "name": "K.P Agrahara",
+      "kannada": "ಕೆ.ಪಿ. ಅಗ್ರಹಾರ",
+      "area": 0.337
+    },
+    {
+      "name": "Sangolli Rayanna Ward",
+      "kannada": "ಸಂಗೊಳ್ಳಿ ರಾಯಣ್ಣ ವಾರ್ಡ್",
+      "area": 0.197
+    },
+    {
+      "name": "Bapuji Nagara",
+      "kannada": "ಬಾಪೂಜಿ ನಗರ",
+      "area": 0.349
+    },
+    {
+      "name": "Krishnadevaraya ward",
+      "kannada": "ಕೃಷ್ಣದೇವರಾಯ ವಾರ್ಡ್",
+      "area": 0.475
+    },
+    {
+      "name": "Gali Anjaneya Temple Ward",
+      "kannada": "ಗಾಳಿ ಆಂಜನೇಯ ದೇವಸ್ಥಾನ ವಾರ್ಡ್",
+      "area": 0.775
+    },
+    {
+      "name": "Muneshwara Block",
+      "kannada": "ಮುನೇಶ್ವರ ಬ್ಲಾಕ್",
+      "area": 0.635
+    },
+    {
+      "name": "Avalahalli",
+      "kannada": "ಆವಲಹಳ್ಳಿ",
+      "area": 0.452
+    },
+    {
+      "name": "Deepanjali Nagara",
+      "kannada": "ದೀಪಾಂಜಲಿ ನಗರ",
+      "area": 1.773
+    },
+    {
+      "name": "Swamy Vivekananda Ward",
+      "kannada": "ಸ್ವಾಮಿ ವಿವೇಕಾನಂದ ವಾರ್ಡ್",
+      "area": 1.522
+    },
+    {
+      "name": "Kathriguppe",
+      "kannada": "ಕತ್ರಿಗುಪ್ಪೆ",
+      "area": 1.008
+    },
+    {
+      "name": "Srinivasa Nagara",
+      "kannada": "ಶ್ರೀನಿವಾಸ ನಗರ",
+      "area": 0.428
+    },
+    {
+      "name": "Ashoka Nagara",
+      "kannada": "ಅಶೋಕ ನಗರ",
+      "area": 0.726
+    },
+    {
+      "name": "T.R Shamanna Nagar",
+      "kannada": "ಟಿ.ಆರ್.ಶಾಮಣ್ಣ ನಗರ",
+      "area": 0.35
+    },
+    {
+      "name": "Srinagar",
+      "kannada": "ಶ್ರೀನಗರ",
+      "area": 0.293
+    },
+    {
+      "name": "Kempambudhi Ward",
+      "kannada": "ಕೆಂಪಾಂಬುಧಿ ವಾರ್ಡ್",
+      "area": 0.603
+    },
+    {
+      "name": "Hanumanthanagar",
+      "kannada": "ಹನುಮಂತನಗರ",
+      "area": 0.683
+    },
+    {
+      "name": "N.R Colony",
+      "kannada": "ಎನ್.ಆರ್. ಕಾಲೋನಿ",
+      "area": 1.057
+    },
+    {
+      "name": "Thyagarajnagar",
+      "kannada": "ತ್ಯಾಗರಾಜನಗರ",
+      "area": 0.424
+    },
+    {
+      "name": "Yediyuru",
+      "kannada": "ಯಡಿಯೂರು",
+      "area": 1.04
+    },
+    {
+      "name": "Devagiri Temple Ward",
+      "kannada": "ದೇವಗಿರಿ ದೇವಸ್ಥಾನ ವಾರ್ಡ್",
+      "area": 0.847
+    },
+    {
+      "name": "Dharmagiri Ward",
+      "kannada": "ಧರ್ಮಗಿರಿ ವಾರ್ಡ್",
+      "area": 0.635
+    },
+    {
+      "name": "Ganesh Mandira Ward",
+      "kannada": "ಗಣೇಶ್ ಮಂದಿರಾ ವಾರ್ಡ್",
+      "area": 1.433
+    },
+    {
+      "name": "Kamakya Layout",
+      "kannada": "ಕಾಮಕ್ಯ ಲೇಔಟ್",
+      "area": 0.946
+    },
+    {
+      "name": "Chikkalasandra",
+      "kannada": "ಚಿಕ್ಕಲ್ಲಸಂದ್ರ",
+      "area": 0.386
+    },
+    {
+      "name": "Ittamadu",
+      "kannada": "ಇಟ್ಟಮಡು",
+      "area": 0.459
+    },
+    {
+      "name": "Hosakerehalli",
+      "kannada": "ಹೊಸಕೆರೆಹಳ್ಳಿ",
+      "area": 0.647
+    }
+  ],
+  "North": [
+    {
+      "name": "Raja Kempegowda ward",
+      "kannada": "ರಾಜ ಕೆಂಪೇಗೌಡ ವಾರ್ಡ್",
+      "area": 1.799
+    },
+    {
+      "name": "Aerocity",
+      "kannada": "ಏರೋಸಿಟಿ",
+      "area": 10.259
+    },
+    {
+      "name": "Chowdeshwari ward",
+      "kannada": "ಚೌಡೇಶ್ವರಿ ವಾರ್ಡ್",
+      "area": 6.43
+    },
+    {
+      "name": "Nyayanga Badavane",
+      "kannada": "ನ್ಯಾಯಾಂಗ ಬಡಾವಣೆ",
+      "area": 2.552
+    },
+    {
+      "name": "Yelahanka Satellite Town",
+      "kannada": "ಯಲಹಂಕ ಸ್ಯಾಟಲೈಟ್‌ ಟೌನ್‌",
+      "area": 2.907
+    },
+    {
+      "name": "Doddabettahalli",
+      "kannada": "ದೊಡ್ಡಬೆಟ್ಟಹಳ್ಳಿ",
+      "area": 5.085
+    },
+    {
+      "name": "Attur",
+      "kannada": "ಅಟ್ಟುರು",
+      "area": 2.528
+    },
+    {
+      "name": "Singapura",
+      "kannada": "ಸಿಂಗಾಪುರ",
+      "area": 2.443
+    },
+    {
+      "name": "Kuvempunagara",
+      "kannada": "ಕುವೆಂಪುನಗರ",
+      "area": 5.482
+    },
+    {
+      "name": "Vidyaranyapura",
+      "kannada": "ವಿದ್ಯಾರಣ್ಯಪುರ",
+      "area": 1.748
+    },
+    {
+      "name": "Doddabommasandra",
+      "kannada": "ದೊಡ್ಡಬೊಮ್ಮಸಂದ್ರ",
+      "area": 4.209
+    },
+    {
+      "name": "Thindlu",
+      "kannada": "ತಿಂಡ್ಲು",
+      "area": 7.408
+    },
+    {
+      "name": "Kodigehalli",
+      "kannada": "ಕೊಡಿಗೆಹಳ್ಳಿ",
+      "area": 1.346
+    },
+    {
+      "name": "Rajiv Gandhi Nagar",
+      "kannada": "ರಾಜೀವ್ ಗಾಂಧಿ ನಗರ",
+      "area": 2.89
+    },
+    {
+      "name": "Byatarayanapura",
+      "kannada": "ಬ್ಯಾಟರಾಯನಪುರ",
+      "area": 5.09
+    },
+    {
+      "name": "Amruthahalli",
+      "kannada": "ಅಮೃತಹಳ್ಳಿ",
+      "area": 1.316
+    },
+    {
+      "name": "Jakkur",
+      "kannada": "ಜಕ್ಕೂರು",
+      "area": 7.808
+    },
+    {
+      "name": "Kempapura",
+      "kannada": "ಕೆಂಪಾಪುರ",
+      "area": 5.313
+    },
+    {
+      "name": "Thanisandra",
+      "kannada": "ಥಣಿಸಂದ್ರ",
+      "area": 2.728
+    },
+    {
+      "name": "Sampigehalli",
+      "kannada": "ಸಂಪಿಗೆಹಳ್ಳಿ",
+      "area": 8.789
+    },
+    {
+      "name": "Kogilu",
+      "kannada": "ಕೋಗಿಲು",
+      "area": 11.448
+    },
+    {
+      "name": "Nagavara",
+      "kannada": "ನಾಗವಾರ",
+      "area": 0.961
+    },
+    {
+      "name": "Hennur",
+      "kannada": "ಹೆಣ್ಣೂರು",
+      "area": 1.93
+    },
+    {
+      "name": "HBR Layout",
+      "kannada": "ಎಚ್.ಬಿ.ಆರ್. ಲೇಔಟ್",
+      "area": 1.786
+    },
+    {
+      "name": "Govindapura",
+      "kannada": "ಗೋವಿಂದಪುರ",
+      "area": 0.564
+    },
+    {
+      "name": "Samadhana Nagar",
+      "kannada": "ಸಮಾಧಾನ ನಗರ",
+      "area": 0.573
+    },
+    {
+      "name": "K.G.Halli",
+      "kannada": "ಕೆ.ಜಿ.ಹಳ್ಳಿ",
+      "area": 0.4
+    },
+    {
+      "name": "Venkateshpuram",
+      "kannada": "ವೆಂಕಟೇಶಪುರಂ",
+      "area": 0.364
+    },
+    {
+      "name": "Lingarajpura",
+      "kannada": "ಲಿಂಗರಾಜಪುರ",
+      "area": 0.925
+    },
+    {
+      "name": "Kacharakanahalli",
+      "kannada": "ಕಾಚರಕನಹಳ್ಳಿ",
+      "area": 1.417
+    },
+    {
+      "name": "Kalyan Nagar",
+      "kannada": "ಕಲ್ಯಾಣ ನಗರ",
+      "area": 1.456
+    },
+    {
+      "name": "Banaswadi",
+      "kannada": "ಬಾಣಸವಾಡಿ",
+      "area": 2.017
+    },
+    {
+      "name": "HRBR Layout",
+      "kannada": "ಹೆಚ್‌ಆರ್‌ಬಿಆರ್ ಲೇಔಟ್",
+      "area": 0.742
+    },
+    {
+      "name": "Subbayanapalya",
+      "kannada": "ಸುಬ್ಬಯ್ಯನಪಾಳ್ಯ",
+      "area": 0.479
+    },
+    {
+      "name": "Kammanahalli",
+      "kannada": "ಕಮ್ಮನಹಳ್ಳಿ",
+      "area": 0.513
+    },
+    {
+      "name": "Maruthi Seva Nagara",
+      "kannada": "ಮಾರುತಿ ಸೇವಾ ನಗರ",
+      "area": 1.199
+    },
+    {
+      "name": "Jeevanahalli",
+      "kannada": "ಜೀವನಹಳ್ಳಿ",
+      "area": 1.527
+    },
+    {
+      "name": "Shampura",
+      "kannada": "ಶಾಂಪುರ",
+      "area": 0.868
+    },
+    {
+      "name": "Kaval Byrasandra",
+      "kannada": "ಕಾವಲ್ ಬೈರಸಂದ್ರ",
+      "area": 0.727
+    },
+    {
+      "name": "Shakthi Nagar",
+      "kannada": "ಶಕ್ತಿ ನಗರ",
+      "area": 0.334
+    },
+    {
+      "name": "Periyar Nagar",
+      "kannada": "ಪೆರಿಯಾರ್ ನಗರ",
+      "area": 0.248
+    },
+    {
+      "name": "Aruna Asif Ali Ward",
+      "kannada": "ಅರುಣಾ ಆಸಿಫ್ ಅಲಿ ವಾರ್ಡ್",
+      "area": 0.354
+    },
+    {
+      "name": "Varalakshmi Nagar",
+      "kannada": "ವರಲಕ್ಷ್ಮಿ ನಗರ",
+      "area": 1.679
+    },
+    {
+      "name": "Doddanna Nagar",
+      "kannada": "ದೊಡ್ಡಣ್ಣ ನಗರ",
+      "area": 0.457
+    },
+    {
+      "name": "Kushal Nagar",
+      "kannada": "ಕುಶಾಲ್ ನಗರ",
+      "area": 0.277
+    },
+    {
+      "name": "Sagayapuram",
+      "kannada": "ಸಗಾಯಪುರಂ",
+      "area": 0.661
+    },
+    {
+      "name": "Pulakeshi Nagar",
+      "kannada": "ಪುಲಕೇಶಿ ನಗರ",
+      "area": 1.297
+    },
+    {
+      "name": "S.K Garden",
+      "kannada": "ಎಸ್.ಕೆ. ಗಾರ್ಡನ್",
+      "area": 0.987
+    },
+    {
+      "name": "Jaya Chamarajendra Nagara",
+      "kannada": "ಜಯ ಚಾಮರಾಜೇಂದ್ರ ನಗರ",
+      "area": 0.665
+    },
+    {
+      "name": "Dinnur",
+      "kannada": "ದಿಣ್ಣೂರು",
+      "area": 0.509
+    },
+    {
+      "name": "Manorayanapalya",
+      "kannada": "ಮನೋರಾಯನಪಾಳ್ಯ",
+      "area": 0.531
+    },
+    {
+      "name": "Vishwanatha Nagenahalli",
+      "kannada": "ವಿಶ್ವನಾಥ ನಾಗೇನಹಳ್ಳಿ",
+      "area": 0.969
+    },
+    {
+      "name": "R.T Nagar",
+      "kannada": "ಆರ್.ಟಿ ನಗರ",
+      "area": 0.628
+    },
+    {
+      "name": "Gangenahalli",
+      "kannada": "ಗಂಗೇನಹಳ್ಳಿ",
+      "area": 1.077
+    },
+    {
+      "name": "Ganganagar",
+      "kannada": "ಗಂಗಾನಗರ",
+      "area": 0.744
+    },
+    {
+      "name": "Hebbal",
+      "kannada": "ಹೆಬ್ಬಾಳ",
+      "area": 1.095
+    },
+    {
+      "name": "Bhoopasandra",
+      "kannada": "ಭೂಪಸಂದ್ರ",
+      "area": 2.641
+    },
+    {
+      "name": "Nagashettyhalli",
+      "kannada": "ನಾಗಶೆಟ್ಟಿಹಳ್ಳಿ",
+      "area": 0.955
+    },
+    {
+      "name": "Geddalahalli",
+      "kannada": "ಗೆದ್ದಲಹಳ್ಳಿ",
+      "area": 1.457
+    },
+    {
+      "name": "Jalahalli",
+      "kannada": "ಜಾಲಹಳ್ಳಿ",
+      "area": 1.979
+    },
+    {
+      "name": "HMT Ward",
+      "kannada": "ಎಚ್ಎಮ್.ಟಿ ವಾರ್ಡ್",
+      "area": 4.174
+    },
+    {
+      "name": "Brundavana Nagara",
+      "kannada": "ಬೃಂದಾವನ ನಗರ",
+      "area": 0.671
+    },
+    {
+      "name": "J.P PARK",
+      "kannada": "ಜೆಪಿ ಪಾರ್ಕ್",
+      "area": 0.833
+    },
+    {
+      "name": "Yeshwanthpura",
+      "kannada": "ಯಶವಂತಪುರ",
+      "area": 0.35
+    },
+    {
+      "name": "Abbigere",
+      "kannada": "ಅಬ್ಬಿಗೆರೆ",
+      "area": 4.584
+    },
+    {
+      "name": "Kammagondanahalli",
+      "kannada": "ಕಮ್ಮಗೊಂಡನಹಳ್ಳಿ",
+      "area": 1.39
+    },
+    {
+      "name": "Shettihalli",
+      "kannada": "ಶೆಟ್ಟಿಹಳ್ಳಿ",
+      "area": 3.705
+    },
+    {
+      "name": "Mallasandra",
+      "kannada": "ಮಲ್ಲಸಂದ್ರ",
+      "area": 1.189
+    },
+    {
+      "name": "Bagalagunte",
+      "kannada": "ಬಾಗಲಗುಂಟೆ",
+      "area": 2.515
+    },
+    {
+      "name": "Manjunatha Nagar",
+      "kannada": "ಮಂಜುನಾಥ ನಗರ",
+      "area": 1.491
+    },
+    {
+      "name": "Nele Maheshwaramma Temple Ward",
+      "kannada": "ನೆಲೆ ಮಹೇಶ್ವರಮ್ಮ ದೇವಸ್ಥಾನ ವಾರ್ಡ್",
+      "area": 0.59
+    },
+    {
+      "name": "Dasarahalli",
+      "kannada": "ದಾಸರಹಳ್ಳಿ",
+      "area": 0.742
+    }
+  ],
+  "South": [
+    {
+      "name": "Padmanabhanagara",
+      "kannada": "ಪದ್ಮನಾಭನಗರ",
+      "area": 0.897
+    },
+    {
+      "name": "Kadirenahalli",
+      "kannada": "ಕದಿರೇನಹಳ್ಳಿ",
+      "area": 0.653
+    },
+    {
+      "name": "Yarab nagar",
+      "kannada": "ಯಾರಬ್ ನಗರ",
+      "area": 0.283
+    },
+    {
+      "name": "Banashankari Temple Ward",
+      "kannada": "ಬನಶಂಕರಿ ದೇವಸ್ಥಾನ ವಾರ್ಡ್",
+      "area": 0.396
+    },
+    {
+      "name": "Kane Muneshwara Ward",
+      "kannada": "ಕಾನೆ ಮುನೇಶ್ವರ ವಾರ್ಡ್",
+      "area": 1.133
+    },
+    {
+      "name": "Gowdanapalya",
+      "kannada": "ಗೌಡನಪಾಳ್ಯ",
+      "area": 0.91
+    },
+    {
+      "name": "Byrasandra",
+      "kannada": "ಬೈರಸಂದ್ರ",
+      "area": 1.144
+    },
+    {
+      "name": "Tilak Nagara",
+      "kannada": "ತಿಲಕ ನಗರ",
+      "area": 1.008
+    },
+    {
+      "name": "N.A.L Layout",
+      "kannada": "ಎನ್‌.ಎ.ಎಲ್ ಲೇಔಟ್",
+      "area": 0.345
+    },
+    {
+      "name": "Abdul Kalam Nagar",
+      "kannada": "ಅಬ್ದುಲ್ ಕಲಾಂ ನಗರ",
+      "area": 0.409
+    },
+    {
+      "name": "Jayanagar East",
+      "kannada": "ಜಯನಗರ ಪೂರ್ವ",
+      "area": 0.458
+    },
+    {
+      "name": "Pattabhirama Nagara",
+      "kannada": "ಪಟ್ಟಾಭಿರಾಮ ನಗರ",
+      "area": 1.496
+    },
+    {
+      "name": "Marenahalli South",
+      "kannada": "ಮಾರೇನಹಳ್ಳಿ ದಕ್ಷಿಣ",
+      "area": 0.758
+    },
+    {
+      "name": "J.P Nagar",
+      "kannada": "ಜೆ.ಪಿ. ನಗರ",
+      "area": 1.27
+    },
+    {
+      "name": "Shakambarinagara",
+      "kannada": "ಶಾಕಂಭರಿನಗರ",
+      "area": 1.726
+    },
+    {
+      "name": "Sarakki",
+      "kannada": "ಸಾರಕ್ಕಿ",
+      "area": 0.68
+    },
+    {
+      "name": "N.S Palya",
+      "kannada": "ಎನ್.ಎಸ್. ಪಾಳ್ಯ",
+      "area": 0.722
+    },
+    {
+      "name": "Viswamanava Kuvempu Ward",
+      "kannada": "ವಿಶ್ವಮಾನವ ಕುವೆಂಪು ವಾರ್ಡ್",
+      "area": 1.39
+    },
+    {
+      "name": "New Tavarekere",
+      "kannada": "ಹೊಸ ತಾವರೆಕೆರೆ",
+      "area": 0.548
+    },
+    {
+      "name": "Madiwala",
+      "kannada": "ಮಡಿವಾಳ",
+      "area": 0.689
+    },
+    {
+      "name": "Chikka Adugodi",
+      "kannada": "ಚಿಕ್ಕ ಆಡುಗೋಡಿ",
+      "area": 0.716
+    },
+    {
+      "name": "S.G Palya",
+      "kannada": "ಎಸ್.ಜಿ. ಪಾಳ್ಯ",
+      "area": 1.241
+    },
+    {
+      "name": "Lakkasandra",
+      "kannada": "ಲಕ್ಕಸಂದ್ರ",
+      "area": 0.687
+    },
+    {
+      "name": "A Adugodi",
+      "kannada": "ಎ. ಆಡುಗೋಡಿ",
+      "area": 1.738
+    },
+    {
+      "name": "National Games Village",
+      "kannada": "ನ್ಯಾಷನಲ್ ಗೇಮ್ಸ್ ವಿಲೇಜ್",
+      "area": 0.514
+    },
+    {
+      "name": "Ejipura",
+      "kannada": "ಈಜಿಪುರ",
+      "area": 0.508
+    },
+    {
+      "name": "Sri Lakshmi Devi Ward",
+      "kannada": "ಶ್ರೀ ಲಕ್ಷ್ಮೀದೇವಿ ವಾರ್ಡ್",
+      "area": 0.724
+    },
+    {
+      "name": "Kormangala East",
+      "kannada": "ಕೋರಮಂಗಲ ಪೂರ್ವ",
+      "area": 2.285
+    },
+    {
+      "name": "Kormangala West",
+      "kannada": "ಕೋರಮಂಗಲ ಪಶ್ಚಿಮ",
+      "area": 2.445
+    },
+    {
+      "name": "Jakkasandra",
+      "kannada": "ಜಕ್ಕಸಂದ್ರ",
+      "area": 0.793
+    },
+    {
+      "name": "Kasavanahalli",
+      "kannada": "ಕಸವನಹಳ್ಳಿ",
+      "area": 7.686
+    },
+    {
+      "name": "Kudlu",
+      "kannada": "ಕೂಡ್ಲು",
+      "area": 3.356
+    },
+    {
+      "name": "Naganathapura",
+      "kannada": "ನಾಗನಾಥಪುರ",
+      "area": 3.354
+    },
+    {
+      "name": "Chikkathoguru",
+      "kannada": "ಚಿಕ್ಕ ತೋಗೂರು",
+      "area": 5.785
+    },
+    {
+      "name": "Vishwapriya Nagara",
+      "kannada": "ವಿಶ್ವಪ್ರಿಯ ನಗರ",
+      "area": 2.33
+    },
+    {
+      "name": "Beguru",
+      "kannada": "ಬೇಗೂರು",
+      "area": 2.891
+    },
+    {
+      "name": "Yelenahalli",
+      "kannada": "ಯೆಲೇನಹಳ್ಳಿ",
+      "area": 5.039
+    },
+    {
+      "name": "Doddakammanahalli",
+      "kannada": "ದೊಡ್ಡಕಮ್ಮನಹಳ್ಳಿ",
+      "area": 4.884
+    },
+    {
+      "name": "Gottigere",
+      "kannada": "ಗೊಟ್ಟಿಗೆರೆ",
+      "area": 2.059
+    },
+    {
+      "name": "Anjanapura",
+      "kannada": "ಅಂಜನಾಪುರ",
+      "area": 12.165
+    },
+    {
+      "name": "Kothanur",
+      "kannada": "ಕೊತ್ತನೂರು",
+      "area": 3.451
+    },
+    {
+      "name": "RBI Layout",
+      "kannada": "ಆರ್‌ಬಿಐ ಲೇಔಟ್",
+      "area": 2.018
+    },
+    {
+      "name": "Bheereshwara Nagar",
+      "kannada": "ಭೀರೇಶ್ವರ ನಗರ",
+      "area": 0.833
+    },
+    {
+      "name": "Harinagar",
+      "kannada": "ಹರಿನಗರ",
+      "area": 1.773
+    },
+    {
+      "name": "Konanakunte",
+      "kannada": "ಕೋಣನಕುಂಟೆ",
+      "area": 1.646
+    },
+    {
+      "name": "Yelachenahalli",
+      "kannada": "ಯೆಲಚೇನಹಳ್ಳಿ",
+      "area": 0.922
+    },
+    {
+      "name": "Chandranagara",
+      "kannada": "ಚಂದ್ರನಗರ",
+      "area": 0.614
+    },
+    {
+      "name": "Vasanthapura",
+      "kannada": "ವಸಂತಪುರ",
+      "area": 1.579
+    },
+    {
+      "name": "Uttarahalli",
+      "kannada": "ಉತ್ತರಹಳ್ಳಿ",
+      "area": 2.153
+    },
+    {
+      "name": "Sarvabhouma Nagar",
+      "kannada": "ಸಾರ್ವಭೌಮ ನಗರ",
+      "area": 1.017
+    },
+    {
+      "name": "Subramanyapura",
+      "kannada": "ಸುಬ್ರಹ್ಮಣ್ಯಪುರ",
+      "area": 7.706
+    },
+    {
+      "name": "Talagattapura",
+      "kannada": "ತಲಘಟ್ಟಪುರ",
+      "area": 18.066
+    },
+    {
+      "name": "Jaraganahalli",
+      "kannada": "ಜರಗನಹಳ್ಳಿ",
+      "area": 0.86
+    },
+    {
+      "name": "Kengal Hanumanthaiah South",
+      "kannada": "ಕೆಂಗಲ್ ಹನುಮಂತಯ್ಯ ದಕ್ಷಿಣ",
+      "area": 0.835
+    },
+    {
+      "name": "Puttenahalli",
+      "kannada": "ಪುಟ್ಟೇನಹಳ್ಳಿ",
+      "area": 1.037
+    },
+    {
+      "name": "Doresanipalya",
+      "kannada": "ದೊರೆಸಾನಿಪಾಳ್ಯ",
+      "area": 2.518
+    },
+    {
+      "name": "Hulimavu",
+      "kannada": "ಹುಳಿಮಾವು",
+      "area": 1.333
+    },
+    {
+      "name": "Arakere",
+      "kannada": "ಅರಕೆರೆ",
+      "area": 1.263
+    },
+    {
+      "name": "Vijaya Bank Layout",
+      "kannada": "ವಿಜಯ ಬ್ಯಾಂಕ್ ಲೇಔಟ್",
+      "area": 4.234
+    },
+    {
+      "name": "Bilekahalli",
+      "kannada": "ಬಿಳೇಕಹಳ್ಳಿ",
+      "area": 2.479
+    },
+    {
+      "name": "Kodi Chikkanahalli",
+      "kannada": "ಕೋಡಿ ಚಿಕ್ಕನಹಳ್ಳಿ",
+      "area": 1.128
+    },
+    {
+      "name": "Devarachikkanahalli",
+      "kannada": "ದೇವರಚಿಕ್ಕನಹಳ್ಳಿ",
+      "area": 1.19
+    },
+    {
+      "name": "Bommanahalli",
+      "kannada": "ಬೊಮ್ಮನಹಳ್ಳಿ",
+      "area": 0.885
+    },
+    {
+      "name": "Hongasandra",
+      "kannada": "ಹೊಂಗಸಂದ್ರ",
+      "area": 0.499
+    },
+    {
+      "name": "Garvebavi Palya",
+      "kannada": "ಗಾರ್ವೆಬಾವಿ ಪಾಳ್ಯ",
+      "area": 1.271
+    },
+    {
+      "name": "Singasandra",
+      "kannada": "ಸಿಂಗಸಂದ್ರ",
+      "area": 1.862
+    },
+    {
+      "name": "Bandepalya",
+      "kannada": "ಬಂಡೇಪಾಳ್ಯ",
+      "area": 1.764
+    },
+    {
+      "name": "Mangammana Palya",
+      "kannada": "ಮಂಗಮ್ಮನ ಪಾಳ್ಯ",
+      "area": 0.592
+    },
+    {
+      "name": "Hosapalya",
+      "kannada": "ಹೊಸಪಾಳ್ಯ",
+      "area": 1.316
+    },
+    {
+      "name": "Iblur",
+      "kannada": "ಇಬ್ಬಲೂರು",
+      "area": 2.798
+    },
+    {
+      "name": "Agara",
+      "kannada": "ಅಗರ",
+      "area": 1.858
+    },
+    {
+      "name": "HSR Layout",
+      "kannada": "ಎಚ್‌ಎಸ್‌ಆರ್ ಲೇಔಟ್",
+      "area": 2.668
+    }
+  ],
+  "Central": [
+    {
+      "name": "Ramaswamy Palya",
+      "kannada": "ರಾಮಸ್ವಾಮಿ ಪಾಳ್ಯ",
+      "area": 0.7
+    },
+    {
+      "name": "Jayamahal",
+      "kannada": "ಜಯಮಹಲ್",
+      "area": 1.423
+    },
+    {
+      "name": "Vasanth Nagar",
+      "kannada": "ವಸಂತ ನಗರ",
+      "area": 1.946
+    },
+    {
+      "name": "Sampangirama Nagar",
+      "kannada": "ಸಂಪಂಗಿರಾಮ ನಗರ",
+      "area": 4.676
+    },
+    {
+      "name": "Shivajinagar",
+      "kannada": "ಶಿವಾಜಿನಗರ",
+      "area": 1.163
+    },
+    {
+      "name": "Bharathi Nagar",
+      "kannada": "ಭಾರತಿ ನಗರ",
+      "area": 0.336
+    },
+    {
+      "name": "K Kamaraj Ward",
+      "kannada": "ಕೆ ಕಾಮರಾಜ್ ವಾರ್ಡ್",
+      "area": 1.985
+    },
+    {
+      "name": "Halasuru",
+      "kannada": "ಹಲಸೂರು",
+      "area": 0.514
+    },
+    {
+      "name": "Hoysala Nagara Central",
+      "kannada": "ಹೊಯ್ಸಳ ನಗರ ಕೇಂದ್ರ",
+      "area": 1.971
+    },
+    {
+      "name": "Cox Town",
+      "kannada": "ಕಾಕ್ಸ್ ಟೌನ್",
+      "area": 1.244
+    },
+    {
+      "name": "Old Baiyappanahalli",
+      "kannada": "ಹಳೆ ಬೈಯಪ್ಪನಹಳ್ಳಿ",
+      "area": 0.549
+    },
+    {
+      "name": "Kasturi Nagar",
+      "kannada": "ಕಸ್ತೂರಿ ನಗರ",
+      "area": 3.508
+    },
+    {
+      "name": "Krishnaiahnapalya",
+      "kannada": "ಕೃಷ್ಣಯ್ಯನ ಪಾಳ್ಯ",
+      "area": 1.187
+    },
+    {
+      "name": "Nagavarapalya",
+      "kannada": "ನಾಗವಾರಪಾಳ್ಯ",
+      "area": 1.962
+    },
+    {
+      "name": "Indiranagar",
+      "kannada": "ಇಂದಿರಾನಗರ",
+      "area": 2.983
+    },
+    {
+      "name": "New Thippasandra",
+      "kannada": "ನ್ಯೂ ತಿಪ್ಪಸಂದ್ರ",
+      "area": 1.98
+    },
+    {
+      "name": "Kaggadasapura",
+      "kannada": "ಕಗ್ಗದಾಸಪುರ",
+      "area": 1.153
+    },
+    {
+      "name": "G.M Palya",
+      "kannada": "ಜಿ.ಎಂ. ಪಾಳ್ಯ",
+      "area": 0.838
+    },
+    {
+      "name": "Jeevan Bhimanagar",
+      "kannada": "ಜೀವನ್ ಭೀಮನಗರ",
+      "area": 1.405
+    },
+    {
+      "name": "Kodihalli",
+      "kannada": "ಕೋಡಿಹಳ್ಳಿ",
+      "area": 1.295
+    },
+    {
+      "name": "Konena Agrahara",
+      "kannada": "ಕೋನೇನ ಅಗ್ರಹಾರ",
+      "area": 1.48
+    },
+    {
+      "name": "Domluru",
+      "kannada": "ದೊಮ್ಮಲೂರು",
+      "area": 1.156
+    },
+    {
+      "name": "Jogpalya",
+      "kannada": "ಜೋಗಪಾಳ್ಯ",
+      "area": 1.089
+    },
+    {
+      "name": "Agaram",
+      "kannada": "ಅಗರಂ",
+      "area": 11.043
+    },
+    {
+      "name": "Ashokanagar",
+      "kannada": "ಅಶೋಕನಗರ",
+      "area": 3.926
+    },
+    {
+      "name": "Vannarpet",
+      "kannada": "ವನ್ನಾರ್‌ಪೇಟೆ",
+      "area": 0.52
+    },
+    {
+      "name": "Ambedkarnagar",
+      "kannada": "ಅಂಬೇಡ್ಕರ್‌ನಗರ",
+      "area": 0.392
+    },
+    {
+      "name": "Neelasandra",
+      "kannada": "ನೀಲಸಂದ್ರ",
+      "area": 0.265
+    },
+    {
+      "name": "Austin Town",
+      "kannada": "ಆಸ್ಟಿನ್ ಟೌನ್",
+      "area": 0.424
+    },
+    {
+      "name": "Vinayakanagar",
+      "kannada": "ವಿನಾಯಕನಗರ",
+      "area": 1.278
+    },
+    {
+      "name": "Shanthinagar",
+      "kannada": "ಶಾಂತಿನಗರ",
+      "area": 1.538
+    },
+    {
+      "name": "SilverJubilee Park Ward",
+      "kannada": "ಸಿಲ್ವರ್ ಜುಬಿಲಿ ಪಾರ್ಕ್ ವಾರ್ಡ್",
+      "area": 0.626
+    },
+    {
+      "name": "Dharmaraya Swamy Temple Ward",
+      "kannada": "ಧರ್ಮರಾಯ ಸ್ವಾಮಿ ದೇವಸ್ಥಾನ ವಾರ್ಡ್",
+      "area": 0.761
+    },
+    {
+      "name": "D.V Gundappa Ward",
+      "kannada": "ಡಿ.ವಿ. ಗುಂಡಪ್ಪ ವಾರ್ಡ್",
+      "area": 0.712
+    },
+    {
+      "name": "Hombegowda Nagara",
+      "kannada": "ಹೊಂಬೇಗೌಡ ನಗರ",
+      "area": 0.962
+    },
+    {
+      "name": "Someshwara Nagara",
+      "kannada": "ಸೋಮೇಶ್ವರ ನಗರ",
+      "area": 0.615
+    },
+    {
+      "name": "BHEL Ward",
+      "kannada": "ಬಿಎಚ್‌ಇಎಲ್ ವಾರ್ಡ್",
+      "area": 1.059
+    },
+    {
+      "name": "Kanakanapalya",
+      "kannada": "ಕನಕನಪಾಳ್ಯ",
+      "area": 0.97
+    },
+    {
+      "name": "Venkat Reddy Nagara",
+      "kannada": "ವೆಂಕಟ ರೆಡ್ಡಿ ನಗರ",
+      "area": 0.202
+    },
+    {
+      "name": "Ashoka Pillar",
+      "kannada": "ಅಶೋಕ ಪಿಲ್ಲರ್‌",
+      "area": 1.547
+    },
+    {
+      "name": "V.V Puram",
+      "kannada": "ವಿ.ವಿ. ಪುರಂ",
+      "area": 1.078
+    },
+    {
+      "name": "Sunkenahalli",
+      "kannada": "ಸುಂಕೇನಹಳ್ಳಿ",
+      "area": 1.568
+    },
+    {
+      "name": "Devaraj Urs Ward",
+      "kannada": "ದೇವರಾಜ ಅರಸು ವಾರ್ಡ್‌",
+      "area": 0.533
+    },
+    {
+      "name": "Chamarajpet",
+      "kannada": "ಚಾಮರಾಜಪೇಟೆ",
+      "area": 0.887
+    },
+    {
+      "name": "K.R Market",
+      "kannada": "ಕೆ.ಆರ್. ಮಾರುಕಟ್ಟೆ",
+      "area": 0.735
+    },
+    {
+      "name": "Cheluvadi Palya",
+      "kannada": "ಚೆಲುವಾದಿ ಪಾಳ್ಯ",
+      "area": 0.216
+    },
+    {
+      "name": "IPD Salappa Ward",
+      "kannada": "ಐಪಿಡಿ ಸಾಲಪ್ಪ ವಾರ್ಡ್",
+      "area": 0.493
+    },
+    {
+      "name": "Azad Nagar",
+      "kannada": "ಆಜಾದ್ ನಗರ",
+      "area": 0.407
+    },
+    {
+      "name": "Kasturbha Nagar",
+      "kannada": "ಕಸ್ತೂರ ಬಾ ವಾರ್ಡ್‌",
+      "area": 0.371
+    },
+    {
+      "name": "JJR Nagara",
+      "kannada": "ಜೆಜೆಆರ್ ನಗರ",
+      "area": 0.532
+    },
+    {
+      "name": "Old Guddadahalli",
+      "kannada": "ಹಳೆ ಗುಡ್ಡದಹಳ್ಳಿ",
+      "area": 0.212
+    },
+    {
+      "name": "Padarayanapura",
+      "kannada": "ಪಾದರಾಯನಪುರ",
+      "area": 0.232
+    },
+    {
+      "name": "Rayapuram",
+      "kannada": "ರಾಯಪುರಂ",
+      "area": 0.21
+    },
+    {
+      "name": "Binnypete",
+      "kannada": "ಬಿನ್ನಿಪೇಟೆ",
+      "area": 0.477
+    },
+    {
+      "name": "Bhuvaneshwari Nagar",
+      "kannada": "ಭುವನೇಶ್ವರಿ ನಗರ",
+      "area": 0.237
+    },
+    {
+      "name": "Gopalpura",
+      "kannada": "ಗೋಪಾಲಪುರ",
+      "area": 1.271
+    },
+    {
+      "name": "Cottonpete",
+      "kannada": "ಕಾಟನ್‌ಪೇಟೆ",
+      "area": 0.956
+    },
+    {
+      "name": "Chickpete",
+      "kannada": "ಚಿಕ್ಕಪೇಟೆ",
+      "area": 0.615
+    },
+    {
+      "name": "Nehru Nagar",
+      "kannada": "ನೆಹರು ನಗರ",
+      "area": 1.8
+    },
+    {
+      "name": "Seshadripuram",
+      "kannada": "ಶೇಷಾದ್ರಿಪುರಂ",
+      "area": 0.383
+    },
+    {
+      "name": "Dattatreya Ward",
+      "kannada": "ದತ್ತಾತ್ರೇಯ ವಾರ್ಡ್",
+      "area": 0.498
+    },
+    {
+      "name": "Swatantra Palya Ward",
+      "kannada": "ಸ್ವತಂತ್ರ ಪಾಳ್ಯ ವಾರ್ಡ್",
+      "area": 0.359
+    },
+    {
+      "name": "Okalipuram",
+      "kannada": "ಓಕಳಿಪುರಂ",
+      "area": 0.424
+    }
+  ],
+  "East": [
+    {
+      "name": "K Narayanapura",
+      "kannada": "ಕೆ ನಾರಾಯಣಪುರ",
+      "area": 4.769
+    },
+    {
+      "name": "Horamavu",
+      "kannada": "ಹೊರಮಾವು",
+      "area": 7.824
+    },
+    {
+      "name": "Chellakere",
+      "kannada": "ಚೆಲ್ಲಕೆರೆ",
+      "area": 1.674
+    },
+    {
+      "name": "Babusab Palya",
+      "kannada": "ಬಾಬುಸಾಬ್ ಪಾಳ್ಯ",
+      "area": 1.835
+    },
+    {
+      "name": "Hoysala Nagara East",
+      "kannada": "ಹೊಯ್ಸಳ ನಗರ ಪೂರ್ವ",
+      "area": 1.615
+    },
+    {
+      "name": "Kalkere",
+      "kannada": "ಕಲ್ಕೆರೆ",
+      "area": 3.843
+    },
+    {
+      "name": "K Chennasandra",
+      "kannada": "ಕೆ ಚೆನ್ನಸಂದ್ರ",
+      "area": 2.121
+    },
+    {
+      "name": "Anandapura",
+      "kannada": "ಆನಂದಪುರ",
+      "area": 2.213
+    },
+    {
+      "name": "Bhattarahalli",
+      "kannada": "ಭಟ್ಟರಹಳ್ಳಿ",
+      "area": 2.566
+    },
+    {
+      "name": "Basavanapura",
+      "kannada": "ಬಸವನಪುರ",
+      "area": 3.941
+    },
+    {
+      "name": "Krishnanagar",
+      "kannada": "ಕೃಷ್ಣನಗರ",
+      "area": 1.23
+    },
+    {
+      "name": "Devasandra",
+      "kannada": "ದೇವಸಂದ್ರ",
+      "area": 1.288
+    },
+    {
+      "name": "Rajarajeshwari Temple ward",
+      "kannada": "ರಾಜರಾಜೇಶ್ವರಿ ದೇವಸ್ಥಾನ ವಾರ್ಡ್",
+      "area": 1.357
+    },
+    {
+      "name": "K.R Pura",
+      "kannada": "ಕೆ ಆರ್ ಪುರ",
+      "area": 0.887
+    },
+    {
+      "name": "Ramamurthy Nagara",
+      "kannada": "ರಾಮಮೂರ್ತಿ ನಗರ",
+      "area": 0.802
+    },
+    {
+      "name": "Kotthur",
+      "kannada": "ಕೊತ್ತೂರು",
+      "area": 1.235
+    },
+    {
+      "name": "Vijinapura",
+      "kannada": "ವಿಜಿನಾಪುರ",
+      "area": 0.327
+    },
+    {
+      "name": "Dooravaninagar",
+      "kannada": "ದೂರವಾಣಿನಗರ",
+      "area": 1.246
+    },
+    {
+      "name": "K.S. Nissar Ahmed Ward",
+      "kannada": "ಕೆ. ಎಸ್. ನಿಸಾರ್ ಅಹಮದ್ ವಾರ್ಡ್",
+      "area": 0.837
+    },
+    {
+      "name": "A Narayanapura",
+      "kannada": "ಎ ನಾರಾಯಣಪುರ",
+      "area": 1.302
+    },
+    {
+      "name": "Uday Nagar",
+      "kannada": "ಉದಯ್ ನಗರ",
+      "area": 0.776
+    },
+    {
+      "name": "Mahadevapura",
+      "kannada": "ಮಹದೇವಪುರ",
+      "area": 2.708
+    },
+    {
+      "name": "Sangama Ward",
+      "kannada": "ಸಂಗಮ ವಾರ್ಡ್",
+      "area": 1.991
+    },
+    {
+      "name": "Vignananagara",
+      "kannada": "ವಿಜ್ಞಾನನಗರ",
+      "area": 1.327
+    },
+    {
+      "name": "L.B Shastri Nagar",
+      "kannada": "ಎಲ್.ಬಿ.ಶಾಸ್ತ್ರಿ ನಗರ",
+      "area": 0.421
+    },
+    {
+      "name": "Jagadish Nagar",
+      "kannada": "ಜಗದೀಶ್ ನಗರ",
+      "area": 1.415
+    },
+    {
+      "name": "Vibhootipura",
+      "kannada": "ವಿಭೂತಿಪುರ",
+      "area": 4.716
+    },
+    {
+      "name": "Byrathi",
+      "kannada": "ಬೈರತಿ",
+      "area": 5.743
+    },
+    {
+      "name": "Hoodi",
+      "kannada": "ಹೂಡಿ",
+      "area": 4.19
+    },
+    {
+      "name": "Belathur",
+      "kannada": "ಬೆಳತ್ತೂರ್",
+      "area": 7.653
+    },
+    {
+      "name": "Kadugodi",
+      "kannada": "ಕಾಡುಗೋಡಿ",
+      "area": 4.511
+    },
+    {
+      "name": "Channasandra",
+      "kannada": "ಚನ್ನಸಂದ್ರ",
+      "area": 2.274
+    },
+    {
+      "name": "S.M Krishna Ward",
+      "kannada": "ಎಸ್.ಎಂ ಕೃಷ್ಣ ವಾರ್ಡ್",
+      "area": 4.914
+    },
+    {
+      "name": "Kaveri Nagara",
+      "kannada": "ಕಾವೇರಿ ನಗರ",
+      "area": 2.883
+    },
+    {
+      "name": "Garudachar Palya",
+      "kannada": "ಗರುಡಾಚಾರ್ ಪಾಳ್ಯ",
+      "area": 1.311
+    },
+    {
+      "name": "Bharath Aikya Ward",
+      "kannada": "ಭಾರತ್ ಐಕ್ಯ ವಾರ್ಡ್",
+      "area": 3.936
+    },
+    {
+      "name": "Kundalahalli",
+      "kannada": "ಕುಂದಲಹಳ್ಳಿ",
+      "area": 5.651
+    },
+    {
+      "name": "Whitefield",
+      "kannada": "ವೈಟ್‌ಫೀಲ್ಡ್",
+      "area": 4.452
+    },
+    {
+      "name": "Hagaduru",
+      "kannada": "ಹಗದೂರು",
+      "area": 5.8
+    },
+    {
+      "name": "Varthur",
+      "kannada": "ವರ್ತೂರು",
+      "area": 9.154
+    },
+    {
+      "name": "Munnenkolalu",
+      "kannada": "ಮುನ್ನೇನಕೊಳಲು",
+      "area": 2.484
+    },
+    {
+      "name": "Priyadarshini Ward",
+      "kannada": "ಪ್ರಿಯದರ್ಶಿನಿ ವಾರ್ಡ್",
+      "area": 1.596
+    },
+    {
+      "name": "Dodda Nekkundi",
+      "kannada": "ದೊಡ್ಡ ನೆಕ್ಕುಂಡಿ",
+      "area": 3.64
+    },
+    {
+      "name": "Ashwath Nagar",
+      "kannada": "ಅಶ್ವಥ್ ನಗರ",
+      "area": 1.272
+    },
+    {
+      "name": "Marathahalli",
+      "kannada": "ಮಾರತಹಳ್ಳಿ",
+      "area": 1.0
+    },
+    {
+      "name": "Yamalur",
+      "kannada": "ಯಮಲೂರು",
+      "area": 7.055
+    },
+    {
+      "name": "Bellanduru",
+      "kannada": "ಬೆಳ್ಳಂದೂರು",
+      "area": 1.913
+    },
+    {
+      "name": "Panathur",
+      "kannada": "ಪಣತ್ತೂರು",
+      "area": 8.662
+    },
+    {
+      "name": "Shivanasamudra Ward",
+      "kannada": "ಶಿವನಸಮುದ್ರ ವಾರ್ಡ್",
+      "area": 4.575
+    },
+    {
+      "name": "Gunjur",
+      "kannada": "ಗುಂಜೂರು",
+      "area": 12.74
+    }
+  ]
+}

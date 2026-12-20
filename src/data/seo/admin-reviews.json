@@ -1,0 +1,52 @@
+[
+  {
+    "slug": "kondapur",
+    "keyLandmarks": [
+      "Botanical Garden"
+    ],
+    "majorCorridors": [
+      "Kothaguda junction"
+    ],
+    "commuterProfile": "Separate Botanical Garden visitor trips from weekday office transfers through Kothaguda. Give the campus entrance for a lunch offer."
+  },
+  {
+    "slug": "uppal",
+    "keyLandmarks": [
+      "Uppal Metro"
+    ],
+    "majorCorridors": [
+      "Warangal Highway"
+    ],
+    "commuterProfile": "Separate stadium event arrivals from routine metro feeder journeys. Include match dates only when the offer depends on the event."
+  },
+  {
+    "slug": "lb-nagar",
+    "keyLandmarks": [
+      "LB Nagar Metro"
+    ],
+    "majorCorridors": [
+      "Vijayawada Highway"
+    ],
+    "commuterProfile": "A metro transfer here may continue east beyond the neighbourhood. Specify the service radius for a clinic or coaching centre."
+  },
+  {
+    "slug": "shamshabad",
+    "keyLandmarks": [
+      "Rajiv Gandhi International Airport"
+    ],
+    "majorCorridors": [
+      "Airport Approach Road"
+    ],
+    "commuterProfile": "Separate village retail visits from terminal transfers. An airport-bound preference does not include terminal advertising rights."
+  },
+  {
+    "slug": "miyapur",
+    "keyLandmarks": [
+      "Miyapur Metro"
+    ],
+    "majorCorridors": [
+      "Mumbai Highway"
+    ],
+    "commuterProfile": "Distinguish end-of-line rail transfers from residential errands towards Madinaguda. Give the apartment cluster for home services."
+  }
+]

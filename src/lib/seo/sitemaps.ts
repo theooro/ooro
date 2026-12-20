@@ -1,25 +1,159 @@
 import { siteUrl } from "@/lib/site";
 import { publishedGuides } from "@/content/guides";
-import { cities, cityPath, getCity, localities, localityPath } from "@/src/data/seo/locations-registry";
+import { cities } from "@/src/data/seo/locations-registry";
 import { formats, founders, industries } from "@/src/data/seo/catalog";
-import { locationQuality } from "./quality-gate";
-export const sitemapPartitions = ["core", "cities", "localities", "solutions", "founders-journal"] as const;
-export type SitemapPartition = typeof sitemapPartitions[number];
-export interface SitemapEntry { path: string; lastmod: string | null; priority: number }
+import { units } from "../../data/seo/admin-hierarchy";
+import { adminIndexGate } from "./admin-index-gate";
+export type SitemapPartition =
+  | "core"
+  | "states"
+  | "districts"
+  | "metros-zones"
+  | "localities"
+  | `towns-${number}`;
+const buckets: Map<SitemapPartition, string[]> = new Map();
+for (const key of [
+  "core",
+  "states",
+  "districts",
+  "metros-zones",
+  "localities",
+  "towns-1",
+] as const)
+  buckets.set(key, []);
+let towns = 0;
+for (const u of units.values()) {
+  if (!adminIndexGate(u).index) continue;
+  const part: SitemapPartition =
+    u.level === "COUNTRY"
+      ? "core"
+      : u.level === "STATE"
+        ? "states"
+        : u.level === "DISTRICT"
+          ? "districts"
+          : u.metro === u.slug
+            ? "metros-zones"
+            : u.level.startsWith("TOWN_")
+              ? `towns-${1 + Math.floor(towns++ / 25000)}`
+              : ["LOCALITY", "WARD"].includes(u.level) ||
+                  u.path.startsWith("/ads-in/")
+                ? "localities"
+                : "metros-zones";
+  if (!buckets.has(part)) buckets.set(part, []);
+  buckets.get(part)!.push(u.path);
+}
+export const sitemapPartitions = [...buckets.keys()];
+export interface SitemapEntry {
+  path: string;
+  lastmod: string | null;
+  priority: number;
+}
 // Content review dates, never the time a crawler fetches the sitemap.
 export const seoReviewedOn = "2026-12-07";
-const corePaths = ["/", "/about", "/careers", "/contact", "/advertise", "/for-brands", "/for-agencies", "/how-it-works", "/methodology", "/bengaluru", "/coverage", "/bengaluru-advertising-areas", "/cab-advertising-bengaluru", "/how-to-advertise-on-ooro-screens", "/digital-advertising-bengaluru", "/auto-rickshaw-advertising-bangalore", "/outdoor-advertising-bengaluru", "/small-business-advertising-bangalore", "/auto-advertising-cost-bengaluru", "/guides", "/tools/ad-budget-planner"];
+const corePaths = [
+  "/",
+  "/about",
+  "/careers",
+  "/contact",
+  "/advertise",
+  "/for-brands",
+  "/for-agencies",
+  "/how-it-works",
+  "/methodology",
+  "/bengaluru",
+  "/coverage",
+  "/bengaluru-advertising-areas",
+  "/cab-advertising-bengaluru",
+  "/how-to-advertise-on-ooro-screens",
+  "/digital-advertising-bengaluru",
+  "/auto-rickshaw-advertising-bangalore",
+  "/outdoor-advertising-bengaluru",
+  "/small-business-advertising-bangalore",
+  "/auto-advertising-cost-bengaluru",
+  "/guides",
+  "/tools/ad-budget-planner",
+];
 export function sitemapEntries(partition: SitemapPartition): SitemapEntry[] {
-  const entries = (paths: readonly string[], priority: number, lastmod: string | null = seoReviewedOn) => paths.map(path => ({ path, priority, lastmod }));
-  switch (partition) {
-    case "core": return [...entries(corePaths, 0.7, null).map(entry => ["/", "/about", "/advertise"].includes(entry.path) ? { ...entry, lastmod: seoReviewedOn } : entry), ...entries(["/advertising", "/formats", "/industries", "/tools/dooh-cost-calculator", "/tools/campaign-brief-builder", "/partners/fleets"], 0.8), ...entries(cities.filter(city => city.status === "ACTIVE_PILOT").map(city => `/partners/drivers/${city.slug}`), 0.6)];
-    case "cities": return entries(cities.filter(city => locationQuality(city).index).map(cityPath), 0.8);
-    case "localities": return entries(localities.filter(area => { const city = getCity(area.citySlug); return city && locationQuality(city, area).index; }).map(localityPath), 0.7);
-    case "solutions": return entries([...formats.map(format => `/formats/${format.slug}`), ...industries.map(industry => `/industries/${industry.slug}`)], 0.7);
-    case "founders-journal": return [...entries(["/founders", ...founders.map(person => `/founders/${person.slug}`)], 0.7), ...entries(["/field-journal"], 0.6, null), ...publishedGuides.map(guide => ({ path: `/guides/${guide.slug}`, priority: 0.6, lastmod: guide.dateModified ?? null }))];
-  }
+  const entries = (
+    paths: readonly string[],
+    priority: number,
+    lastmod: string | null = seoReviewedOn,
+  ) => paths.map((path) => ({ path, priority, lastmod }));
+  const pages = entries(buckets.get(partition) ?? [], 0.7, "2026-12-20");
+  if (partition !== "core") return pages;
+  return [
+    ...pages,
+    ...entries(corePaths, 0.7, null).map((entry) =>
+      ["/", "/about", "/advertise"].includes(entry.path)
+        ? { ...entry, lastmod: seoReviewedOn }
+        : entry,
+    ),
+    ...entries(
+      [
+        "/advertising",
+        "/formats",
+        "/industries",
+        "/tools/dooh-cost-calculator",
+        "/tools/campaign-brief-builder",
+        "/partners/fleets",
+      ],
+      0.8,
+    ),
+    ...entries(
+      cities
+        .filter((city) => city.status === "ACTIVE_PILOT")
+        .map((city) => `/partners/drivers/${city.slug}`),
+      0.6,
+    ),
+    ...entries(
+      [
+        ...formats.map((format) => `/formats/${format.slug}`),
+        ...industries.map((industry) => `/industries/${industry.slug}`),
+      ],
+      0.7,
+    ),
+    ...entries(
+      ["/founders", ...founders.map((person) => `/founders/${person.slug}`)],
+      0.7,
+    ),
+    ...entries(["/field-journal"], 0.6, null),
+    ...publishedGuides.map((guide) => ({
+      path: `/guides/${guide.slug}`,
+      priority: 0.6,
+      lastmod: guide.dateModified ?? null,
+    })),
+  ];
 }
-export function escapeXml(text: string): string { return text.replace(/[<>&"']/g, char => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[char]!); }
-export function sitemapXml(partition: SitemapPartition): string { return `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${sitemapEntries(partition).map(entry => `<url><loc>${escapeXml(`${siteUrl}${entry.path}`)}</loc>${entry.lastmod ? `<lastmod>${entry.lastmod}</lastmod>` : ""}<priority>${entry.priority}</priority></url>`).join("")}</urlset>`; }
-export function sitemapIndexXml(): string { return `<?xml version="1.0" encoding="UTF-8"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${sitemapPartitions.map(partition => `<sitemap><loc>${siteUrl}/sitemaps/${partition}.xml</loc></sitemap>`).join("")}</sitemapindex>`; }
-export function indexablePaths(): ReadonlySet<string> { return new Set(sitemapPartitions.flatMap(partition => sitemapEntries(partition).map(entry => entry.path))); }
+export function escapeXml(text: string): string {
+  return text.replace(
+    /[<>&"']/g,
+    (char) =>
+      ({
+        "<": "&lt;",
+        ">": "&gt;",
+        "&": "&amp;",
+        '"': "&quot;",
+        "'": "&apos;",
+      })[char]!,
+  );
+}
+export function sitemapXml(partition: SitemapPartition): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${sitemapEntries(
+    partition,
+  )
+    .map(
+      (entry) =>
+        `<url><loc>${escapeXml(`${siteUrl}${entry.path}`)}</loc>${entry.lastmod ? `<lastmod>${entry.lastmod}</lastmod>` : ""}<priority>${entry.priority}</priority></url>`,
+    )
+    .join("")}</urlset>`;
+}
+export function sitemapIndexXml(): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${sitemapPartitions.map((partition) => `<sitemap><loc>${siteUrl}/sitemaps/${partition}.xml</loc></sitemap>`).join("")}</sitemapindex>`;
+}
+export function indexablePaths(): ReadonlySet<string> {
+  return new Set(
+    sitemapPartitions.flatMap((partition) =>
+      sitemapEntries(partition).map((entry) => entry.path),
+    ),
+  );
+}

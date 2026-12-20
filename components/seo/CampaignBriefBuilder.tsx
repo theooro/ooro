@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 
-const fields = [
+const baseFields = [
   { key: "brand", label: "Brand or business", placeholder: "e.g. a neighbourhood café" },
   { key: "objective", label: "Campaign objective", placeholder: "e.g. introduce a new location" },
   { key: "audience", label: "Audience context", placeholder: "Who may find this offer useful, and why?" },
@@ -16,9 +16,10 @@ const fields = [
   { key: "reporting", label: "Reporting questions", placeholder: "Proof-of-Play definition, screens, exceptions, report timing" },
 ] as const;
 
-type BriefKey = (typeof fields)[number]["key"];
+type BriefKey = (typeof baseFields)[number]["key"];
 
-export function CampaignBriefBuilder({ initialValues = {} }: { initialValues?: Partial<Record<BriefKey, string>> }) {
+export function CampaignBriefBuilder({ initialValues = {}, national = false }: { national?: boolean; initialValues?: Partial<Record<BriefKey, string>> }) {
+  const fields = useMemo(() => baseFields.map(field => national && field.key === "areas" ? {...field,label:"Preferred areas"} : field), [national]);
   const [values, setValues] = useState<Record<BriefKey, string>>({
     brand: "", objective: "", audience: "", areas: "", delivery: "", budget: "",
     message: "", action: "", creative: "", destination: "", reporting: "", ...initialValues,
@@ -30,7 +31,7 @@ export function CampaignBriefBuilder({ initialValues = {} }: { initialValues?: P
     ...fields.map(({ key, label }) => `${label}: ${values[key].trim() || "[Add details]"}`),
     "",
     "Planning note: This brief is a request, not a confirmation of inventory, reach, price, route or booking. Delivery and terms require provider confirmation.",
-  ].join("\n"), [values]);
+  ].join("\n"), [values, fields]);
 
   async function copyBrief() {
     try {
