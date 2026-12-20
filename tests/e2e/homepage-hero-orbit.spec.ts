@@ -5,6 +5,7 @@ declare global { interface Window { orbitProbe: OrbitProbe } }
 
 async function instrument(page: Page, memory = 8, unavailable = false) {
   await page.addInitScript(({ memory, unavailable }) => {
+    localStorage.setItem("ooro-theme", "dark");
     Object.defineProperty(navigator, "deviceMemory", { configurable: true, value: memory });
     Object.defineProperty(navigator, "hardwareConcurrency", { configurable: true, value: 8 });
     window.orbitProbe = { draws: 0, deletedBuffers: 0, hidden: false };
@@ -60,7 +61,7 @@ for (const width of [390, 1440]) {
     await expect(page.locator(".orbit-header")).toHaveCSS("position", "fixed");
     const layout = async () => page.evaluate(async () => {
       await document.fonts.ready;
-      const selectors = [".orbit-header", ".orbit-hero h1", ".orbit-hero-actions", ".orbit-passenger-photo", ".orbit-cabin-stamp", ".orbit-hero-bottom", "#hardware", "#features", "#experience", "#network", "#campaigns", "#reality", "#campaign-process", "#plan", ".orbit-footer-preserved"];
+      const selectors = [".orbit-header", ".orbit-hero h1", ".orbit-hero-actions", ".orbit-hero .orbit-passenger-photo", ".orbit-cabin-stamp", ".orbit-hero-bottom", "#hardware", "#features", "#experience", "#network", "#campaigns", "#reality", "#campaign-process", "#plan", ".orbit-footer-preserved"];
       return { text: document.querySelector(".orbit-site")!.textContent, boxes: selectors.map((selector) => {
         const box = document.querySelector(selector)!.getBoundingClientRect();
         return { selector, x: box.x, y: box.y + scrollY, width: box.width, height: box.height };
@@ -86,7 +87,7 @@ for (const width of [390, 1440]) {
     expect(await canvas.evaluate((node: HTMLCanvasElement) => node.width / node.getBoundingClientRect().width)).toBeLessThanOrEqual(1.76);
     const primary = page.locator(".orbit-hero-actions a").first();
     await expect(primary).toBeVisible();
-    for (const selector of [".orbit-hero h1", ".orbit-hero-actions a", ".orbit-passenger-photo", ".orbit-header a"]) {
+    for (const selector of [".orbit-hero h1", ".orbit-hero-actions a", ".orbit-hero .orbit-passenger-photo", ".orbit-header a"]) {
       await page.locator(selector).first().scrollIntoViewIfNeeded();
       expect(await page.locator(selector).first().evaluate((node) => {
         const rect = node.getBoundingClientRect(); const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
@@ -118,7 +119,7 @@ test("reduced motion, low-power devices and unavailable WebGL keep a static fall
     await expect(page.locator(".flagship-product-poster")).toHaveCSS("opacity", "1");
     await expect(page.locator(".flagship-product canvas")).toHaveCount(0);
     await expect(page.locator(".orbit-hero h1")).toBeVisible();
-    await expect(page.locator(".orbit-passenger-photo img")).toBeVisible();
+    await expect(page.locator(".orbit-hero .orbit-passenger-photo img")).toBeVisible();
     await expect(page.locator(".orbit-hero-actions a").first()).toBeVisible();
     expect(errors, policy).toEqual([]);
     await context.close();
@@ -177,7 +178,7 @@ test("navigation releases GPU buffers and leaves no rendering loop or console er
 
 test("wheel input over the active orbit/media retains native page scrolling", async ({ page }) => {
   await instrument(page); await ready(page);
-  const photo = await page.locator(".orbit-passenger-photo").boundingBox();
+  const photo = await page.locator(".orbit-hero .orbit-passenger-photo").boundingBox();
   await page.mouse.move(photo!.x + photo!.width / 2, photo!.y + photo!.height / 2);
   const before = await page.locator(".orbit-hero-visual-chapter").evaluate((node) => node.getBoundingClientRect().top);
   await page.mouse.wheel(0, 400);

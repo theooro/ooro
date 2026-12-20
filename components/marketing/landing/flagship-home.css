@@ -166,3 +166,17 @@
  .orbit-site .orbit-road-card{padding:18px}
  .orbit-site .orbit-road-card h3{margin:16px 0 8px}
 }
+
+/* Interactive views have their own controls and need no scroll-driven camera track. */
+.orbit-site .orbit-hero-grid[data-interactive=true] {align-items:center}
+.orbit-site [data-interactive=true] .orbit-hero-copy {position:relative;top:auto;align-self:center}
+.orbit-site [data-interactive=true] .orbit-hero-visual-chapter {min-height:0}
+.orbit-site [data-interactive=true] .orbit-hero-visual-chapter .orbit-hero-visual {
+  position:relative;top:auto;height:auto;min-height:0;width:100%;margin:0;padding:0;animation:none;
+}
+.orbit-site [data-interactive=true] .creative-show .art-controls {display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px}
+.orbit-site [data-interactive=true] .creative-show .art-controls a {display:inline-flex;align-items:center;min-height:44px}
+.orbit-site [data-interactive=true] .creative-show .art-controls a[href="/studio"] {text-decoration:underline;text-underline-offset:4px}
+.orbit-site #creative-lab {scroll-margin-top:100px}
+.orbit-site [data-interactive=true] .orbit-hero h1>span:first-of-type {color:var(--brand-primary)}
+html:is([data-theme=light],[data-theme=sketch]) .orbit-site .orbit-features .orbit-section-head {background:var(--paper)}

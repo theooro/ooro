@@ -27,5 +27,5 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       { "@type": "WebSite", "@id": `${siteUrl}/#website`, url: siteUrl, name: siteName, alternateName: "Ooro", description: siteDescription, publisher: { "@id": `${siteUrl}/#organization` }, inLanguage: "en-IN" },
     ],
   };
-  return <html lang="en" suppressHydrationWarning><body><script dangerouslySetInnerHTML={{__html:`try{const t=localStorage.getItem("ooro-theme");if(["light","dark","sketch","creative"].includes(t))document.documentElement.dataset.theme=t}catch{}`}} />{children}<script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(structuredData) }}/></body></html>;
+  return <html lang="en" data-theme="creative" suppressHydrationWarning><body><script dangerouslySetInnerHTML={{__html:`try{const t=localStorage.getItem("ooro-theme");if(["light","dark","sketch","creative"].includes(t))document.documentElement.dataset.theme=t}catch{}`}} />{children}<script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(structuredData) }}/></body></html>;
 }

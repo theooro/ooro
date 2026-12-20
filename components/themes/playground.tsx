@@ -330,6 +330,7 @@ export function Playground() {
       }
     }
   }
+  if (!enabled) return null;
   const [category, brand, title, action] = concepts[art.index];
   const options = (
     <label>
@@ -355,10 +356,11 @@ export function Playground() {
     <div className="art-controls">
       {options}
       <a href="#creative-lab">Preview my ad ↓</a>
+      <a href="/studio">Open branding studio ↗</a>
     </div>
   );
   return (
-    <div className="ooro-motion" hidden={!enabled}>
+    <div className="ooro-motion">
     <div className="creative-show">
       <Stage art={art} creative={theme === "creative"} />
       {controls}

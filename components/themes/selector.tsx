@@ -29,11 +29,11 @@ function current() {
   return (
     choices.find(
       ([id]) => id === document.documentElement.dataset.theme,
-    )?.[0] ?? "dark"
+    )?.[0] ?? "creative"
   );
 }
 export function useTheme() {
-  return useSyncExternalStore(subscribe, current, () => "dark" as Theme);
+  return useSyncExternalStore(subscribe, current, () => "creative" as Theme);
 }
 function select(theme: Theme) {
   const html = document.documentElement;

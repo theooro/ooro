@@ -26,6 +26,7 @@ for (const width of [375, 414, 1440]) test(`homepage contains visible sections d
 test('paused and resized hero keeps its poster and passenger photograph visible', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.addInitScript(() => {
+    localStorage.setItem("ooro-theme", "dark");
     Object.defineProperty(navigator, 'deviceMemory', { configurable: true, value: 8 });
     Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, value: 8 });
   });
@@ -38,12 +39,13 @@ test('paused and resized hero keeps its poster and passenger photograph visible'
     await page.setViewportSize(viewport);
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(page.locator('.orbit-header')).toBeVisible();
-    await expect(page.locator('.orbit-passenger-photo img')).toBeVisible();
+    await expect(page.locator('.orbit-hero .orbit-passenger-photo img')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
 });
 
 test('mobile hero has no sticky dead runway and contains its passenger inset', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("ooro-theme", "dark"));
   await page.setViewportSize({ width: 375, height: 812 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/', { waitUntil: 'networkidle' });
@@ -97,6 +99,7 @@ test('feature and campaign cards stay rendered through fast scroll and viewport 
 });
 
 test('mobile hero camera follows a bounded orbit as the compact stage scrolls past', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("ooro-theme", "dark"));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.goto('/', { waitUntil: 'networkidle' });

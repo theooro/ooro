@@ -528,10 +528,6 @@ html:has(.orbit-site) { scroll-behavior:auto; background:#08090c; }
 .orbit-site .orbit-footer-preserved :where(h3) {font-family:var(--font-sans)}
 @media(max-width:699px){.orbit-site .orbit-footer-preserved .container-ooro{width:calc(100% - 40px)}}
 
-/* Keep both hero presentations mounted so theme changes retain their state.
-   Sketch/Creative use the perspective-correct passenger showroom. */
-.legacy-theme-visual { display:contents; }
-.legacy-theme-visual[hidden], .ooro-motion[hidden] { display:none !important; }
 .orbit-hero-visual .ooro-motion { position:relative; width:100%; min-width:0; color:var(--orbit-text); }
 .orbit-hero-visual .ooro-motion .creative-show { position:relative; inset:auto; transform:none; width:100%; max-width:690px; margin:auto; }
 .orbit-hero-visual .ooro-motion .vehicle-window { aspect-ratio:1.6; }
