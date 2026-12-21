@@ -113,7 +113,17 @@ if (config.nodeEnv === 'production' && (!productionDatabaseUrl || /(?:^|[@:/])(?
   }))
 }
 
+// Staging may run without payment credentials. Reject mixed or live configurations before listening.
+if (config.deploymentEnvironment.trim().toLowerCase() === 'staging') {
+  const paymentConfigured = config.razorpayMode || config.razorpayKeyId || config.razorpayKeySecret || config.razorpayWebhookSecret
+  if (paymentConfigured && (config.razorpayMode !== 'test' || !config.razorpayKeyId.startsWith('rzp_test_') ||
+    !config.razorpayKeySecret.trim() || !config.razorpayWebhookSecret.trim())) {
+    throw new Error('Staging requires a complete Razorpay test configuration or payments disabled')
+  }
+}
+
 if (config.nodeEnv === 'production') {
+  if (!process.env.DATABASE_URL?.trim()) throw new Error('DATABASE_URL must be configured in production')
   if (config.jwtSecret === 'development-only-change-me' || config.jwtSecret.length < 32) throw new Error('JWT_SECRET must be configured in production')
   if (config.devMockOtpEnabled) throw new Error('DEV_MOCK_OTP_ENABLED must be false in production')
   if (config.driverAuthPhoneEnabled) {
@@ -128,6 +138,7 @@ if (config.nodeEnv === 'production') {
   if (config.documentStorageMode !== 's3') throw new Error('DOCUMENT_STORAGE_MODE must be s3 in production')
   if (config.documentStorageKey === 'development-only-document-key-change-me' || config.documentStorageKey.length < 32) throw new Error('DOCUMENT_STORAGE_KEY must be configured in production')
   if (!config.documentStorageBucket || !config.documentStorageAccessKeyId || !config.documentStorageSecretAccessKey) throw new Error('Private document S3 credentials must be configured in production')
+  if (!config.documentScannerHost.trim() || !Number.isInteger(config.documentScannerPort) || config.documentScannerPort < 1 || config.documentScannerPort > 65535) throw new Error('DOCUMENT_SCANNER_HOST and valid DOCUMENT_SCANNER_PORT required in production')
   if (config.documentScanMode !== 'remote') throw new Error('DOCUMENT_SCAN_MODE must be remote in production')
 }
 

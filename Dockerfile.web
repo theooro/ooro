@@ -25,8 +25,10 @@ COPY . .
 
 ARG NEXT_PUBLIC_API_URL
 ARG NEXT_PUBLIC_SITE_URL
+ARG NEXT_PUBLIC_DEVICE_DATA_SOURCE
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL
+ENV NEXT_PUBLIC_DEVICE_DATA_SOURCE=$NEXT_PUBLIC_DEVICE_DATA_SOURCE
 
 RUN pnpm --filter @ooro/api exec prisma generate
 RUN pnpm build
@@ -46,9 +48,13 @@ COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/pnpm-lock.yaml ./pnpm-lock.yaml
 COPY --from=build /app/pnpm-workspace.yaml ./pnpm-workspace.yaml
 COPY --from=build /app/node_modules ./node_modules
+# next start loads the session guards and redirects from the config at runtime.
+COPY --from=build /app/next.config.ts ./next.config.ts
+COPY --from=build /app/src/lib/seo/redirects.ts ./src/lib/seo/redirects.ts
+COPY --from=build /app/src/data/seo/catalog.ts /app/src/data/seo/locations-registry.ts ./src/data/seo/
 COPY --from=build /app/.next ./.next
 COPY --from=build /app/public ./public
 COPY --from=build /app/scripts/diagnose-super-admin.mjs ./scripts/diagnose-super-admin.mjs
 
 EXPOSE 8080
-CMD ["sh", "-c", "pnpm exec next start --hostname 0.0.0.0 --port \"${PORT:-8080}\""]
+CMD ["sh", "-c", "exec node node_modules/next/dist/bin/next start --hostname 0.0.0.0 --port \"${PORT:-8080}\""]

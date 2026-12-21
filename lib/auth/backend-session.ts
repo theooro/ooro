@@ -94,6 +94,23 @@ export async function getAuthenticatedAdmin({ refreshSession = true } = {}) {
   return { accessToken: current.accessToken, role: auth.role, userId: auth.userId };
 }
 
+export async function getAuthenticatedHiringHr({ refreshSession = true } = {}) {
+  const value = (await cookies()).get(SESSION_COOKIE)?.value;
+  if (!value) throw new AdminAuthError("ADMIN_AUTH_REQUIRED", 401);
+  const tokens = unseal(value);
+  if (!tokens) throw new AdminAuthError("SESSION_EXPIRED", 401);
+  let current = tokens;
+  let auth: BackendAuth;
+  try { auth = await backendAuth("/api/auth/hr/session", current.accessToken); }
+  catch (error) {
+    if (!(error instanceof AdminAuthError)) throw new AdminAuthError("ADMIN_BACKEND_UNAVAILABLE", 502);
+    if (error.status !== 401 || !refreshSession) throw error;
+    current = await refresh(current); auth = await backendAuth("/api/auth/hr/session", current.accessToken);
+  }
+  if (auth.role !== "HR") throw new AdminAuthError("ADMIN_ACCESS_DENIED", 403);
+  return { accessToken: current.accessToken, role: auth.role, userId: auth.userId };
+}
+
 export async function requireAdminPermission(permission: AdminPermission, options?: { refreshSession?: boolean }) {
   const admin = await getAuthenticatedAdmin(options);
   if (!canAdmin(admin.role, permission)) throw new AdminAuthError("ADMIN_ACCESS_DENIED", 403);
@@ -105,6 +122,19 @@ export async function proxyAdminRequest(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers); headers.set("authorization", `Bearer ${admin.accessToken}`);
   let response = await fetch(backendUrl(path), { ...init, headers, cache: "no-store" });
   if (response.status === 401 || response.status === 403) {
+    const value = (await cookies()).get(SESSION_COOKIE)?.value; const tokens = value ? unseal(value) : null;
+    if (!tokens) throw new AdminAuthError("SESSION_EXPIRED", 401);
+    const next = await refresh(tokens); headers.set("authorization", `Bearer ${next.accessToken}`);
+    response = await fetch(backendUrl(path), { ...init, headers, cache: "no-store" });
+  }
+  return response;
+}
+
+export async function proxyHiringHrRequest(path: string, init: RequestInit = {}) {
+  const hr = await getAuthenticatedHiringHr();
+  const headers = new Headers(init.headers); headers.set("authorization", `Bearer ${hr.accessToken}`);
+  let response = await fetch(backendUrl(path), { ...init, headers, cache: "no-store" });
+  if (response.status === 401) {
     const value = (await cookies()).get(SESSION_COOKIE)?.value; const tokens = value ? unseal(value) : null;
     if (!tokens) throw new AdminAuthError("SESSION_EXPIRED", 401);
     const next = await refresh(tokens); headers.set("authorization", `Bearer ${next.accessToken}`);

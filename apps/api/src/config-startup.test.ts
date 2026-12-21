@@ -18,7 +18,7 @@ const requiredProductionEnv = {
   DOCUMENT_STORAGE_BUCKET: 'test',
   DOCUMENT_STORAGE_ACCESS_KEY_ID: 'test',
   DOCUMENT_STORAGE_SECRET_ACCESS_KEY: 'test',
-  DOCUMENT_SCAN_MODE: 'remote',
+  DOCUMENT_SCAN_MODE: 'remote', DOCUMENT_SCANNER_HOST: 'scanner.example.test',
 } as const
 
 const whatsappVariables = [
@@ -84,4 +84,34 @@ test('production fails closed when WhatsApp is selected without required deliver
   const result = loadConfig({ OTP_PROVIDER: 'whatsapp_cloud' })
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /WhatsApp Cloud OTP configuration is incomplete/)
+})
+
+test('production refuses missing database, authentication, storage, scanner and delivery settings', () => {
+  for (const name of ['DATABASE_URL', 'JWT_SECRET', 'EMAIL_PROVIDER_API_KEY', 'DOCUMENT_STORAGE_KEY',
+    'DOCUMENT_STORAGE_ACCESS_KEY_ID', 'DOCUMENT_STORAGE_SECRET_ACCESS_KEY', 'DOCUMENT_SCANNER_HOST', 'OORO_OTP_DELIVERY_TOKEN']) {
+    const result = loadConfig({
+      DOTENV_CONFIG_PATH: '/dev/null', OTP_PROVIDER: 'webhook', DRIVER_AUTH_PHONE_ENABLED: 'true',
+      OORO_OTP_DELIVERY_URL: 'https://otp.example.test', OORO_OTP_DELIVERY_TOKEN: 'fixture', [name]: undefined,
+    })
+    assert.notEqual(result.status, 0, name)
+    assert.match(result.stderr, /must be configured|required in production|credentials must be configured/)
+  }
+})
+
+test('staging accepts disabled or complete test payments and rejects mixed or live settings', () => {
+  const disabled = {
+    DOTENV_CONFIG_PATH: '/dev/null', DRIVER_AUTH_PHONE_ENABLED: 'false', OORO_DEPLOYMENT_ENV: 'staging',
+    RAZORPAY_MODE: '', RAZORPAY_KEY_ID: '', RAZORPAY_KEY_SECRET: '', RAZORPAY_WEBHOOK_SECRET: '',
+  }
+  const fixture = {
+    ...disabled, RAZORPAY_MODE: 'test', RAZORPAY_KEY_ID: 'rzp_test_fixture',
+    RAZORPAY_KEY_SECRET: 'fixture', RAZORPAY_WEBHOOK_SECRET: 'fixture',
+  }
+  for (const valid of [disabled, fixture]) assert.equal(loadConfig(valid).status, 0)
+  for (const overrides of [{ RAZORPAY_MODE: 'live' }, { RAZORPAY_KEY_ID: 'rzp_live_fixture' },
+    { RAZORPAY_WEBHOOK_SECRET: '' }, { RAZORPAY_KEY_SECRET: '' }]) {
+    const result = loadConfig({ ...fixture, ...overrides })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /Staging requires a complete Razorpay test configuration/)
+  }
 })

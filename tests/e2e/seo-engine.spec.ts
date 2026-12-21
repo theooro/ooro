@@ -181,6 +181,9 @@ test("configured publishing webhook revalidates eligible pages and rejects unsaf
   const published = await request.post("/api/seo/publish", { headers, data: { kind: "location", city: "bengaluru", locality: "madiwala" } });
   expect(published.status()).toBe(200);
   expect(await published.json()).toMatchObject({ paths: ["/advertising/bengaluru", "/ads-in/bengaluru/madiwala"], indexNow: "disabled", google: "sitemap-discovery-only" });
+  for (const path of ["/advertising/bengaluru", "/ads-in/bengaluru/madiwala"]) {
+    expect((await request.get(path)).status(), path).toBe(200);
+  }
   for (const data of [{ kind: "location", city: "pune" }, { kind: "journal", url: "https://attacker.example" }, { kind: "location", city: "bengaluru", locality: "missing" }]) {
     expect((await request.post("/api/seo/publish", { headers, data })).status()).toBe(400);
   }

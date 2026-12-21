@@ -10,7 +10,7 @@ import { canAdmin, type AdminPermission } from "@/apps/api/src/domain/admin-auth
 type NavGroup = readonly [string, readonly (readonly [string, string])[]];
 const customerGroups = (type?: string): readonly NavGroup[] => {
  if (type === "NETWORK") return [
-  ["WORKSPACE", [["Overview", "/dashboard"], ["Network onboarding", "/onboarding/network"]]],
+  ["WORKSPACE", [["Overview", "/dashboard"], ["Fleet workspace", "/fleet"], ["Network onboarding", "/onboarding/network"]]],
   ["PROFILE", [["Settings", "/settings"]]]
  ];
  if (type === "EXPLORER") return [
@@ -29,8 +29,8 @@ const adminNavigation: ReadonlyArray<readonly [string, ReadonlyArray<readonly [s
   ["CAMPAIGNS", [["Campaigns", "/admin/campaigns", "campaign:read"], ["Creative library", "/admin/creatives", "creative:write"], ["Proof of play", "/admin/proof-of-play", "campaign:read"]]],
   ["SCREENS & FLEET", [["Screens", "/admin/screens", "device:read"], ["Layout Studio", "/admin/layout-studio", "device:read"], ["Screen groups", "/admin/screen-groups", "device:read"], ["Vehicles & routes", "/admin/network", "device:read"], ["Drivers", "/admin/drivers", "driver:read"], ["Device health", "/admin/device-health", "device:read"], ["DeviceOS", "/admin/deviceos", "device:read"], ["Live map", "/admin/map", "device:read"], ["Inventory", "/admin/inventory", "campaign:read"]]],
   ["COMMERCIAL", [["Orders", "/admin/orders", "finance:read"], ["Agencies", "/admin/agencies", "admin:write"], ["Forecast settings", "/admin/forecast", "admin:write"]]],
-  ["OPERATIONS", [["Operations center", "/admin/operations", "operations:write"], ["Audit log", "/admin/logs", "operations:write"], ["Verification", "/admin/verifications", "verification:read"]]],
-  ["ADMINISTRATION", [["Manage team access", "/admin/users", "admin-users:manage"]]],
+  ["OPERATIONS", [["Operations center", "/admin/operations", "operations:write"], ["Fleet requests", "/admin/fleet-requests", "operations:write"], ["Audit log", "/admin/logs", "operations:write"], ["Verification", "/admin/verifications", "verification:read"]]],
+  ["ADMINISTRATION", [["Manage team access", "/admin/users", "admin-users:manage"], ["Hiring jobs", "/admin/hiring", "admin:write"]]],
 ];
 const adminGroupsForRole = (role?: string): readonly NavGroup[] => adminNavigation.map(([heading, links]) => [heading, links.filter(([, , permission]) => canAdmin(role, permission)).map(([label, href]) => [label, href] as const)] as const).filter(([, links]) => links.length > 0);
 const roleLabel = (role?: string) => ({ SUPER_ADMIN: "Super Admin", ADMIN: "Administrator", OPERATIONS: "Operations", FINANCE: "Finance", SUPPORT: "Support" } as Record<string,string>)[role || ""] || "OORO Admin";

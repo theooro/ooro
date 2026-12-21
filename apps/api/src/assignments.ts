@@ -1,0 +1,630 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { Prisma, DriverShift } from '@prisma/client'
+import { z } from 'zod'
+import { prisma } from './prisma.js'
+import {
+  authenticateDisplay,
+  hashSecret,
+  randomSecret,
+  requireAuth,
+  requirePermission,
+  response,
+} from './http.js'
+import { ApiError, forbidden, notFound } from './errors.js'
+import { getDisplayConnectivity } from './domain/display-health.js'
+
+type Tx = Prisma.TransactionClient
+const uuid = z.string().uuid()
+const time = z.iso.datetime({ offset: true }).transform((s) => new Date(s))
+const conflict = () =>
+  new ApiError(
+    'STALE_ASSIGNMENT',
+    'Refresh your assignment and ride state',
+    409,
+  )
+async function driver(r: FastifyRequest) {
+  const a = await requireAuth(r)
+  if (a.role !== 'DRIVER' || !a.driverId) throw forbidden()
+  if (
+    !(await prisma.driver.findFirst({
+      where: {
+        id: a.driverId,
+        userId: a.userId,
+        user: { accountStatus: 'ACTIVE' },
+      },
+    }))
+  )
+    throw forbidden()
+  return a.driverId
+}
+async function validate(
+  tx: Tx,
+  p: { driverId: string; vehicleId: string; displayId: string },
+) {
+  const d = await tx.driver.findFirst({
+    where: {
+      id: p.driverId,
+      onboardingStatus: 'APPROVED',
+      user: { accountStatus: 'ACTIVE' },
+    },
+  })
+  const screen = await tx.display.findFirst({
+    where: {
+      id: p.displayId,
+      vehicleId: p.vehicleId,
+      state: { in: ['READY', 'ACTIVE', 'PLAYING', 'IDLE'] },
+      deviceTokenHash: { not: null },
+      vehicle: { status: { in: ['VERIFIED', 'ACTIVE'] } },
+    },
+    include: { vehicle: true },
+  })
+  if (!d || !screen?.vehicle)
+    throw forbidden('Approved driver and paired vehicle required')
+  return screen
+}
+export async function validShift(tx: Tx, s: DriverShift | null) {
+  if (!s || s.endedAt) throw conflict()
+  const screen = await validate(tx, s)
+  if (
+    screen.vehicle?.fleetOrganizationId !== s.organizationId ||
+    !(await tx.driverAccess.findFirst({
+      where: { id: s.accessId, revokedAt: null },
+    }))
+  )
+    throw conflict()
+  return s
+}
+async function close(tx: Tx, s: DriverShift, now: Date) {
+  await tx.ride.updateMany({
+    where: { shiftId: s.id, completedAt: null },
+    data: { state: 'CANCELLED', completedAt: now },
+  })
+  await tx.displayCommand.updateMany({
+    where: {
+      displayId: s.displayId,
+      commandType: 'TEMPORARY_DIM',
+      status: { in: ['QUEUED', 'DELIVERED', 'RECEIVED', 'PROCESSING'] },
+    },
+    data: { status: 'CANCELLED' },
+  })
+  await tx.driverShift.update({ where: { id: s.id }, data: { endedAt: now } })
+}
+export function registerAssignments(app: FastifyInstance) {
+  app.post('/api/v1/device/passenger', async (r) => {
+    const screen = await authenticateDisplay(r)
+    const { action } = z
+      .object({ action: z.enum(['LOST_ITEM', 'ISSUE', 'DIM_REQUEST']) })
+      .parse(r.body)
+    const token = randomSecret()
+    const expiresAt = new Date(
+      Date.now() + (action === 'DIM_REQUEST' ? 120000 : 86400000),
+    )
+    await prisma.$transaction(
+      async (tx) => {
+        const s = await validShift(
+          tx,
+          await tx.driverShift.findFirst({
+            where: { displayId: screen.id, endedAt: null },
+          }),
+        )
+        if (
+          (await tx.passengerAction.count({
+            where: {
+              shiftId: s.id,
+              createdAt: { gt: new Date(Date.now() - 60000) },
+            },
+          })) >= 10
+        )
+          throw new ApiError('RATE_LIMIT', 'Too many requests', 429)
+        await tx.passengerAction.create({
+          data: {
+            shiftId: s.id,
+            tokenHash: hashSecret(token),
+            action,
+            expiresAt,
+          },
+        })
+      },
+      { isolationLevel: 'Serializable' },
+    )
+    return response(r, { token, action, expiresAt })
+  })
+  app.post('/api/v1/passenger', async (r) => {
+    const p = z
+      .object({
+        token: z.string().length(64),
+        description: z.string().trim().min(1).max(1000).optional(),
+        contact: z.string().trim().min(3).max(150).optional(),
+      })
+      .parse(r.body)
+    return response(
+      r,
+      await prisma.$transaction(
+        async (tx) => {
+          const row = await tx.passengerAction.findFirst({
+            where: {
+              tokenHash: hashSecret(p.token),
+              expiresAt: { gt: new Date() },
+              status: 'ISSUED',
+            },
+            include: { shift: true },
+          })
+          if (!row) throw notFound()
+          const dim = row.action === 'DIM_REQUEST'
+          if (dim) await validShift(tx, row.shift)
+          else if (!p.description || !p.contact)
+            throw new ApiError(
+              'INCOMPLETE',
+              'Description and contact required',
+              422,
+            )
+          await tx.passengerAction.update({
+            where: { id: row.id, status: 'ISSUED' },
+            data: {
+              status: 'OPEN',
+              submittedAt: new Date(),
+              description: dim ? null : p.description,
+              contact: dim ? null : p.contact,
+            },
+          })
+          return { status: 'OPEN' }
+        },
+        { isolationLevel: 'Serializable' },
+      ),
+    )
+  })
+  app.get('/api/admin/v1/passenger', async (r) => {
+    await requirePermission(r, 'operations:write')
+    return response(
+      r,
+      await prisma.passengerAction.findMany({
+        where: {
+          status: { in: ['OPEN', 'ACKNOWLEDGED'] },
+          action: { not: 'DIM_REQUEST' },
+        },
+        orderBy: { submittedAt: 'desc' },
+        take: 100,
+        select: {
+          id: true,
+          action: true,
+          status: true,
+          description: true,
+          contact: true,
+          createdAt: true,
+          submittedAt: true,
+          shift: true,
+        },
+      }),
+    )
+  })
+  app.post('/api/admin/v1/passenger', async (r) => {
+    const a = await requirePermission(r, 'operations:write')
+    const { id, status } = z
+      .object({ id: uuid, status: z.enum(['ACKNOWLEDGED', 'RESOLVED']) })
+      .parse(r.body)
+    return response(
+      r,
+      await prisma.$transaction(async (tx) => {
+        const result = await tx.passengerAction.updateMany({
+          where: {
+            id,
+            status: { in: ['OPEN', 'ACKNOWLEDGED'] },
+            action: { not: 'DIM_REQUEST' },
+          },
+          data: { status },
+        })
+        if (!result.count) throw notFound()
+        await tx.auditLog.create({
+          data: {
+            actorId: a.userId,
+            actorRole: a.role,
+            action: status,
+            entityType: 'PassengerAction',
+            entityId: id,
+            requestId: r.id,
+          },
+        })
+        return { status }
+      }),
+    )
+  })
+  app.get('/api/v1/driver/requests', async (r) => {
+    const driverId = await driver(r)
+    const s = await validShift(
+      prisma,
+      await prisma.driverShift.findFirst({
+        where: { driverId, endedAt: null },
+      }),
+    )
+    const requests = await prisma.passengerAction.findMany({
+      where: {
+        shiftId: s.id,
+        status: 'OPEN',
+        action: 'DIM_REQUEST',
+        expiresAt: { gt: new Date() },
+      },
+      select: { id: true, expiresAt: true },
+    })
+    const commands = await prisma.displayCommand.findMany({
+      where: {
+        displayId: s.displayId,
+        commandType: 'TEMPORARY_DIM',
+        createdAt: { gte: s.startedAt },
+      },
+      select: { id: true, expiresAt: true, status: true, acknowledgedAt: true },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+    })
+    return response(r, { requests, commands })
+  })
+  app.post('/api/admin/v1/access', async (r) => {
+    const a = await requirePermission(r, 'operations:write')
+    const { grant, ...p } = z
+      .object({
+        driverId: uuid,
+        vehicleId: uuid,
+        displayId: uuid,
+        grant: z.boolean(),
+      })
+      .parse(r.body)
+    return response(
+      r,
+      await prisma.$transaction(
+        async (tx) => {
+          const old = await tx.driverAccess.findFirst({
+            where: { ...p, revokedAt: null },
+          })
+          if (grant) await validate(tx, p)
+          if (!grant && !old) throw notFound()
+          const now = new Date()
+          const row = grant
+            ? (old ?? (await tx.driverAccess.create({ data: p })))
+            : await tx.driverAccess.update({
+                where: { id: old!.id },
+                data: { revokedAt: now },
+              })
+          if (!grant) {
+            const s = await tx.driverShift.findFirst({
+              where: { accessId: row.id, endedAt: null },
+            })
+            if (s) await close(tx, s, now)
+          }
+          await tx.auditLog.create({
+            data: {
+              actorId: a.userId,
+              actorRole: a.role,
+              entityId: row.id,
+              entityType: 'DriverAccess',
+              action: grant ? 'GRANT' : 'REVOKE',
+              after: p,
+              requestId: r.id,
+            },
+          })
+          return row
+        },
+        { isolationLevel: 'Serializable' },
+      ),
+    )
+  })
+  app.get('/api/v1/driver/access', async (r) => {
+    const driverId = await driver(r)
+    const rows = await prisma.driverAccess.findMany({
+      where: { driverId, revokedAt: null },
+    })
+    const result = []
+    for (const row of rows) {
+      try {
+        const screen = await validate(prisma, row)
+        const active = await prisma.driverShift.findFirst({
+          where: { endedAt: null, vehicleId: row.vehicleId },
+        })
+        result.push({
+          ...row,
+          registration: screen.vehicle?.registrationNumber,
+          deviceId: screen.deviceId,
+          lastHeartbeatAt: screen.lastHeartbeatAt,
+          connectivity: getDisplayConnectivity(
+            screen.lastHeartbeatAt ?? undefined,
+          ),
+          activeShiftId: active?.id ?? null,
+          mine: active?.accessId === row.id,
+        })
+      } catch (e) {
+        if (!(e instanceof ApiError)) throw e
+      }
+    }
+    return response(r, result)
+  })
+  app.post('/api/v1/driver/switch', async (r) => {
+    const driverId = await driver(r)
+    const p = z
+      .object({
+        accessId: uuid,
+        expectedShiftId: uuid.nullable(),
+        offDuty: z.boolean().default(false),
+      })
+      .parse(r.body)
+    return response(
+      r,
+      await prisma.$transaction(
+        async (tx) => {
+          const access = await tx.driverAccess.findFirst({
+            where: { id: p.accessId, driverId, revokedAt: null },
+          })
+          if (!access) throw forbidden()
+          const { vehicleId, displayId } = access
+          const active = await tx.driverShift.findFirst({
+            where: { vehicleId, endedAt: null },
+          })
+          const now = new Date()
+          if ((active?.id ?? null) !== p.expectedShiftId) throw conflict()
+          if (p.offDuty && active?.accessId !== access.id) throw forbidden()
+          if (!p.offDuty && active?.accessId === access.id)
+            return validShift(tx, active)
+          if (active) await close(tx, active, now)
+          if (p.offDuty) return { offDuty: true }
+          const screen = await validate(tx, access)
+          return tx.driverShift.create({
+            data: {
+              accessId: access.id,
+              driverId,
+              vehicleId,
+              displayId,
+              organizationId: screen.vehicle?.fleetOrganizationId,
+              startedAt: now,
+            },
+          })
+        },
+        { isolationLevel: 'Serializable' },
+      ),
+    )
+  })
+  app.post('/api/v1/driver/rides', async (r) => {
+    const driverId = await driver(r)
+    const p = z
+      .object({
+        shiftId: uuid,
+        requestId: uuid,
+        provider: z.string().trim().min(1).max(60),
+        startedAt: time,
+      })
+      .parse(r.body)
+    return response(
+      r,
+      await prisma.$transaction(
+        async (tx) => {
+          const s = await validShift(
+            tx,
+            await tx.driverShift.findFirst({
+              where: { id: p.shiftId, driverId },
+            }),
+          )
+          const prior = await tx.ride.findFirst({
+            where: { manualRequestId: p.requestId, shiftId: s.id, driverId },
+          })
+          if (prior) return prior
+          if (p.startedAt < s.startedAt || p.startedAt > new Date())
+            throw conflict()
+          return tx.ride.create({
+            data: {
+              manualRequestId: p.requestId,
+              shiftId: s.id,
+              driverId,
+              vehicleId: s.vehicleId,
+              displayId: s.displayId,
+              source: 'DRIVER_CONFIRMED',
+              state: 'ACTIVE_UNVERIFIED',
+              provider: p.provider,
+              startedAt: p.startedAt,
+            },
+          })
+        },
+        { isolationLevel: 'Serializable' },
+      ),
+    )
+  })
+  app.post('/api/v1/driver/sync', async (r) => {
+    const driverId = await driver(r)
+    const p = z
+      .object({
+        rideId: uuid,
+        points: z.array(z.unknown()).max(500),
+        completedAt: time.optional(),
+      })
+      .parse(r.body)
+    return response(
+      r,
+      await prisma.$transaction(
+        async (tx) => {
+          const ride = await tx.ride.findFirst({
+            where: { id: p.rideId, driverId, source: 'DRIVER_CONFIRMED' },
+          })
+          if (!ride?.shiftId || !ride.startedAt) throw notFound()
+          await validShift(
+            tx,
+            await tx.driverShift.findUnique({ where: { id: ride.shiftId } }),
+          )
+          const permissions = await tx.driverPermissionGrant.findMany({
+            where: {
+              driverId,
+              permission: { in: ['LOCATION', 'DATA_PROCESSING'] },
+              granted: true,
+              revokedAt: null,
+            },
+          })
+          const grantedSince =
+            permissions.length === 2
+              ? Math.max(
+                  ...permissions.map((p) => +(p.grantedAt ?? p.updatedAt)),
+                )
+              : Infinity
+          const end = ride.completedAt ?? p.completedAt ?? new Date()
+          if (
+            end < ride.startedAt ||
+            end > new Date() ||
+            (p.completedAt && +p.completedAt !== +end)
+          )
+            throw conflict()
+          const points = p.points.map(
+            (x) =>
+              z
+                .object({
+                  sampleId: uuid,
+                  occurredAt: time,
+                  latitude: z.number().min(-90).max(90),
+                  longitude: z.number().min(-180).max(180),
+                  accuracy: z.number().nonnegative(),
+                })
+                .safeParse(x).data,
+          )
+          const valid = points.filter(
+            (x) =>
+              !!x &&
+              +x.occurredAt >= grantedSince &&
+              x.occurredAt >= ride.startedAt! &&
+              x.occurredAt <= end,
+          )
+          await tx.rideLocation.createMany({
+            data: valid.map((x) => ({ ...x!, rideId: ride.id })),
+            skipDuplicates: true,
+          })
+          const saved = await tx.rideLocation.findMany({
+            where: {
+              rideId: ride.id,
+              sampleId: { in: valid.map((x) => x!.sampleId) },
+            },
+          })
+          if (p.completedAt && !ride.completedAt)
+            await tx.ride.update({
+              where: { id: ride.id },
+              data: { completedAt: end, state: 'COMPLETED' },
+            })
+          return {
+            trackingAllowed: Number.isFinite(grantedSince),
+            completedAt: ride.completedAt ?? p.completedAt,
+            results: points.map((x) => ({
+              sampleId: x?.sampleId,
+              accepted:
+                !!x &&
+                saved.some(
+                  (y) =>
+                    y.sampleId === x.sampleId &&
+                    +x.occurredAt === +y.occurredAt &&
+                    x.latitude === y.latitude &&
+                    x.longitude === y.longitude &&
+                    x.accuracy === y.accuracy,
+                ),
+            })),
+          }
+        },
+        { isolationLevel: 'Serializable' },
+      ),
+    )
+  })
+  app.post('/api/v1/driver/dim', async (r) => {
+    const driverId = await driver(r)
+    const { shiftId } = z.object({ shiftId: uuid }).parse(r.body)
+    return response(
+      r,
+      await prisma.$transaction(
+        async (tx) => {
+          const s = await validShift(
+            tx,
+            await tx.driverShift.findFirst({
+              where: { id: shiftId, driverId },
+            }),
+          )
+          const displayId = s.displayId,
+            commandType = 'TEMPORARY_DIM'
+          const display = await tx.display.findUnique({
+            where: { id: displayId },
+            select: { tags: true },
+          })
+          const calibration = display?.tags.find((tag) =>
+            /^dim-floor-(?:[1-9]|[1-9][0-9])$/.test(tag),
+          )
+          if (!calibration)
+            throw new ApiError(
+              'UNSUPPORTED',
+              'Calibrated dimming unavailable',
+              409,
+            )
+          const minimumPercent = Number(calibration.split('-')[2])
+          if (
+            await tx.displayCommand.count({
+              where: {
+                displayId,
+                commandType,
+                createdAt: { gt: new Date(Date.now() - 300000) },
+              },
+            })
+          )
+            throw new ApiError(
+              'RATE_LIMIT',
+              'Wait five minutes between requests',
+              429,
+            )
+          return tx.displayCommand.create({
+            data: {
+              displayId,
+              commandType,
+              expiresAt: new Date(Date.now() + 120000),
+              payload: {
+                preset: 'SAFE_REDUCTION',
+                minimumPercent,
+                reductionPercent: 10,
+                priority: 'BELOW_SAFETY_POLICY',
+                restoreSchedule: true,
+                requireCalibration: true,
+              },
+            },
+          })
+        },
+        { isolationLevel: 'Serializable' },
+      ),
+    )
+  })
+  app.get('/api/admin/v1/shifts', async (r) => {
+    await requirePermission(r, 'ride:read')
+    const { displayId } = z.object({ displayId: uuid }).parse(r.query)
+    const shifts = await prisma.driverShift.findMany({
+      where: { displayId },
+      orderBy: { startedAt: 'desc' },
+      take: 50,
+    })
+    const active = shifts.find((s) => !s.endedAt)
+    const screen = await prisma.display.findUnique({
+      where: { id: displayId },
+      select: { lastHeartbeatAt: true, vehicleId: true },
+    })
+    const latest =
+      active && screen?.vehicleId === active.vehicleId
+        ? await prisma.displayLocationEvent.findFirst({
+            where: { displayId, occurredAt: { gte: active.startedAt } },
+            orderBy: { occurredAt: 'desc' },
+          })
+        : null
+    const phone =
+      active && screen?.vehicleId === active.vehicleId
+        ? await prisma.rideLocation.findFirst({
+            where: { ride: { shiftId: active.id } },
+            orderBy: { occurredAt: 'desc' },
+          })
+        : null
+    const health = (point: { occurredAt: Date } | null) =>
+      !point
+        ? 'MISSING'
+        : Date.now() - +point.occurredAt > 30000
+          ? 'STALE'
+          : 'FRESH'
+    return response(r, {
+      shifts,
+      screen,
+      connectivity: getDisplayConnectivity(
+        screen?.lastHeartbeatAt ?? undefined,
+      ),
+      screenGps: { point: latest, status: health(latest) },
+      phoneGps: { point: phone, status: health(phone) },
+    })
+  })
+}

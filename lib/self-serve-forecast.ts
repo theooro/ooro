@@ -9,9 +9,12 @@ const DEFAULT = { averageRidesPerDay: 12, averagePassengersPerRide: 2, fallbackA
 function distanceKm(aLat: number, aLng: number, bLat: number, bLng: number) { const radians = (value: number) => value * Math.PI / 180; const dLat = radians(bLat - aLat); const dLng = radians(bLng - aLng); const h = Math.sin(dLat / 2) ** 2 + Math.cos(radians(aLat)) * Math.cos(radians(bLat)) * Math.sin(dLng / 2) ** 2; return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h)); }
 export const SELF_SERVE_FORECAST_HORIZON_DAYS = 30;
 
-export async function createSelfServeForecast(input: { budget: number; latitude: number; longitude: number; radiusKm: number; deliveryTier: "STANDARD" | "PREMIUM_PLUS" }) {
-  const setting = await webPrisma.forecastSetting.findUnique({ where: { key: "DEFAULT" } });
-  const assumptions = setting ?? DEFAULT;
+export async function getSelfServeForecastAssumptions() {
+  return await webPrisma.forecastSetting.findUnique({ where: { key: "DEFAULT" } }) ?? DEFAULT;
+}
+
+export async function createSelfServeForecast(input: { budget: number; latitude: number; longitude: number; radiusKm: number; deliveryTier: "STANDARD" | "PREMIUM_PLUS" }, configuredAssumptions?: Awaited<ReturnType<typeof getSelfServeForecastAssumptions>>) {
+  const assumptions = configuredAssumptions ?? await getSelfServeForecastAssumptions();
   const days = SELF_SERVE_FORECAST_HORIZON_DAYS;
   const serviceability = selfServeServiceability(input.latitude, input.longitude, input.radiusKm);
   const generatedAt = new Date();

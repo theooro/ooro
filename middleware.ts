@@ -1,3 +1,4 @@
+import { getCity, getLocality } from "@/src/data/seo/locations-registry";
 import { verifyAdminEnvelope } from "@/lib/auth/admin-edge";
 import { sameOriginRedirect } from "@/lib/auth/same-origin-redirect";
 import { isAcceptedAdminRequestOrigin } from "@/lib/auth/request-origin";
@@ -6,6 +7,15 @@ import { protectedRoutePrefixes, SESSION_COOKIE, WEB_SESSION_COOKIE } from "@/li
 
 export async function middleware(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
+  // Reject unsupported slugs before streaming can commit a 200 response.
+  const location = /^\/(advertising|ads-in)\/([^/]+)(?:\/([^/]+))?\/?$/.exec(pathname);
+  if (location) {
+    const [, section, slug, area] = location;
+    const city = getCity(slug);
+    if (!city || (section === "ads-in" ? !area || !getLocality(city.slug, area) : !!area)) {
+      return new NextResponse("Location not found", { status: 404, headers: { "X-Robots-Tag": "noindex" } });
+    }
+  }
   const adminApi = pathname.startsWith("/api/admin/") || pathname.startsWith("/api/auth/admin/");
   if (adminApi && !["GET", "HEAD", "OPTIONS"].includes(request.method) && process.env.NODE_ENV === "production") {
     const sameOrigin = isAcceptedAdminRequestOrigin({

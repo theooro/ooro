@@ -9,6 +9,9 @@ datasource db {
 }
 
 model User {
+  hiringHrGrantsCreated       HiringHrGrant[] @relation("HiringHrGrantActor")
+  hiringHrGrant               HiringHrGrant? @relation("HiringHrGrantUser")
+  fleetRequestActions         FleetRequestHistory[]
   id                          String     @id @default(uuid()) @db.Uuid
   phone                       String?    @unique
   phoneVerifiedAt             DateTime?
@@ -375,6 +378,8 @@ model AdSchedule {
 }
 
 model Vehicle {
+  fleetOrganizationId String?         @db.Uuid
+  fleetOrganization   Organization?   @relation("FleetVehicles", fields: [fleetOrganizationId], references: [id], onDelete: SetNull)
   id                 String          @id @default(uuid()) @db.Uuid
   driverId           String          @db.Uuid
   type               String
@@ -397,6 +402,7 @@ model Vehicle {
   candidates         RideCandidate[]
   createdAt          DateTime        @default(now())
   updatedAt          DateTime        @updatedAt
+  @@index([fleetOrganizationId, status])
 }
 
 model Display {
@@ -500,6 +506,7 @@ model Campaign {
 
   @@index([status, startsAt, endsAt])
   @@index([agencyOrganizationId, agencyClientId, updatedAt])
+  @@index([ownerEmail, status])
 }
 
 model DisplayZoneConfig {
@@ -709,8 +716,8 @@ model QrScan {
 model Asset {
   id              String   @id @default(uuid()) @db.Uuid
   creativeId      String   @unique @db.Uuid
-  fileName        String
-  storageKey      String
+  fileName        String @default("")
+  storageKey      String @default("")
   url             String
   checksum        String?
   mimeType        String?
@@ -779,7 +786,7 @@ model GuestCampaignOrder {
   razorpayOrderId        String?   @unique
   razorpayPaymentId      String?
   paymentCapturedAt      DateTime?
-  campaignId             String?
+  campaignId             String? @db.Uuid
   ownerEmail             String?
   holdId                 String?
   userId                 String?
@@ -803,6 +810,7 @@ model GuestCampaignOrder {
   @@index([status, createdAt])
   @@index([customerEmail])
   @@index([campaignId, ownerEmail, status])
+  @@index([resolutionStatus, createdAt])
 }
 
 model SelfServePaymentEvent {
@@ -1016,6 +1024,7 @@ model MobilityEvent {
   driver        Driver   @relation(fields: [driverId], references: [id])
 
   @@index([driverId, occurredAt])
+  @@index([driverId, provider, occurredAt])
 }
 
 model RideCandidate {
@@ -1039,6 +1048,8 @@ model RideCandidate {
 }
 
 model Ride {
+  shiftId String? @db.Uuid
+  manualRequestId String? @unique @db.Uuid
   id                 String            @id @default(uuid()) @db.Uuid
   candidateId        String?           @unique @db.Uuid
   driverId           String            @db.Uuid
@@ -1087,6 +1098,7 @@ model RideEvent {
 }
 
 model RideLocation {
+  sampleId String? @db.Uuid
   id         String   @id @default(uuid()) @db.Uuid
   rideId     String   @db.Uuid
   occurredAt DateTime
@@ -1099,6 +1111,7 @@ model RideLocation {
   ride       Ride     @relation(fields: [rideId], references: [id], onDelete: Cascade)
 
   @@index([rideId, occurredAt])
+  @@unique([rideId, sampleId])
 }
 
 model RideVerification {
@@ -1204,6 +1217,9 @@ model ProofOfPlay {
   campaignSession    CampaignSession? @relation(fields: [campaignSessionId], references: [id])
 
   @@index([rideId, status])
+  @@index([campaignId, playbackStartedAt])
+  @@index([displayId, playbackStartedAt])
+  @@index([playbackStartedAt])
 }
 
 model EarningEntry {
@@ -1658,6 +1674,9 @@ model QuoteRequest {
 }
 
 model WebAccount {
+  fleetMembership       FleetMembership?
+  fleetRequests         FleetRequest[]
+  fleetRequestActions   FleetRequestHistory[]
   id                    String    @id @default(uuid()) @db.Uuid
   email                 String    @unique
   passwordHash          String
@@ -1683,6 +1702,9 @@ model WebSession {
 }
 
 model Organization {
+  fleetMemberships    FleetMembership[]
+  fleetRequests       FleetRequest[]
+  fleetVehicles       Vehicle[]                      @relation("FleetVehicles")
   id                   String                        @id @default(uuid()) @db.Uuid
   name                 String
   type                 String                        @default("CONSUMER")
@@ -1771,8 +1793,8 @@ model OrganizationPricingOverride {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   pricingPlan    PricingPlan  @relation(fields: [pricingPlanId], references: [id], onDelete: Cascade)
 
-  @@unique([organizationId, pricingPlanId, effectiveFrom])
-  @@index([organizationId, effectiveFrom, effectiveUntil])
+  @@unique([organizationId, pricingPlanId, effectiveFrom], map: "OrganizationPricingOverride_organizationId_pricingPlanId_effect")
+  @@index([organizationId, effectiveFrom, effectiveUntil], map: "OrganizationPricingOverride_organizationId_effectiveFrom_effect")
 }
 
 model AgencyProfile {
@@ -1865,6 +1887,7 @@ model InventoryAllocation {
 
   @@unique([screenId, date, slot])
   @@index([campaignId, date, status])
+  @@index([holdId, status])
 }
 
 
@@ -1912,7 +1935,7 @@ model AssetEvent {
 
 
 model PartnerOrganization {
-  id String @id @default(uuid()) @db.Uuid
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name String
   status String @default("ACTIVE")
   createdAt DateTime @default(now())
@@ -1924,7 +1947,7 @@ model PartnerOrganization {
   @@index([status, createdAt])
 }
 model PartnerClientCredential {
-  id String @id @default(uuid()) @db.Uuid
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   clientId String @unique
   partnerId String @db.Uuid
   environment String
@@ -1938,7 +1961,7 @@ model PartnerClientCredential {
   @@index([partnerId, environment, revokedAt])
 }
 model PartnerEventReceipt {
-  id String @id @default(uuid()) @db.Uuid
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   partnerId String @db.Uuid
   environment String
   eventId String
@@ -1952,7 +1975,7 @@ model PartnerEventReceipt {
   @@index([partnerId, environment, receivedAt])
 }
 model PartnerWebhookSubscription {
-  id String @id @default(uuid()) @db.Uuid
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   partnerId String @db.Uuid
   environment String
   endpointUrl String
@@ -1966,7 +1989,7 @@ model PartnerWebhookSubscription {
   @@index([partnerId, environment, active])
 }
 model PartnerWebhookDelivery {
-  id String @id @default(uuid()) @db.Uuid
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   partnerId String @db.Uuid
   subscriptionId String @db.Uuid
   environment String
@@ -1989,7 +2012,7 @@ model PartnerWebhookDelivery {
   @@index([partnerId, environment, createdAt])
 }
 model PartnerCampaignSubmission {
-  id String @id @default(uuid()) @db.Uuid
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   partnerId String @db.Uuid
   environment String
   idempotencyKey String
@@ -1999,6 +2022,216 @@ model PartnerCampaignSubmission {
   createdAt DateTime @default(now())
   partner PartnerOrganization @relation(fields:[partnerId], references:[id], onDelete:Restrict)
   @@unique([campaignId])
-  @@unique([partnerId, environment, idempotencyKey])
-  @@index([partnerId, environment, status, createdAt])
+  @@unique([partnerId, environment, idempotencyKey], map: "PartnerCampaignSubmission_partnerId_environment_idempotencyKey_")
+  @@index([partnerId, environment, status, createdAt], map: "PartnerCampaignSubmission_partnerId_environment_status_createdA")
+}
+
+model FleetMembership {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  accountId      String       @unique @db.Uuid
+  role           String       @default("OWNER")
+  status         String       @default("ACTIVE")
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  account        WebAccount   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, accountId])
+  @@index([organizationId, status])
+}
+
+model FleetRequest {
+  id                   String               @id @default(uuid()) @db.Uuid
+  organizationId       String               @db.Uuid
+  submittedByAccountId String               @db.Uuid
+  idempotencyKey       String
+  requestType          String
+  status               String               @default("SUBMITTED")
+  details              Json
+  reviewNotes          String?
+  reviewedAt           DateTime?
+  reviewedById         String?              @db.Uuid
+  scheduledFor         DateTime?
+  completedAt          DateTime?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+  organization         Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  submittedBy          WebAccount           @relation(fields: [submittedByAccountId], references: [id])
+  history              FleetRequestHistory[]
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, status, createdAt])
+}
+
+model FleetRequestHistory {
+  id             String       @id @default(uuid()) @db.Uuid
+  requestId      String       @db.Uuid
+  fromStatus     String?
+  toStatus       String
+  note           String?
+  actorType      String
+  actorAccountId String?      @db.Uuid
+  actorUserId    String?      @db.Uuid
+  createdAt      DateTime     @default(now())
+  request        FleetRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  actorAccount   WebAccount?  @relation(fields: [actorAccountId], references: [id], onDelete: SetNull)
+  actorUser      User?        @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([requestId, createdAt])
+}
+
+model HiringJob {
+  id                 String   @id @default(uuid()) @db.Uuid
+  slug               String   @unique
+  title              String
+  location           String
+  employmentType     String
+  department         String
+  summary            String
+  description        String
+  requirements       String[] @default([])
+  responsibilities   String[] @default([])
+  status             String   @default("DRAFT")
+  publishedAt        DateTime?
+  createdById        String   @db.Uuid
+  updatedById        String   @db.Uuid
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  applications       HiringApplication[]
+
+  @@index([status, publishedAt])
+}
+
+model HiringApplication {
+  id              String   @id @default(uuid()) @db.Uuid
+  jobId           String   @db.Uuid
+  applicantName   String
+  applicantEmail  String
+  coverLetter     String
+  status          String   @default("SUBMITTED")
+  resumeObjectKey String   @unique
+  resumeSha256    String
+  resumeSizeBytes Int
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  job             HiringJob @relation(fields: [jobId], references: [id], onDelete: Restrict)
+
+  @@index([jobId, status, createdAt])
+}
+
+model HiringHrGrant {
+  id              String   @id @default(uuid()) @db.Uuid
+  userId          String   @unique @db.Uuid
+  previousRole    String
+  grantedById     String   @db.Uuid
+  revokedAt       DateTime?
+  createdAt       DateTime @default(now())
+  user            User     @relation("HiringHrGrantUser", fields: [userId], references: [id], onDelete: Cascade)
+  grantedBy       User     @relation("HiringHrGrantActor", fields: [grantedById], references: [id], onDelete: Restrict)
+
+  @@index([revokedAt, createdAt])
+}
+
+model DriverAccess {
+ id String @id @default(uuid()) @db.Uuid
+ driverId String @db.Uuid
+ vehicleId String @db.Uuid
+ displayId String @db.Uuid
+ grantedAt DateTime @default(now())
+ revokedAt DateTime?
+ @@index([driverId, revokedAt])
+}
+
+model DriverShift {
+  passengerActions PassengerAction[]
+ id String @id @default(uuid()) @db.Uuid
+ accessId String @db.Uuid
+ driverId String @db.Uuid
+ vehicleId String @db.Uuid
+ displayId String @db.Uuid
+ organizationId String? @db.Uuid
+ startedAt DateTime @default(now())
+ endedAt DateTime?
+ @@index([displayId, startedAt])
+}
+
+model SmbApplication {
+ accountId String @id @db.Uuid
+ organizationId String @db.Uuid
+ business String
+ status String @default("PENDING")
+ updatedAt DateTime @updatedAt
+}
+
+model RadiusBooking {
+ id String @id @default(uuid()) @db.Uuid
+ accountId String @db.Uuid
+ organizationId String @db.Uuid
+ creativeId String @db.Uuid
+ latitude Float
+ longitude Float
+ radiusMeters Int
+ startsAt DateTime
+ endsAt DateTime
+ budgetPaise BigInt
+ spentPaise BigInt @default(0)
+ pricePaise Int
+ status String @default("PENDING")
+ createdAt DateTime @default(now())
+ @@index([status, startsAt])
+ @@index([accountId])
+}
+
+model RadiusPermit {
+ id String @id @default(uuid()) @db.Uuid
+ requestId String @db.Uuid
+ bookingId String @db.Uuid
+ accountId String @db.Uuid
+ displayId String @db.Uuid
+ shiftId String @db.Uuid
+ fixId String @db.Uuid
+ pricePaise Int
+ durationSeconds Int
+ checksum String
+ issuedAt DateTime
+ expiresAt DateTime
+ eventId String? @db.Uuid
+ completedAt DateTime?
+ receivedAt DateTime?
+ completionFixId String? @db.Uuid
+ @@unique([displayId, requestId])
+ @@unique([displayId, eventId])
+ @@index([accountId, expiresAt])
+ @@index([bookingId, completedAt])
+}
+
+model PassengerAction {
+  shift DriverShift @relation(fields: [shiftId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  id String @id @default(uuid()) @db.Uuid
+  tokenHash String @unique
+  shiftId String @db.Uuid
+  action String
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  submittedAt DateTime?
+  description String?
+  contact String?
+  status String @default("ISSUED")
+
+  @@index([shiftId, createdAt])
+  @@index([status, submittedAt])
+}
+
+model PartnerLocationGrant {
+  id String @id @default(uuid()) @db.Uuid
+  partner String
+  shiftId String @db.Uuid
+  tokenHash String @unique
+  fields String[]
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  revokedAt DateTime?
+  lastReadAt DateTime?
+  @@index([shiftId, expiresAt])
 }

@@ -3,6 +3,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // Preserve the validated loopback origin for middleware redirects.
+  skipMiddlewareUrlNormalize: true,
   poweredByHeader: false,
   // Keep one deterministic app stylesheet in production output. This
   // avoids the Next 15 CSS chunk manifest pointing at the virtual
@@ -37,4 +39,15 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+export default function loadConfig(phase: string): NextConfig {
+  if (phase === "phase-production-server") {
+    if ((process.env.OORO_SESSION_SECRET?.trim().length ?? 0) < 32) {
+      throw new Error("OORO_SESSION_SECRET must have at least 32 characters in production");
+    }
+    if (!process.env.DATABASE_URL?.trim()) throw new Error("DATABASE_URL required in production");
+    if (!process.env.OORO_BACKEND_API_URL?.trim() && !process.env.NEXT_PUBLIC_API_URL?.trim()) {
+      throw new Error("OORO_BACKEND_API_URL or NEXT_PUBLIC_API_URL required in production");
+    }
+  }
+  return nextConfig;
+}

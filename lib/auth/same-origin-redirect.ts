@@ -41,7 +41,13 @@ export function sameOriginRedirect(path: string, request: NextRequest): NextResp
     throw new Error("Invalid same-origin redirect path");
   }
   const publicHost = trustedPublicHost(request);
-  const origin = process.env.NODE_ENV === "production"
+  const host = request.headers.get("host") ?? "";
+  const local = /^(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(host) &&
+    (request.headers.get("x-forwarded-host") ?? host) === host;
+  const configured = process.env.NEXT_PUBLIC_SITE_URL;
+  const site = configured && configured.startsWith("https://") ? new URL(configured) : null;
+  const approvedSite = site && host === site.host && (request.headers.get("x-forwarded-host") ?? host) === host;
+  const origin = local ? request.nextUrl.protocol + "//" + host : approvedSite ? site.origin : process.env.NODE_ENV === "production"
     ? (publicHost ? `https://${publicHost}` : CANONICAL_ORIGIN)
     : request.nextUrl.origin;
   const response = NextResponse.redirect(new URL(path, origin), 307);

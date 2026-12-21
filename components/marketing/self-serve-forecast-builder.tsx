@@ -13,7 +13,7 @@ const cities: Record<string, [number, number]> = { bengaluru: [12.9716, 77.5946]
 type Forecast = { estimatedImpressionsLow: number; estimatedImpressionsHigh: number; campaignDays: number; availability: "AVAILABLE" | "LIMITED" | "UNSUPPORTED"; confidence: string; forecastVersion?: string; generatedAt?: string; forecastExpiresAt?: string };
 const money = (value: number) => `₹${Math.round(value).toLocaleString("en-IN")}`;
 
-export function SelfServeForecastBuilder({ initialLocation = "Bengaluru", initialArea = "" }: { initialLocation?: string; initialArea?: string }) {
+export function SelfServeForecastBuilder({ initialLocation = "Bengaluru", initialArea = "", minimumBudget = MIN_SELF_SERVE_BUDGET_RUPEES }: { minimumBudget?: number; initialLocation?: string; initialArea?: string }) {
   const [location, setLocation] = useState(initialLocation);
   const [selected, setSelected] = useState<GeocodingResult | null>(null);
   const [suggestions, setSuggestions] = useState<GeocodingResult[]>([]);
@@ -34,7 +34,7 @@ export function SelfServeForecastBuilder({ initialLocation = "Bengaluru", initia
   const campaignDays = FORECAST_HORIZON_DAYS;
   const parsedBudget = unitRate * autos * campaignDays;
   const validAutos = Number.isInteger(autos) && autos >= 1;
-  const validBudget = Number.isFinite(parsedBudget) && parsedBudget >= MIN_SELF_SERVE_BUDGET_RUPEES;
+  const validBudget = Number.isFinite(parsedBudget) && parsedBudget >= minimumBudget;
 
   // Never reinterpret an unknown advertiser address as Bengaluru: that would
   // produce a credible-looking forecast for the wrong physical location.
@@ -100,6 +100,7 @@ export function SelfServeForecastBuilder({ initialLocation = "Bengaluru", initia
         <div><p className="text-sm font-medium">Who is planning this campaign?</p><div className="mt-3 grid grid-cols-2 gap-2"><button type="button" aria-pressed={customerType === "BRAND"} onClick={() => setCustomerType("BRAND")} className={`min-h-10 rounded-lg border px-3 py-2 text-sm ${customerType === "BRAND" ? "border-white bg-white font-medium text-black" : "border-white/30 text-white"}`}>Brand · ₹59</button><button type="button" aria-pressed={customerType === "AGENCY"} onClick={() => setCustomerType("AGENCY")} className={`min-h-10 rounded-lg border px-3 py-2 text-sm ${customerType === "AGENCY" ? "border-white bg-white font-medium text-black" : "border-white/30 text-white"}`}>Agency · ₹49</button></div><p className="mt-2 text-xs text-neutral-400">Standard rate per auto per day. Agency pricing is for verified agency accounts.</p></div>
         <div><p className="text-sm font-medium">Delivery tier</p><div className="mt-3 grid gap-3 sm:grid-cols-2"><TierButton selected={tier === "STANDARD"} onClick={() => setTier("STANDARD")} title="Standard" rate={customerType === "AGENCY" ? AGENCY_AUTO_DAY_RATE : STANDARD_AUTO_DAY_RATE} text="Flexible everyday delivery across eligible OORO inventory."/><TierButton selected={tier === "PREMIUM_PLUS"} onClick={() => setTier("PREMIUM_PLUS")} title="Premium+" rate={PREMIUM_AUTO_DAY_RATE} text="Priority access to premium OORO inventory." badge/></div></div>
         <label className="block text-sm font-medium">Number of autos<input inputMode="numeric" type="number" min="1" step="1" value={autos} onChange={event => setAutos(Number(event.target.value))} className="mt-2 block w-full rounded-[8px] border border-white/20 bg-white/10 px-3 py-3 text-xl text-white"/><span className="mt-1 block text-xs font-normal text-neutral-400">Enter how many auto screens you want included in the estimate.</span></label>
+        {validAutos && !validBudget && <p role="status">Minimum campaign budget is ₹{minimumBudget.toLocaleString("en-IN")}.</p>}
         {validAutos && validBudget && <div className="rounded-lg border border-white/15 bg-white/[.04] p-4"><p className="text-xs font-medium text-neutral-300">Indicative base media estimate</p><p className="mt-2 text-2xl font-semibold">{money(parsedBudget)}</p><p className="mt-1 text-xs leading-5 text-neutral-400">{money(unitRate)} × {autos} {autos === 1 ? "auto" : "autos"} × {campaignDays} days</p><p className="mt-3 border-t border-white/10 pt-3 text-xs leading-5 text-neutral-400">Planning estimate only. Campaign delivery has no start/end date or daily-hour window; OORO confirms budget, approval, state and delivery quota separately.</p></div>}
         {!validAutos && <p role="alert" className="text-sm text-[#f7df72]">Enter a whole number of autos, starting from 1.</p>}
         <div className="border-t border-white/15 pt-5">

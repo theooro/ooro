@@ -27,6 +27,7 @@ export const config = {
 }
 
 if (config.nodeEnv === 'production') {
+  if (!process.env.DATABASE_URL?.trim()) throw new Error('DATABASE_URL must be configured in production')
   if (config.jwtSecret === 'development-only-change-me' || config.jwtSecret.length < 32) throw new Error('JWT_SECRET must be configured in production')
   if (config.deviceOsStorageMode !== 's3') throw new Error('DEVICEOS_STORAGE_MODE must be s3 in production')
   if (!config.deviceOsS3Bucket || !config.deviceOsS3Endpoint || !config.deviceOsS3AccessKeyId || !config.deviceOsS3SecretAccessKey) throw new Error('Private DeviceOS S3 storage must be configured in production')

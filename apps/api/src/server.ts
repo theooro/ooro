@@ -1,3 +1,7 @@
+import { driverBalance, requestPayout } from './domain/payout-balance.js'
+import {registerScreenEvents} from './screen-events.js'
+import {registerRadius} from "./radius.js"
+import {registerAssignments} from "./assignments.js"
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import Fastify from 'fastify'
 import { deliverOtp } from './domain/otp-delivery.js'
@@ -5,6 +9,7 @@ import { registerNetworkOperations } from './network-operations.js'
 import { registerOperations } from './operations.js'
 import { registerAdminManagement } from './admin-management.js'
 import { registerAssetRoutes } from './asset-routes.js'
+import { registerHiringRoutes } from './hiring.js'
 import { Prisma } from '@prisma/client'
 import cors from '@fastify/cors'
 import helmet from '@fastify/helmet'
@@ -14,7 +19,7 @@ import { config } from './config.js'
 import { prisma } from './prisma.js'
 import { registerPartnerRuntime } from './partner-runtime.js'
 import { ApiError, forbidden, notFound, unauthorized } from './errors.js'
-import { authenticateDeviceOs, authenticateDisplay, hashSecret, issueTokens, randomSecret, requireAuth, requirePermission, requireRoles, response } from './http.js'
+import { requireHiringHr, authenticateDeviceOs, authenticateDisplay, hashSecret, issueTokens, randomSecret, requireAuth, requirePermission, requireRoles, response } from './http.js'
 import { createDisplayRecoveryCode, decryptDisplayRecoveryCode, encryptDisplayRecoveryCode } from './domain/display-recovery-code.js'
 import { assertRideTransition, stateForEvent } from './domain/ride-state.js'
 import { verifyRide } from './domain/verification.js'
@@ -625,6 +630,25 @@ app.post('/api/auth/admin/login', async (request, reply) => {
   }
 })
 
+app.post('/api/auth/hr/login', async (request, reply) => {
+  try {
+    const { email: rawEmail, password } = bodyOf(request, z.object({ email: z.string().email().max(254), password: z.string().min(1).max(128) }))
+    const email = normalizeAdminEmail(rawEmail)
+    await enforceAdminLoginRateLimit(email, request.ip)
+    const user = await findAdminByEmail(email)
+    const validPassword = await verifyPassword(user?.passwordHash, password)
+    const grant = user ? await prisma.hiringHrGrant.findFirst({ where: { userId: user.id, revokedAt: null }, select: { id: true } }) : null
+    const locked = Boolean(user?.lockedUntil && user.lockedUntil > new Date())
+    if (!user || !validPassword || user.role !== 'HR' || !grant || user.accountStatus !== 'ACTIVE' || !user.passwordHash || locked) {
+      if (user && user.role === 'HR' && grant && user.accountStatus === 'ACTIVE' && user.passwordHash && !locked && !validPassword) await markAdminLoginFailure(user.id, user.failedLoginAttempts)
+      throw unauthorized('Invalid email or password')
+    }
+    await Promise.all([resetAdminLoginFailures(user.id), clearAdminLoginRateLimit(email)])
+    const tokens = await issueTokens(user.id, user.role, undefined, { userAgent: request.headers['user-agent'], ipAddress: request.ip })
+    return ok(request, { ...tokens, user: { id: user.id, email: user.email, role: user.role, name: user.name } }, reply)
+  } catch (error) { throw authStoreError(error) }
+})
+
 app.post('/api/auth/admin/request-password-reset', async (request, reply) => {
   const { email: rawEmail } = bodyOf(request, z.object({ email: z.string().email().max(254) }))
   const email = normalizeAdminEmail(rawEmail)
@@ -662,6 +686,7 @@ app.post('/api/auth/logout', async (request, reply) => {
   return ok(request, { loggedOut: true }, reply)
 })
 app.get('/api/auth/session', async (request, reply) => { const auth = await requireAuth(request); return ok(request, auth, reply) })
+app.get('/api/auth/hr/session', async (request, reply) => { const auth = await requireHiringHr(request); return ok(request, auth, reply) })
 
 app.get('/api/drivers/me', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); return ok(request, asJson(driver), reply) })
 app.patch('/api/drivers/me', async (request, reply) => {
@@ -1537,12 +1562,11 @@ async function finishRide(rideId: string, requestId: string) {
   await prisma.earningEntry.create({ data: { driverId: ride.driverId, rideId, campaignSessionId: ride.campaignSessions[0]?.id, type: 'AD_EARNING', amountMinor: amount, status: 'PENDING', metadata: { validSeconds } as any } })
 }
 app.post('/api/mobility/events', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const input = bodyOf(request, z.object({ events: z.array(eventSchema).min(1).max(50).optional(), event: eventSchema.optional() })); const events = input.events ?? (input.event ? [input.event] : []); if (!events.length) throw new ApiError('VALIDATION_ERROR', 'At least one event is required', 422); const activeDuty = await prisma.dutySession.findFirst({ where: { driverId: driver.id, status: 'ACTIVE' } }); if (events.some((event) => event.source === 'NOTIFICATION') && !activeDuty) throw new ApiError('DUTY_SESSION_REQUIRED', 'Notification ride events require an active duty session', 409); const results = []; for (const event of events) results.push(await processMobilityEvent(driver, event, request.id)); if (activeDuty) await prisma.dutySession.update({ where: { id: activeDuty.id }, data: { lastEventAt: new Date() } }); return ok(request, results, reply) })
-app.post('/api/rides/:rideId/locations', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const { rideId } = request.params as { rideId: string }; const ride = await prisma.ride.findFirst({ where: { id: rideId, driverId: driver.id } }); if (!ride) throw notFound('Ride not found'); const { points } = bodyOf(request, z.object({ points: z.array(z.object({ timestamp: z.coerce.date(), latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180), accuracy: z.number().nonnegative(), speed: z.number().nonnegative().optional(), bearing: z.number().optional() })).max(500) })); await prisma.rideLocation.createMany({ data: points.map((p) => ({ rideId, occurredAt: p.timestamp, latitude: p.latitude, longitude: p.longitude, accuracy: p.accuracy, speed: p.speed, bearing: p.bearing })) }); return ok(request, { accepted: points.length }, reply) })
+app.post('/api/rides/:rideId/locations', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const { rideId } = request.params as { rideId: string }; const ride = await prisma.ride.findFirst({ where: { id: rideId, driverId: driver.id } }); if (!ride) throw notFound('Ride not found'); if (ride.shiftId) throw forbidden("Use versioned ride sync"); const { points } = bodyOf(request, z.object({ points: z.array(z.object({ timestamp: z.coerce.date(), latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180), accuracy: z.number().nonnegative(), speed: z.number().nonnegative().optional(), bearing: z.number().optional() })).max(500) })); await prisma.rideLocation.createMany({ data: points.map((p) => ({ rideId, occurredAt: p.timestamp, latitude: p.latitude, longitude: p.longitude, accuracy: p.accuracy, speed: p.speed, bearing: p.bearing })) }); return ok(request, { accepted: points.length }, reply) })
 app.post('/api/driver/duty-sessions/:sessionId/locations', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const { sessionId } = request.params as { sessionId: string }; const session = await prisma.dutySession.findFirst({ where: { id: sessionId, driverId: driver.id, status: 'ACTIVE' } }); if (!session) throw notFound('Active duty session not found'); const input = bodyOf(request, z.object({ points: z.array(z.object({ id: z.string().uuid().optional(), timestamp: z.coerce.date(), latitude: z.number().finite().min(-90).max(90), longitude: z.number().finite().min(-180).max(180), accuracy: z.number().finite().nonnegative().max(10000), speed: z.number().finite().nonnegative().optional(), bearing: z.number().finite().optional() })).min(1).max(200) })); const rows = await prisma.dutyLocationEvent.createMany({ data: input.points.map((point) => ({ id: point.id ?? randomUUID(), driverId: driver.id, dutySessionId: session.id, occurredAt: point.timestamp, latitude: point.latitude, longitude: point.longitude, accuracy: point.accuracy, speed: point.speed, bearing: point.bearing })), skipDuplicates: true }); await prisma.dutySession.update({ where: { id: session.id }, data: { lastLocationAt: new Date() } }); return ok(request, { accepted: rows.count }, reply) })
 app.get('/api/rides', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); return ok(request, await prisma.ride.findMany({ where: { driverId: d.id }, orderBy: { createdAt: 'desc' }, include: { verification: true, campaignSessions: true } }), reply) })
 app.get('/api/rides/:rideId', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const { rideId } = request.params as { rideId: string }; const ride = await prisma.ride.findFirst({ where: { id: rideId, driverId: d.id }, include: { events: true, locations: true, verification: true, proofs: true, campaignSessions: true } }); if (!ride) throw notFound('Ride not found'); return ok(request, asJson(ride), reply) })
 
-app.post('/api/playback/events', async (request, reply) => { const display = await authenticateDisplay(request); const input = bodyOf(request, z.object({ events: z.array(z.object({ eventId: z.string(), rideId: z.string().uuid().optional(), campaignSessionId: z.string().uuid().optional(), campaignId: z.string().optional(), creativeId: z.string().optional(), assetId: z.string().optional(), eventType: z.string(), timestamp: z.coerce.date().optional(), position: z.number().int().optional(), duration: z.number().int().optional(), manifestVersion: z.number().int().optional(), playerVersion: z.string().optional(), errorCode: z.string().optional() })).min(1).max(100) })); const inserted: unknown[] = []; for (const e of input.events) { const row = await prisma.playbackEvent.create({ data: { eventId: e.eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId: e.assetId, eventType: e.eventType, occurredAt: e.timestamp ?? new Date(), position: e.position, duration: e.duration, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion, errorCode: e.errorCode } }).catch((error: any) => error?.code === 'P2002' ? null : Promise.reject(error)); if (row) inserted.push(row) } return ok(request, { accepted: inserted.length }, reply) })
 app.post('/api/device/proof-of-play', async (request, reply) => {
   const display = await authenticateDisplay(request)
   const input = bodyOf(request, z.object({ events: z.array(z.object({ eventId: z.string().optional(), proofId: z.string().optional(), slot: z.enum(['MAIN','SPONSORED','V3_SPONSOR']).optional(), rideId: z.string().uuid().optional(), campaignSessionId: z.string().uuid().optional(), campaignId: z.string().optional(), creativeId: z.string().optional(), assetId: z.string().optional(), deliveryGrantId: z.string().max(160).optional(), deliveryQuotaRevision: z.number().int().positive().optional(), scheduleItemId: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackEndedAt: z.coerce.date().optional(), startedAt: z.coerce.date().optional(), endedAt: z.coerce.date().optional(), expectedDuration: z.number().int().positive().optional(), actualDuration: z.number().int().nonnegative().optional(), manifestVersion: z.number().int().optional(), playerVersion: z.string().optional(), appVersion: z.string().optional(), playbackCompleted: z.boolean().optional(), success: z.boolean().optional(), timingVerified: z.boolean().default(true), failureReason: z.string().optional() })).min(1).max(100) }))
@@ -1567,7 +1591,8 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     if (!proofId) throw new ApiError('PROOF_ID_REQUIRED', 'Proof identity is required', 422)
     const existingProof = await prisma.proofOfPlay.findUnique({ where: { proofId }, select: { displayId: true } })
     if (!proofIdentityBelongsToDisplay(existingProof?.displayId, display.id)) throw forbidden('Proof identity belongs to another display')
-    if (e.rideId && !(await prisma.ride.findUnique({ where: { id: e.rideId }, select: { id: true } }))) throw notFound('Ride not found')
+    if (e.rideId && !(await prisma.ride.findFirst({ where: { id: e.rideId, displayId: display.id }, select: { id: true } }))) throw notFound('Ride not found')
+    if (e.campaignSessionId && !(await prisma.campaignSession.findFirst({ where: { id: e.campaignSessionId, displayId: display.id, rideId: e.rideId }, select: { id: true } }))) throw notFound('Session not found')
     if (e.campaignId && !(await prisma.displayCampaignAssignment.findUnique({ where: { displayId_campaignId: { displayId: display.id, campaignId: e.campaignId } }, select: { id: true } }))) throw forbidden('Campaign was not assigned to this display')
     if (e.creativeId) {
       const creative = await prisma.creative.findUnique({ where: { id: e.creativeId }, select: { id: true, campaignId: true, campaign: { select: { deliverySlot: true } } } })
@@ -1620,12 +1645,29 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
   return ok(request, { accepted, acceptedEventIds }, reply)
 })
 
-app.get('/api/earnings/summary', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const rows = await prisma.earningEntry.findMany({ where: { driverId: d.id } }); const sum = (status?: string) => rows.filter((r) => !status || r.status === status).reduce((n, r) => n + r.amountMinor, 0n); return ok(request, { availableBalanceMinor: sum('AVAILABLE').toString(), pendingBalanceMinor: sum('PENDING').toString(), lifetimeEarningsMinor: sum().toString(), currency: 'INR' }, reply) })
+app.get('/api/earnings/summary', async (request, reply) => {
+  const driver = await driverFrom(await requireAuth(request))
+  const balance = await prisma.$transaction(tx => driverBalance(tx, driver.id), { isolationLevel: 'RepeatableRead' })
+  return ok(request, asJson(balance), reply)
+})
 app.get('/api/earnings/ledger', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); return ok(request, asJson(await prisma.earningEntry.findMany({ where: { driverId: d.id }, orderBy: { createdAt: 'desc' } })), reply) })
-app.get('/api/wallet', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const rows = await prisma.earningEntry.findMany({ where: { driverId: d.id } }); const available = rows.filter((r) => r.status === 'AVAILABLE').reduce((n, r) => n + r.amountMinor, 0n); const pending = rows.filter((r) => r.status === 'PENDING').reduce((n, r) => n + r.amountMinor, 0n); return ok(request, { availableBalanceMinor: available.toString(), pendingBalanceMinor: pending.toString(), currency: 'INR' }, reply) })
+app.get('/api/wallet', async (request, reply) => {
+  const driver = await driverFrom(await requireAuth(request))
+  const balance = await prisma.$transaction(tx => driverBalance(tx, driver.id), { isolationLevel: 'RepeatableRead' })
+  return ok(request, asJson(balance), reply)
+})
 app.post('/api/payout-methods', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const input = bodyOf(request, z.object({ type: z.enum(['UPI','BANK']), value: z.string().min(4) })); return ok(request, await prisma.payoutMethod.create({ data: { driverId: d.id, type: input.type, maskedValue: `${input.value.slice(0, 2)}***${input.value.slice(-4)}`, secretRef: hashSecret(input.value), verified: false } }), reply) })
 app.get('/api/payout-methods', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); return ok(request, await prisma.payoutMethod.findMany({ where: { driverId: d.id }, select: { id: true, type: true, maskedValue: true, verified: true, createdAt: true } }), reply) })
-app.post('/api/payouts', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const input = bodyOf(request, z.object({ payoutMethodId: z.string().uuid(), amountMinor: z.coerce.bigint(), idempotencyKey: z.string().min(8) })); const method = await prisma.payoutMethod.findFirst({ where: { id: input.payoutMethodId, driverId: d.id, verified: true } }); if (!method) throw notFound('Verified payout method not found'); const available = (await prisma.earningEntry.findMany({ where: { driverId: d.id, status: 'AVAILABLE' } })).reduce((n, r) => n + r.amountMinor, 0n); if (input.amountMinor < config.payoutMinimumMinor || input.amountMinor > available) throw new ApiError('INVALID_PAYOUT_AMOUNT', 'Payout amount is not available', 422); return ok(request, await prisma.payout.create({ data: { driverId: d.id, payoutMethodId: method.id, amountMinor: input.amountMinor, idempotencyKey: input.idempotencyKey, status: 'PROCESSING' } }), reply) })
+app.post('/api/payouts', async (request, reply) => {
+  const driver = await driverFrom(await requireAuth(request))
+  const input = bodyOf(request, z.object({
+    payoutMethodId: z.string().uuid(),
+    amountMinor: z.union([z.number().int(), z.string().regex(/^\d{1,19}$/)]).transform(value => BigInt(value)),
+    idempotencyKey: z.string().min(8).max(200),
+  }))
+  const payout = await prisma.$transaction(tx => requestPayout(tx, driver.id, input), { isolationLevel: 'ReadCommitted' })
+  return ok(request, asJson(payout), reply)
+})
 app.get('/api/payouts', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); return ok(request, asJson(await prisma.payout.findMany({ where: { driverId: d.id }, orderBy: { createdAt: 'desc' } })), reply) })
 
 app.post('/api/safety/incidents', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const input = bodyOf(request, z.object({ type: z.string(), vehicleId: z.string().uuid().optional(), rideId: z.string().uuid().optional(), latitude: z.number().optional(), longitude: z.number().optional(), notes: z.string().optional() })); return ok(request, await prisma.safetyIncident.create({ data: { driverId: d.id, occurredAt: new Date(), ...input } }), reply) })
@@ -2084,8 +2126,12 @@ app.post('/api/admin/displays/:displayId/commands/:commandId/cancel', async (req
 registerOperations(app)
 registerAdminManagement(app)
 registerAssetRoutes(app)
+registerHiringRoutes(app)
 registerNetworkOperations(app)
 app.register(registerPartnerRuntime)
+registerAssignments(app)
+registerScreenEvents(app)
+registerRadius(app)
 
 app.setErrorHandler((error, request, reply) => {
   const mongoFailure = isMongoError(error)

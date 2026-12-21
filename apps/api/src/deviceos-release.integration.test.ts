@@ -18,7 +18,7 @@ const enabled = process.env.OORO_DEVICEOS_RELEASE_INTEGRATION_TESTS === 'true'
 test('DeviceOS release integration: inspect, upload, approve, and deduplicate a real APK', { skip: !enabled }, async () => {
   const content = await readFile(apkPath!)
   const metadata = await inspectApk(content)
-  const admin = await prisma.user.create({ data: { phone: `deviceos-release-${randomUUID()}`, role: 'ADMIN', accountStatus: 'ACTIVE' } })
+  const admin = await prisma.user.create({ data: { phone: `deviceos-release-${randomUUID()}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const { accessToken } = await issueTokens(admin.id, admin.role)
   const headers = { authorization: `Bearer ${accessToken}` }
   let applicationId: string | undefined

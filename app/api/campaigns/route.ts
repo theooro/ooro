@@ -50,7 +50,8 @@ export async function POST(request: Request) {
     if (context?.account.accountType === "BUSINESS" && (!context.organization || context.organization.type !== "BUSINESS" || context.organization.verificationStatus !== "VERIFIED")) return NextResponse.json({ error: { code: "BUSINESS_APPROVAL_REQUIRED", message: "Your Business account is being reviewed. Campaign access opens after approval." } }, { status: 403 });
     const forecastSettings = await webPrisma.forecastSetting.findUnique({ where: { key: "DEFAULT" } });
     const isSelfServe = !context?.organization || context.organization.type === "CONSUMER";
-    if (input?.budget !== undefined && isSelfServe && input.budget < (forecastSettings?.minimumSelfServeBudget ?? MIN_SELF_SERVE_BUDGET_RUPEES)) return NextResponse.json({ error: { code: "MINIMUM_BUDGET", message: `Minimum OORO campaign budget is ₹${forecastSettings?.minimumSelfServeBudget ?? MIN_SELF_SERVE_BUDGET_RUPEES}.` } }, { status: 422 });
+    const minimumBudget = forecastSettings?.minimumSelfServeBudget ?? MIN_SELF_SERVE_BUDGET_RUPEES;
+    if (isSelfServe && (input?.budget === undefined || input.budget < minimumBudget)) return NextResponse.json({ error: { code: "MINIMUM_BUDGET", minimumBudget, message: `Minimum OORO campaign budget is ₹${minimumBudget}.` } }, { status: 422 });
     const requestedPlan = input?.pricingPlanId ? await webPrisma.pricingPlan.findFirst({ where: { id: input.pricingPlanId, active: true } }) : null;
     if (input?.pricingPlanId && !requestedPlan) return NextResponse.json({ error: { message: "Pricing plan is unavailable" } }, { status: 422 });
     const verifiedPrivate = Boolean(context?.organization && context.organization.verificationStatus === "VERIFIED" && ["BRAND", "AGENCY"].includes(context.organization.type));

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { app } from './server.js'
 import { prisma } from './prisma.js'
 import { createPasswordToken, hashPassword, passwordTokenHash } from './domain/admin-password-auth.js'
+import { hashSecret, issueTokens } from './http.js'
 
 const databaseUrl = process.env.DATABASE_URL ?? ''
 const enabled = process.env.OORO_ADMIN_AUTH_INTEGRATION_TESTS === 'true' && /ooro_test/.test(databaseUrl)
@@ -31,6 +32,19 @@ test('admin email/password workflow, generic failures, session revocation, and s
   assert.equal(suspendedLogin.statusCode, 401)
   assert.equal(suspendedLogin.json().error.message, wrongPassword.json().error.message)
   assert.equal((await prisma.user.findUnique({ where: { id: suspended.id }, select: { accountStatus: true } }))?.accountStatus, 'SUSPENDED')
+
+  const rotated = await app.inject({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: tokens.refreshToken } })
+  assert.equal(rotated.statusCode, 200, rotated.body)
+  const rotatedTokens = rotated.json().data
+  assert.notEqual(rotatedTokens.refreshToken, tokens.refreshToken)
+  assert.equal((await app.inject({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: tokens.refreshToken } })).statusCode, 401)
+  assert.equal((await app.inject({ method: 'GET', url: '/api/auth/session', headers: { authorization: `Bearer ${rotatedTokens.accessToken}` } })).statusCode, 200)
+
+  const expiredTokens = await issueTokens(admin.id, admin.role)
+  const expiredSession = await prisma.session.findUniqueOrThrow({ where: { refreshTokenHash: hashSecret(expiredTokens.refreshToken) } })
+  await prisma.session.update({ where: { id: expiredSession.id }, data: { expiresAt: new Date(Date.now() - 1_000) } })
+  assert.equal((await app.inject({ method: 'GET', url: '/api/auth/session', headers: { authorization: `Bearer ${expiredTokens.accessToken}` } })).statusCode, 401)
+  assert.equal((await app.inject({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: expiredTokens.refreshToken } })).statusCode, 401)
 
   // Tests share Fastify's loopback IP; isolate independent scenarios without weakening production throttling.
   await prisma.adminLoginAttempt.deleteMany({ where: { key: 'ip:127.0.0.1' } })
@@ -106,8 +120,8 @@ test('admin email/password workflow, generic failures, session revocation, and s
   await prisma.user.update({ where: { id: concurrentUser.id }, data: { passwordResetTokenHash: passwordTokenHash(concurrentToken), passwordResetTokenExpiresAt: new Date(Date.now() + 60_000) } })
   const concurrent = await Promise.all([1, 2].map((index) => app.inject({ method: 'POST', url: '/api/auth/admin/reset-password', payload: { token: concurrentToken, password: `concurrent password ${index} 123` } })))
   assert.deepEqual(concurrent.map(response => response.statusCode).sort(), [200, 400])
-  assert.equal((await app.inject({ method: 'POST', url: '/api/auth/logout', payload: { refreshToken: tokens.refreshToken } })).statusCode, 200)
-  assert.equal((await app.inject({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: tokens.refreshToken } })).statusCode, 401)
+  assert.equal((await app.inject({ method: 'POST', url: '/api/auth/logout', payload: { refreshToken: rotatedTokens.refreshToken } })).statusCode, 200)
+  assert.equal((await app.inject({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: rotatedTokens.refreshToken } })).statusCode, 401)
   const resetToken = createPasswordToken()
   await prisma.user.update({ where: { id: admin.id }, data: { passwordResetTokenHash: passwordTokenHash(resetToken), passwordResetTokenExpiresAt: new Date(Date.now() + 60_000) } })
   const reset = await app.inject({ method: 'POST', url: '/api/auth/admin/reset-password', payload: { token: resetToken, password: 'new correct horse battery staple' } })

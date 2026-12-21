@@ -44,6 +44,51 @@ async function preserveLastSuperAdmin(tx: Prisma.TransactionClient, targetId: st
 }
 
 export function registerAdminManagement(app: FastifyInstance) {
+  app.get('/api/admin/hiring/hr-access', async (request, reply) => {
+    await requirePermission(request, 'admin-users:manage')
+    const grants = await prisma.hiringHrGrant.findMany({ where: { revokedAt: null }, select: { id: true, userId: true, createdAt: true, user: { select: { name: true, email: true, accountStatus: true } } }, orderBy: { createdAt: 'desc' } })
+    return reply.send(response(request, { grants }))
+  })
+
+  app.post('/api/admin/hiring/hr-access/:userId', async (request, reply) => {
+    const actor = await requirePermission(request, 'admin-users:manage')
+    const userId = uuid.parse((request.params as { userId: string }).userId)
+    const grant = await prisma.$transaction(async (tx) => {
+      const target = await tx.user.findUnique({ where: { id: userId }, select: { id: true, role: true, accountStatus: true, email: true, passwordHash: true } })
+      if (!target || !adminRoles.includes(target.role)) throw new ApiError('HIRING_USER_NOT_ELIGIBLE', 'Choose an existing active administrator account for HR access.', 422)
+      if (target.accountStatus !== 'ACTIVE' || target.role === 'SUPER_ADMIN' || userId === actor.userId || !target.email || !target.passwordHash) throw new ApiError('HIRING_USER_NOT_ELIGIBLE', 'This account must be active, have an email and password, and cannot be a Super Admin or the acting user.', 422)
+      const active = await tx.hiringHrGrant.findFirst({ where: { userId, revokedAt: null }, select: { id: true } })
+      if (active) throw conflict('This account already has HR access.')
+      const existing = await tx.hiringHrGrant.findUnique({ where: { userId } })
+      const created = existing
+        ? await tx.hiringHrGrant.update({ where: { id: existing.id }, data: { previousRole: target.role, grantedById: actor.userId, revokedAt: null, createdAt: new Date() } })
+        : await tx.hiringHrGrant.create({ data: { userId, previousRole: target.role, grantedById: actor.userId } })
+      await tx.user.update({ where: { id: userId }, data: { role: 'HR' } })
+      await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } })
+      await tx.auditLog.create({ data: { actorId: actor.userId, actorRole: actor.role, action: 'HIRING_HR_ACCESS_GRANTED', entityType: 'HiringHrGrant', entityId: created.id, after: { role: 'HR' }, requestId: request.id } })
+      return { id: created.id, userId, createdAt: created.createdAt }
+    })
+    return reply.code(201).send(response(request, { grant }))
+  })
+
+  app.delete('/api/admin/hiring/hr-access/:userId', async (request, reply) => {
+    const actor = await requirePermission(request, 'admin-users:manage')
+    const userId = uuid.parse((request.params as { userId: string }).userId)
+    const revoked = await prisma.$transaction(async (tx) => {
+      const grant = await tx.hiringHrGrant.findFirst({ where: { userId, revokedAt: null } })
+      if (!grant) throw new ApiError('HIRING_HR_GRANT_NOT_FOUND', 'Active HR grant not found.', 404)
+      const target = await tx.user.findUnique({ where: { id: userId }, select: { role: true } })
+      if (!target || target.role !== 'HR') throw conflict('Account role changed; resolve the account before revoking this grant.')
+      const now = new Date()
+      await tx.hiringHrGrant.update({ where: { id: grant.id }, data: { revokedAt: now } })
+      await tx.user.update({ where: { id: userId }, data: { role: grant.previousRole } })
+      await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: now } })
+      await tx.auditLog.create({ data: { actorId: actor.userId, actorRole: actor.role, action: 'HIRING_HR_ACCESS_REVOKED', entityType: 'HiringHrGrant', entityId: grant.id, before: { role: 'HR' }, after: { role: grant.previousRole }, requestId: request.id } })
+      return { revoked: true }
+    })
+    return reply.send(response(request, revoked))
+  })
+
   app.get('/api/admin/users', async (request, reply) => {
     await requirePermission(request,'admin-users:manage')
     const q=z.object({skip:z.coerce.number().int().min(0).max(100000).default(0),take:z.coerce.number().int().min(1).max(100).default(25)}).parse(request.query)

@@ -1,13 +1,12 @@
 import { expect, test } from "@playwright/test";
 
-test("careers lists exactly the two requested internships with actionable links", async ({ page }) => {
+test("careers exposes only backend-published roles and does not send resumes by email", async ({ page }) => {
   await page.goto("/careers");
-  await expect(page.getByRole("heading", { level: 1 })).toContainText("Build the software and screens behind OORO");
-  const roles = page.getByRole("article").filter({ has: page.getByRole("button", { name: /apply by email/i }) });
-  await expect(roles).toHaveCount(2);
-  await expect(page.getByRole("heading", { name: "Android Development Intern" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Full-Stack Web Development Intern" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /apply by email/i })).toHaveCount(2);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Build things");
+  await expect(page.getByRole("heading", { name: "Current openings" })).toBeVisible();
+  await expect(page.getByText("Only roles explicitly published by OORO appear here.")).toBeVisible();
+  await expect(page.locator('a[href^="mailto:"]')).toHaveCount(0);
+  await expect(page.locator("#open-roles")).toContainText(/temporarily unavailable|no published openings|View role and apply/);
 });
 
 test("contact, policy and terms routes render substantive content, with legal drafts not indexed", async ({ page }) => {

@@ -62,6 +62,13 @@ export async function requirePermission(request: FastifyRequest, permission: Adm
   return auth
 }
 
+export async function requireHiringHr(request: FastifyRequest) {
+  const auth = await requireRoles(request, ['HR'])
+  const activeGrant = await prisma.hiringHrGrant.findFirst({ where: { userId: auth.userId, revokedAt: null }, select: { id: true } })
+  if (!activeGrant) throw forbidden()
+  return auth
+}
+
 export async function authenticateDisplay(request: FastifyRequest) {
   const token = request.headers.authorization?.replace(/^Bearer\s+/i, '')
   if (!token) throw unauthorized('Device authentication required')

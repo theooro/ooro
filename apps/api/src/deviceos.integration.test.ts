@@ -50,6 +50,30 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
     const registeredApplicationId = registered.json().data.id as string
     applicationId = registeredApplicationId
 
+    // Exercise the migrated queue with synthetic enrolled devices only.
+    const commandPath = `/api/admin/deviceos/devices/${deviceOne.managedDeviceId}/commands`
+    const command = { commandType: 'RESTART_APP', packageName: 'com.ooro.integration' }
+    const enqueue = (headers: typeof adminHeaders) =>
+      app.inject({ method: 'POST', url: commandPath, headers, payload: command })
+    assert.equal((await enqueue(supportHeaders)).statusCode, 403)
+    const queued = await enqueue(adminHeaders)
+    assert.equal(queued.statusCode, 200)
+    const commandId = queued.json().data.id
+    const pollCommands = async (headers: typeof deviceOneHeaders) => {
+      const res = await app.inject({ method: 'GET', url: '/api/deviceos/commands', headers })
+      assert.equal(res.statusCode, 200)
+      return res.json().data.map((item: { id: string }) => item.id)
+    }
+    assert.deepEqual(await pollCommands(deviceTwoHeaders), [])
+    assert.deepEqual(await pollCommands(deviceOneHeaders), [commandId])
+    assert.deepEqual(await pollCommands(deviceOneHeaders), [])
+    const acknowledge = (headers: typeof deviceOneHeaders) => app.inject({
+      method: 'POST', url: `/api/deviceos/commands/${commandId}/ack`, headers, payload: { status: 'SUCCEEDED' },
+    })
+    assert.equal((await acknowledge(deviceTwoHeaders)).statusCode, 404)
+    assert.equal((await acknowledge(deviceOneHeaders)).statusCode, 200)
+    assert.equal((await prisma.deviceOsCommand.findUniqueOrThrow({ where: { id: commandId } })).status, 'SUCCEEDED')
+
     const release = await prisma.applicationRelease.create({ data: { applicationId: registeredApplicationId, packageName: 'com.ooro.integration', versionCode: 1, versionName: '1.0.0', minSdk: 26, targetSdk: 35, sha256: 'ab'.repeat(32), certificateSha256: 'cd'.repeat(32), storageKey: `deviceos-test-${randomUUID()}.apk`, sizeBytes: 4, approvalStatus: 'APPROVED' } })
     const campaign = await prisma.deploymentCampaign.create({ data: { name: 'DeviceOS integration campaign', applicationId: registeredApplicationId, releaseId: release.id, state: 'ACTIVE', targetingMode: 'DEVICES', cohortSeed: randomUUID(), createdBy: admin.id } })
     await prisma.deploymentTarget.create({ data: { campaignId: campaign.id, managedDeviceId: deviceTwo.managedDeviceId, state: 'ASSIGNED', assignedAt: new Date(), attempts: { create: { managedDeviceId: deviceTwo.managedDeviceId, attemptNumber: 1, state: 'ASSIGNED', idempotencyKey: `${campaign.id}:attempt-1` } } } })

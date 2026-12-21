@@ -100,7 +100,7 @@ class OnboardingInstrumentationTest {
         composeRule.onNode(hasText("Individual Driver").and(hasClickAction())).performClick()
         waitForText("Your profile")
         composeRule.onNodeWithText("Full name").performTextInput("Test Driver")
-        composeRule.onNodeWithText("Email (optional)").performTextInput("test.driver@example.test")
+        composeRule.onNodeWithText("Email (verified by sign-in)").assertExists()
         composeRule.onNodeWithText("City").performTextInput("Bengaluru")
         hideKeyboard()
         composeRule.onNode(hasText("Save and continue").and(hasClickAction())).assertIsEnabled().performClick()
@@ -108,7 +108,7 @@ class OnboardingInstrumentationTest {
         composeRule.onNode(hasText("Use controlled test document").and(hasClickAction())).performClick()
         composeRule.onNode(hasText("Upload selected document").and(hasClickAction())).performClick()
         waitForText("Document submitted for review")
-        composeRule.onNode(hasText("Continue").and(hasClickAction())).performClick()
+        composeRule.onNode(hasText("Continue").and(hasClickAction())).performScrollTo().performClick()
         waitForText("Register your vehicle")
         composeRule.onNodeWithText("Registration number").performTextInput("KA01AB1234")
         composeRule.onNodeWithText("Manufacturer").performTextInput("OORO")
@@ -121,8 +121,9 @@ class OnboardingInstrumentationTest {
         composeRule.onNode(hasText("Continue without pairing").and(hasClickAction())).performClick()
         waitForText("Connect your ride tools.")
         val toggles = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState))
-        repeat(toggles.fetchSemanticsNodes().size) { toggles.get(it).performClick() }
-        composeRule.onNode(hasText("Continue to payment setup").and(hasClickAction())).assertIsEnabled().performTouchInput { click() }
+        // Only acknowledge the first checkbox. Leave provider-specific switches untouched.
+        toggles[0].performScrollTo().performClick()
+        composeRule.onNode(hasText("Continue to payment setup").and(hasClickAction())).assertIsEnabled().performScrollTo().performClick()
         waitForText("Payout beneficiary")
         composeRule.onNodeWithText("Account or IFSC details").performTextInput("TESTBANK123456")
         hideKeyboard()
@@ -138,7 +139,7 @@ class OnboardingInstrumentationTest {
         }
         composeRule.onNode(hasText("Submit application").and(hasClickAction())).assertIsEnabled().performClick()
         waitForText("Application status")
-        composeRule.onNodeWithText("SUBMITTED").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("SUBMITTED").assertIsDisplayed()
     }
 
     @Test fun rejectedApplicationShowsReasonAndCorrectionAction() {
@@ -158,7 +159,8 @@ class OnboardingInstrumentationTest {
         composeRule.onNode(hasText("Continue without pairing").and(hasClickAction())).performClick()
         waitForText("Connect your ride tools.")
         val toggles = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState))
-        repeat(toggles.fetchSemanticsNodes().size) { toggles.get(it).performClick() }
+        // Only acknowledge the first checkbox. Leave provider-specific switches untouched.
+        toggles[0].performScrollTo().performClick()
         composeRule.onNode(hasText("Continue to payment setup").and(hasClickAction())).assertIsEnabled().performScrollTo().performClick()
         waitForText("Payout beneficiary")
     }

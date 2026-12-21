@@ -6,6 +6,22 @@ import { config } from './config.js'
 import { getDisplayConnectivity, isVerifiedCurrentPlayback } from './domain/display-health.js'
 
 const safe = (data: unknown) => JSON.parse(JSON.stringify(data,(_,v)=>typeof v==='bigint'?v.toString():v))
+
+// AuditLog intentionally has no duplicated category column. Keep the public
+// filter taxonomy derived from its existing entityType values so category
+// classification cannot drift from the immutable event records.
+export const auditEntityTypesByCategory = {
+ CAMPAIGNS: ['RadiusBooking', 'SmbApplication', 'Campaign', 'AdSchedule'],
+ SCREENS: ['Display', 'DisplayCommand', 'DisplaySponsorSlotAuthorization', 'ScreenGroup'],
+ PRICING: ['ForecastSetting', 'OrganizationPricingOverride', 'PricingPlan'],
+ HIRING: ['HiringApplication', 'HiringHrGrant', 'HiringJob'],
+ PEOPLE: ['DriverAccess', 'PassengerAction', 'BankBeneficiary', 'Driver', 'DriverConsent', 'DriverPermissionGrant', 'KycDocument', 'MobilityIntegration', 'SupportTicket'],
+ DEVICEOS: ['ApplicationRelease', 'DeploymentCampaign', 'DeploymentTarget', 'DeviceCredential', 'DeviceOsCommand', 'ManagedApplication', 'ManagedDevice'],
+ ADMIN: ['PartnerLocationGrant', 'DocumentUploadSession', 'LayoutRevision', 'LayoutTemplate', 'User'],
+} as const
+const categorizedAuditEntityTypes = Object.values(auditEntityTypesByCategory).flat()
+const auditCategory = z.enum(['CAMPAIGNS', 'SCREENS', 'PRICING', 'HIRING', 'PEOPLE', 'DEVICEOS', 'ADMIN', 'OTHER'])
+
 export function registerOperations(app: FastifyInstance) {
  app.get('/api/admin/scheduler', async (request,reply) => {
   await requirePermission(request,'operations:write')
@@ -40,7 +56,28 @@ export function registerOperations(app: FastifyInstance) {
   return reply.send(response(request,{total:screens.length,online:online.length,offline:screens.length-online.length,playing,idle:online.filter(s=>['IDLE','READY'].includes(s.currentPlaybackState??'')).length,errors:screens.filter(s=>['ERROR','FAILED'].includes(s.currentPlaybackState??'')).length,activeCampaigns:active,legacyScheduledCampaigns:legacyScheduled,pendingCampaigns:pending,pendingCreatives:creatives,playsToday:plays,manifestFailures:failedCommands}))
  })
  app.get('/api/admin/audit-log',async(request,reply)=>{
-  await requirePermission(request,'operations:write');const q=z.object({skip:z.coerce.number().int().min(0).max(100000).default(0),entityId:z.string().optional()}).parse(request.query)
-  return reply.send(response(request,await prisma.auditLog.findMany({where:{entityId:q.entityId},select:{id:true,createdAt:true,action:true,entityType:true,entityId:true,actorRole:true},orderBy:{createdAt:'desc'},take:50,skip:q.skip})))
+  await requirePermission(request,'operations:write')
+  const q=z.object({
+   skip:z.coerce.number().int().min(0).max(100000).default(0),
+   category:auditCategory.optional(),
+   from:z.string().datetime({offset:true}).optional(),
+   to:z.string().datetime({offset:true}).optional(),
+   actorId:z.string().uuid().optional(),
+   entityId:z.string().trim().min(1).max(128).optional(),
+  }).superRefine((value,context)=>{
+   if(value.from&&value.to&&new Date(value.from)>new Date(value.to)) context.addIssue({code:'custom',path:['to'],message:'End date must be after start date.'})
+  }).parse(request.query)
+  const entityTypeFilter=q.category==='OTHER'
+   ? {notIn:[...categorizedAuditEntityTypes]}
+   : q.category ? {in:[...auditEntityTypesByCategory[q.category]]}
+   : undefined
+  const createdAt=q.from||q.to?{...(q.from?{gte:new Date(q.from)}:{}),...(q.to?{lte:new Date(q.to)}:{})}:undefined
+  const where={
+   ...(q.entityId?{entityId:q.entityId}:{}),
+   ...(q.actorId?{actorId:q.actorId}:{}),
+   ...(entityTypeFilter?{entityType:entityTypeFilter}:{}),
+   ...(createdAt?{createdAt}:{}),
+  }
+  return reply.send(response(request,await prisma.auditLog.findMany({where,select:{id:true,createdAt:true,action:true,entityType:true,entityId:true,actorRole:true},orderBy:[{createdAt:'desc'},{id:'desc'}],take:50,skip:q.skip})))
  })
 }

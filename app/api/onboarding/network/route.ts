@@ -22,6 +22,15 @@ export async function POST(request: Request) {
       : await tx.verificationRequest.create({ data: { organizationId: organization.id, status: "PENDING_REVIEW", metadata: { applicantName: context.account.name, email: context.email, phone, ...application } } });
     await tx.verificationHistory.create({ data: { verificationRequestId: verificationRequest.id, fromStatus: previous?.status ?? "UNVERIFIED", toStatus: "PENDING_REVIEW", notes: "Fleet network application submitted" } });
     await tx.webAccount.update({ where: { id: context.account.id }, data: { phone, onboardingStatus: "COMPLETED", onboardingStep: 5, onboardingCompletedAt: new Date(), onboardingData: application } });
+    if (role === "FLEET_OPERATOR" && !await tx.fleetMembership.findUnique({ where: { accountId: context.account.id }, select: { id: true } })) {
+      await tx.organization.create({ data: {
+        name: String(body?.name ?? context.account.name).trim().slice(0, 160) || "Fleet application",
+        type: "FLEET",
+        verificationStatus: "PENDING_REVIEW",
+        fleetMemberships: { create: { accountId: context.account.id, role: "OWNER", status: "PENDING_REVIEW" } },
+        verificationRequests: { create: { status: "PENDING_REVIEW", metadata: { city, operatingAreas, vehicleType, fleetSize: String(body?.fleetSize ?? "") } } },
+      } });
+    }
   });
   return NextResponse.json({ data: { next: "/network/status", reviewStatus: "PENDING_REVIEW" } });
 }

@@ -1,4 +1,4 @@
-export const dynamicParams = false;
+export const dynamicParams = true;
 import { notFound, permanentRedirect } from "next/navigation";
 import { getCity, getLocality, localities, localityPath } from "@/src/data/seo/locations-registry";
 import { adminIndexGate } from "@/src/lib/seo/admin-index-gate";
