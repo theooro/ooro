@@ -1,3 +1,4 @@
+import { requireDocumentUploads } from './document-uploads.js'
 import type { FastifyInstance } from 'fastify'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -91,6 +92,7 @@ export function registerAssetRoutes(app: FastifyInstance) {
   })
   app.post('/api/admin/assets/:code/documents/upload-intent', async (request, reply) => {
     await superAdmin(request)
+    requireDocumentUploads()
     const asset = await find(params.parse(request.params).code)
     const doc = z.object({
       filename: z.string().min(1).max(160).regex(/^[a-zA-Z0-9._ -]+$/),
@@ -106,6 +108,7 @@ export function registerAssetRoutes(app: FastifyInstance) {
   })
   app.post('/api/admin/assets/:code/documents/complete', async (request, reply) => {
     const actor = await superAdmin(request)
+    requireDocumentUploads()
     const asset = await find(params.parse(request.params).code)
     const doc = z.object({
       key: z.string().regex(/^asset-documents\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/),

@@ -1,3 +1,4 @@
+import { requireDocumentUploads } from './document-uploads.js'
 import type { FastifyInstance } from 'fastify'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -61,6 +62,7 @@ export function registerHiringRoutes(app: FastifyInstance) {
   })
 
   app.post('/api/public/careers/applications', { bodyLimit: 8 * 1024 * 1024 }, async (request, reply) => {
+    requireDocumentUploads()
     if (config.nodeEnv === 'production' && config.documentScanMode !== 'remote') throw new ApiError('DOCUMENT_SCAN_NOT_CONFIGURED', 'Resume malware scanning is not configured.', 503)
     const parsed = publicApplication.safeParse(request.body)
     if (!parsed.success) throw new ApiError('VALIDATION_ERROR', parsed.error.issues.map((issue) => issue.message).join('; '), 422)

@@ -63,6 +63,8 @@ class LocalDevelopmentScanner implements DocumentScanner {
 
 export const createClamAvScanner = (options: ClamAvOptions) => new ClamAvScanner(options)
 
-export const documentScanner: DocumentScanner = config.documentScanMode === 'remote'
-  ? new ClamAvScanner({ host: config.documentScannerHost, port: config.documentScannerPort, timeoutMs: config.documentScannerTimeoutMs, retries: config.documentScannerRetries })
-  : new LocalDevelopmentScanner()
+export const documentScanner: DocumentScanner = !config.documentUploadsEnabled
+  ? { scan: async () => 'SCANNER_UNAVAILABLE' }
+  : config.documentScanMode === 'remote'
+    ? new ClamAvScanner({ host: config.documentScannerHost, port: config.documentScannerPort, timeoutMs: config.documentScannerTimeoutMs, retries: config.documentScannerRetries })
+    : new LocalDevelopmentScanner()

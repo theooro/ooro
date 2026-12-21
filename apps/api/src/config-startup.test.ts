@@ -115,3 +115,17 @@ test('staging accepts disabled or complete test payments and rejects mixed or li
     assert.match(result.stderr, /Staging requires a complete Razorpay test configuration/)
   }
 })
+
+test('only explicit document pause relaxes production scanning, never storage or auth', () => {
+  const paused = {
+    OTP_PROVIDER: 'webhook', OORO_OTP_DELIVERY_URL: 'https://otp.example.test/send', OORO_OTP_DELIVERY_TOKEN: 'test',
+    DOCUMENT_UPLOADS_ENABLED: 'false', DOCUMENT_SCAN_MODE: undefined, DOCUMENT_SCANNER_HOST: undefined,
+  }
+  const result = loadConfig(paused)
+  assert.equal(result.status, 0, result.stderr)
+  for (const value of [undefined, 'true', 'typo']) {
+    assert.match(loadConfig({ ...paused, DOCUMENT_UPLOADS_ENABLED: value }).stderr, /DOCUMENT_SCANNER_HOST/)
+  }
+  assert.match(loadConfig({ ...paused, DOCUMENT_STORAGE_BUCKET: undefined }).stderr, /Private document S3/)
+  assert.match(loadConfig({ ...paused, JWT_SECRET: undefined }).stderr, /JWT_SECRET/)
+})

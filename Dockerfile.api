@@ -33,7 +33,7 @@ ENV PATH=$PNPM_HOME:$PATH
 WORKDIR /app
 
 RUN corepack enable
-RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 libssl3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends curl libstdc++6 libssl3 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app ./
 
 EXPOSE 8080
