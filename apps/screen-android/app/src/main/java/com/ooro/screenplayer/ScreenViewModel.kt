@@ -58,6 +58,13 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     val isPaired get() = store.credentials() != null
     val screenId get() = store.credentials()?.screenId ?: "—"
     val manifestVersion get() = active?.version?.toString() ?: "—"
+    internal val radius by lazy {
+        RadiusClient(context, api as? com.ooro.screenplayer.api.HttpDeviceApi, { store.credentials() }) { manifest ->
+            if (active?.version != manifest.version || active?.screenId != manifest.screenId ||
+                !_authorizationValid.value || !online || !hasValidatedInternet()) null
+            else trustedScheduleTime(activeAuthorization, _pairedScreenId.value, SystemClock.elapsedRealtime(), currentBootCount())
+        }
+    }
     fun refreshLocationPermission() {
         val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED || androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (granted) location.start() else location.stop()

@@ -12,6 +12,7 @@ import {
   response,
 } from './http.js'
 import { createRazorpayOrder } from './domain/guest-orders.js'
+import { buildDisplayManifest, type DisplayManifest } from './domain/campaign-eligibility.js'
 import { validShift } from './assignments.js'
 
 type Tx = Prisma.TransactionClient
@@ -27,6 +28,11 @@ const fix = coords.extend({
   source: z.literal('GNSS'),
 })
 const policySchema = coords.extend({
+  version: z.number().int().positive(),
+  allocation: z.literal('EMPTY_PRIMARY_ONLY'),
+  billing: z.literal('COMPLETED_PLAY'),
+  overlap: z.enum(['OLDEST_FIRST', 'LEAST_RECENTLY_SERVED']),
+  entryMarginMeters: z.number().nonnegative(),
   coverageMeters: z.number().int().positive().max(500000),
   radii: z.array(z.number().int().positive()).nonempty(),
   pricePaise: z.number().int().positive().max(10000000),
@@ -39,6 +45,18 @@ function policy() {
   } catch {
     throw new ApiError('RADIUS_DISABLED', 'Radius policy unavailable', 503)
   }
+}
+function emptySlot(m: DisplayManifest) {
+  return !m.items.length && !m.sponsoredItem && !m.layoutStudioContract &&
+    (typeof m.layout === 'string' ? m.layout : m.layout.type) === 'FULLSCREEN_AD'
+}
+export function radiusManifest(tags: string[], manifest: DisplayManifest) {
+  if (!emptySlot(manifest)) return {}
+  if (!tags.includes('radius-v1')) return {}
+  try {
+    const p = policy()
+    return { radius: { version: 1, policyVersion: p.version, allocation: p.allocation, onlineOnly: true } }
+  } catch { return {} }
 }
 const conflict = (msg: string) => new ApiError('NOT_ELIGIBLE', msg, 409)
 const reply = (r: FastifyRequest, value: unknown) =>
@@ -117,7 +135,9 @@ async function asset(
     },
   })
   if (
-    !a?.durationSeconds ||
+    !a?.durationSeconds || a.type !== 'IMAGE' ||
+    !/^[0-9a-f]{64}$/i.test(a.checksum) ||
+    !a.url.startsWith('https://') || a.sizeBytes <= 0n || a.sizeBytes > 16777216n ||
     a.durationSeconds < 1 ||
     a.durationSeconds > 120 ||
     !a.checksum ||
@@ -185,10 +205,12 @@ export function registerRadius(app: FastifyInstance) {
     const { business } = z
       .object({ business: z.string().trim().min(2).max(500) })
       .parse(r.body)
-    return reply(
-      r,
-      await prisma.smbApplication.create({ data: { ...owner, business } }),
-    )
+    const application = await prisma.smbApplication.upsert({
+      where: { accountId: owner.accountId }, create: { ...owner, business }, update: {},
+    })
+    if (application.organizationId !== owner.organizationId || application.business !== business)
+      throw conflict('Application already exists')
+    return reply(r, application)
   })
   app.get(base + '/application', async (r) =>
     reply(
@@ -198,7 +220,35 @@ export function registerRadius(app: FastifyInstance) {
   )
   app.get('/api/admin/v1/radius', async (r) => {
     await requirePermission(r, 'campaign:approve')
+    const { wallet } = z.object({ wallet: uuid.optional() }).parse(r.query)
+    if (wallet) {
+      await requirePermission(r, 'finance:read')
+      return reply(r, await prisma.$transaction(async tx => {
+        const business = await tx.smbApplication.findUnique({ where: { accountId: wallet } })
+        if (!business) throw notFound()
+        const account = await tx.adBalanceAccount.findUnique({ where: { accountId: wallet } })
+        const total = account ? await tx.adBalanceLedgerEntry.aggregate({
+          where: { accountId: account.id }, _sum: { amountPaise: true },
+        }) : null
+        const entries = account ? await tx.adBalanceLedgerEntry.findMany({
+          where: { accountId: account.id, type: { in: ['RADIUS_PLAY', 'RADIUS_CREDIT'] } },
+          select: { id: true, campaignId: true, type: true, amountPaise: true, createdAt: true },
+          orderBy: { createdAt: 'desc' }, take: 100,
+        }) : []
+        const orders = await tx.adBalanceRechargeOrder.findMany({
+          where: { accountId: wallet, status: 'RADIUS_PENDING' },
+          select: { id: true, amountPaise: true, createdAt: true },
+          orderBy: { createdAt: 'desc' }, take: 100,
+        })
+        return { accountId: wallet, availablePaise: await available(tx, wallet, new Date()),
+          differencePaise: (account?.cachedBalancePaise ?? 0n) - (total?._sum.amountPaise ?? 0n), entries, orders }
+      }, { isolationLevel: 'RepeatableRead' }))
+    }
     return reply(r, {
+      deliveries: await prisma.radiusPermit.findMany({
+        select: { bookingId: true, manifestVersion: true, displayId: true, eventId: true, issuedAt: true, expiresAt: true, completedAt: true, receivedAt: true, pricePaise: true },
+        orderBy: { issuedAt: 'desc' }, take: 100,
+      }),
       applications: await prisma.smbApplication.findMany({
         orderBy: { updatedAt: 'desc' },
         take: 100,
@@ -216,7 +266,7 @@ export function registerRadius(app: FastifyInstance) {
         z.object({
           kind: z.literal('business'),
           id: uuid,
-          status: z.enum(['APPROVED', 'REJECTED']),
+          status: z.enum(['APPROVED', 'REJECTED', 'SUSPENDED']),
         }),
         z.object({
           kind: z.literal('booking'),
@@ -237,7 +287,7 @@ export function registerRadius(app: FastifyInstance) {
             where: { accountId: p.id },
             data: { status: p.status },
           })
-          if (p.status === 'REJECTED')
+          if (p.status !== 'APPROVED')
             await tx.radiusBooking.updateMany({
               where: { accountId: p.id, status: 'LIVE' },
               data: { status: 'PAUSED' },
@@ -249,6 +299,10 @@ export function registerRadius(app: FastifyInstance) {
             covered(b)
             await approved(tx, b.accountId, b.organizationId)
             await asset(tx, b)
+            if (b.endsAt <= new Date() || b.pricePaise !== policy().pricePaise ||
+                b.budgetPaise - b.spentPaise < b.pricePaise ||
+                await available(tx, b.accountId, new Date()) < b.pricePaise)
+              throw conflict('Expired campaign, changed rate or insufficient funds')
           }
           await tx.radiusBooking.update({
             where: { id: p.id },
@@ -271,6 +325,13 @@ export function registerRadius(app: FastifyInstance) {
       }, serial),
     )
   })
+  app.get(base + '/creatives', async (r) => {
+    const { organizationId } = await web(r)
+    return reply(r, await prisma.creativeSubmission.findMany({
+      where: { organizationId, status: 'APPROVED', type: 'IMAGE', durationSeconds: { gt: 0, lte: 120 } },
+      select: { id: true, fileName: true, durationSeconds: true }, take: 100,
+    }))
+  })
   app.get(base + '/wallet', async (r) => {
     const { accountId } = await web(r)
     const account = await prisma.adBalanceAccount.findUnique({
@@ -286,7 +347,7 @@ export function registerRadius(app: FastifyInstance) {
   app.post(base + '/recharge', async (r) => {
     const { accountId } = await web(r)
     policy()
-    if (!config.razorpayWebhookSecret)
+    if (config.razorpayMode !== 'test' || !config.razorpayKeyId.startsWith('rzp_test_') || !config.razorpayWebhookSecret)
       throw new ApiError(
         'PAYMENT_DISABLED',
         'Webhook configuration required',
@@ -506,6 +567,7 @@ export function registerRadius(app: FastifyInstance) {
         select: {
           id: true,
           displayId: true,
+          manifestVersion: true,
           completedAt: true,
           receivedAt: true,
           pricePaise: true,
@@ -515,10 +577,14 @@ export function registerRadius(app: FastifyInstance) {
     )
   })
   app.post('/api/v1/device/radius/permit', async (r) => {
-    const { id: displayId } = await authenticateDisplay(r)
-    const { requestId, gps } = z
-      .object({ requestId: uuid, gps: fix })
+    const display = await authenticateDisplay(r)
+    const displayId = display.id
+    if (!display.tags.includes('radius-v1')) throw forbidden()
+    const { requestId, gps, policyVersion, manifestVersion } = z
+      .object({ requestId: uuid, gps: fix, policyVersion: z.number().int().optional(), manifestVersion: z.number().int().optional() })
       .parse(r.body)
+    const { manifest } = await buildDisplayManifest(displayId, new Date(), { createTrackingLinks: false })
+    if (!emptySlot(manifest) || (manifestVersion !== undefined && manifestVersion !== manifest.version)) return reply(r, { fallback: true })
     return reply(
       r,
       await prisma.$transaction(async (tx) => {
@@ -526,6 +592,7 @@ export function registerRadius(app: FastifyInstance) {
         const prior = await tx.radiusPermit.findUnique({
           where: { displayId_requestId: { displayId, requestId } },
         })
+        if (prior && prior.manifestVersion !== manifest.version) throw conflict('Changed manifest')
         if (prior && (prior.eventId || prior.expiresAt <= now))
           throw conflict('Spent or expired permit')
         if (
@@ -535,6 +602,10 @@ export function registerRadius(app: FastifyInstance) {
           }))
         )
           throw conflict('Outstanding permit')
+        const rules = policy()
+        const policyHash = hashSecret(JSON.stringify(rules))
+        if ((policyVersion !== undefined && policyVersion !== rules.version) ||
+            (prior && prior.policyHash !== policyHash)) throw conflict('Refresh radius policy')
         const options = await tx.radiusBooking.findMany({
           where: {
             id: prior?.bookingId,
@@ -544,8 +615,16 @@ export function registerRadius(app: FastifyInstance) {
           },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         })
+        if (rules.overlap === 'LEAST_RECENTLY_SERVED' && options.length > 1) {
+          const served = await tx.radiusPermit.groupBy({
+            by: ['bookingId'], where: { displayId, bookingId: { in: options.map(b => b.id) }, completedAt: { not: null } },
+            _max: { completedAt: true },
+          })
+          const last = new Map(served.map(row => [row.bookingId, row._max.completedAt?.getTime() ?? 0]))
+          options.sort((a, b) => (last.get(a.id) ?? 0) - (last.get(b.id) ?? 0))
+        }
         for (const b of options) {
-          if (distance(b, gps) + gps.accuracyMeters >= b.radiusMeters) continue
+          if (distance(b, gps) + gps.accuracyMeters + rules.entryMarginMeters >= b.radiusMeters) continue
           const { accountId, pricePaise } = b
           if (!prior) {
             const reserved = await tx.radiusPermit.aggregate({
@@ -560,6 +639,18 @@ export function registerRadius(app: FastifyInstance) {
               (await available(tx, accountId, now)) < pricePaise
             )
               continue
+          }
+          // An outdated booking must not starve other businesses in the same area.
+          if (!prior) {
+            try {
+              covered(b)
+              await approved(tx, b.accountId, b.organizationId)
+              const candidate = await asset(tx, b)
+              if (candidate.type !== 'IMAGE' || b.pricePaise !== rules.pricePaise) continue
+            } catch (error) {
+              if (error instanceof ApiError && [403, 409].includes(error.statusCode)) continue
+              throw error
+            }
           }
           const { shift, point, creative } = await eligible(
             tx,
@@ -588,6 +679,8 @@ export function registerRadius(app: FastifyInstance) {
                 bookingId: b.id,
                 pricePaise,
                 shiftId: shift.id,
+                manifestVersion: manifest.version,
+                policyHash,
                 fixId: point.id,
                 durationSeconds,
                 checksum,
@@ -597,7 +690,12 @@ export function registerRadius(app: FastifyInstance) {
             }))
           return {
             version: 1,
-            serverTime: now,
+            manifestVersion: manifest.version, policyVersion: rules.version,
+            allocation: rules.allocation,
+            overlap: rules.overlap,
+            entryMarginMeters: rules.entryMarginMeters,
+            startsAt: b.startsAt, endsAt: b.endsAt, timezone: 'Asia/Kolkata',
+            displayId, issuedAt: permit.issuedAt, pricePaise, serverTime: now,
             permitId: permit.id,
             expiresAt: permit.expiresAt,
             bookingId: b.id,
@@ -622,6 +720,8 @@ export function registerRadius(app: FastifyInstance) {
     const { id: displayId } = await authenticateDisplay(r)
     const p = z
       .object({
+        bookingId: uuid.optional(),
+        manifestVersion: z.number().int().optional(),
         permitId: uuid,
         eventId: uuid,
         creativeId: uuid,
@@ -639,16 +739,29 @@ export function registerRadius(app: FastifyInstance) {
           where: { id: p.permitId, displayId },
         })
         if (!permit) throw notFound()
+        // Keep the original digest for retries of proofs accepted before this migration.
+        const { bookingId, manifestVersion, ...evidence } = p
+        if ((bookingId !== undefined && bookingId !== permit.bookingId) ||
+            (permit.manifestVersion !== null && manifestVersion !== undefined && manifestVersion !== permit.manifestVersion))
+          throw conflict('Proof does not match permit')
+        const proofHash = hashSecret(JSON.stringify(evidence))
         if (permit.eventId === p.eventId) {
+          if (permit.proofHash && permit.proofHash !== proofHash) throw conflict('Conflicting proof replay')
           if (
             permit.checksum !== p.checksum ||
             permit.completedAt?.getTime() !== +p.completedAt
           )
             throw conflict('Conflicting proof replay')
-          return { duplicate: true }
+          return { duplicate: true, eventId: p.eventId, permitId: permit.id }
         }
         const now = new Date()
+        // A caller that understands terminal per-event results can release its local
+        // queue after an explicit refusal. Never acknowledge a competing proof.
+        if (!permit.eventId && permit.expiresAt <= now && r.headers['x-ooro-proof-ack'] === '1') {
+          return { rejected: 'PERMIT_EXPIRED', eventId: p.eventId, permitId: permit.id }
+        }
         if (
+          permit.policyHash !== hashSecret(JSON.stringify(policy())) ||
           permit.eventId ||
           permit.expiresAt <= now ||
           p.completedAt > now ||
@@ -656,6 +769,7 @@ export function registerRadius(app: FastifyInstance) {
           p.durationMs < permit.durationSeconds * 1000 ||
           p.durationMs > +p.completedAt - +permit.issuedAt ||
           p.checksum !== permit.checksum ||
+          p.gps.occurredAt > p.completedAt ||
           p.gps.occurredAt < permit.issuedAt
         )
           throw conflict('Invalid proof')
@@ -700,6 +814,7 @@ export function registerRadius(app: FastifyInstance) {
         await tx.radiusPermit.update({
           where: { id: permit.id },
           data: {
+            proofHash,
             eventId: p.eventId,
             completedAt: p.completedAt,
             receivedAt: now,
@@ -716,7 +831,7 @@ export function registerRadius(app: FastifyInstance) {
             metadata: { eventId: p.eventId },
           },
         })
-        return { chargedPaise: amount }
+        return { chargedPaise: amount, eventId: p.eventId, permitId: permit.id }
       }, serial),
     )
   })

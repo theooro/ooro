@@ -409,9 +409,16 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
         taps++
         if (taps >= 7) { taps = 0; vm?.showAdmin() }
     } else Modifier.fillMaxSize().background(Color.Black).clipToBounds()
+    if (vm != null && preview == null && validatedInternet && pairedScreenId != null) {
+        LaunchedEffect(pairedScreenId) { vm.radius.retry() }
+    }
     Box(rootModifier) {
         if (shouldShowFullScreenEmptyFallback(item != null, sponsoredItem != null) && customLayout == null && preview == null) {
             PrimaryAdRegion(vm, Modifier.fillMaxSize(), null, playbackOffset, preview, emptyPlaybackMessage)
+            if (vm != null && validatedInternet && authorizationValid && manifest.radiusPolicy != null &&
+                manifest.layout == DisplayLayout.FULLSCREEN_AD && manifest.items.isEmpty() && manifest.sponsoredItem == null) {
+                RadiusFill(vm.radius, manifest)
+            }
         } else if (customLayout != null) {
             CustomLayoutPlayer(vm, manifest, customLayout, item, playbackOffset, verifiedAssetIds, pairedScreenId, preview, manifestExpired, cachedPlaybackAllowed, scheduleClock, emptyPlaybackMessage)
         } else if (manifest.layout == DisplayLayout.THREE_ZONE_AD_SPONSOR_QR_V1) {

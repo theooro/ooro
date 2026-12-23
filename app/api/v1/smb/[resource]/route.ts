@@ -4,7 +4,7 @@ import { backendApiUrl } from "@/lib/backend-url";
 
 async function forward(request: Request, context: { params: Promise<{ resource: string }> }) {
   const { resource } = await context.params;
-  if (!["application", "wallet", "recharge", "bookings", "report"].includes(resource)) return new Response(null, { status: 404 });
+  if (!["creatives", "application", "wallet", "recharge", "bookings", "report"].includes(resource)) return new Response(null, { status: 404 });
   const token = (await cookies()).get(WEB_SESSION_COOKIE)?.value;
   if (!token) return new Response(null, { status: 401 });
   const base = backendApiUrl();

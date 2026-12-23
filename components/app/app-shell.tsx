@@ -18,7 +18,7 @@ const customerGroups = (type?: string): readonly NavGroup[] => {
   ["PROFILE", [["Settings", "/settings"]]]
  ];
  return [
-  ["GET STARTED", [["Overview", "/dashboard"], ["Plan campaign", "/campaigns/new"], ["My campaigns", "/campaigns"]]],
+  ["GET STARTED", [["Overview", "/dashboard"], ["Plan campaign", "/campaigns/new"], ["My campaigns", "/campaigns"], ...(type === "BRAND" ? [["Local radius", "/radius"] as const] : [])]],
   ["CAMPAIGN ASSETS", [["Creatives", "/creatives"], ["Locations", "/locations"]]],
   ["RESULTS", [["Analytics", "/analytics"], ["Reports", "/reports"]]],
   ["ACCOUNT", [...(type === "AGENCY" ? [["Clients", "/brands"] as const, ["Quotes", "/quotes"] as const] : []), ["Billing", "/billing"], ["Settings", "/settings"]]],
@@ -26,7 +26,7 @@ const customerGroups = (type?: string): readonly NavGroup[] => {
 };
 const adminNavigation: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string, AdminPermission]>]> = [
   ["WORKSPACE", [["Overview", "/admin", "admin:read"]]],
-  ["CAMPAIGNS", [["Campaigns", "/admin/campaigns", "campaign:read"], ["Creative library", "/admin/creatives", "creative:write"], ["Proof of play", "/admin/proof-of-play", "campaign:read"]]],
+  ["CAMPAIGNS", [["Campaigns", "/admin/campaigns", "campaign:read"], ["Creative library", "/admin/creatives", "creative:write"], ["Proof of play", "/admin/proof-of-play", "campaign:read"], ["Local radius", "/admin/radius", "campaign:approve"]]],
   ["SCREENS & FLEET", [["Screens", "/admin/screens", "device:read"], ["Layout Studio", "/admin/layout-studio", "device:read"], ["Screen groups", "/admin/screen-groups", "device:read"], ["Vehicles & routes", "/admin/network", "device:read"], ["Drivers", "/admin/drivers", "driver:read"], ["Device health", "/admin/device-health", "device:read"], ["DeviceOS", "/admin/deviceos", "device:read"], ["Live map", "/admin/map", "device:read"], ["Inventory", "/admin/inventory", "campaign:read"]]],
   ["COMMERCIAL", [["Orders", "/admin/orders", "finance:read"], ["Agencies", "/admin/agencies", "admin:write"], ["Forecast settings", "/admin/forecast", "admin:write"]]],
   ["OPERATIONS", [["Operations center", "/admin/operations", "operations:write"], ["Fleet requests", "/admin/fleet-requests", "operations:write"], ["Audit log", "/admin/logs", "operations:write"], ["Verification", "/admin/verifications", "verification:read"]]],

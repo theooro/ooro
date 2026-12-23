@@ -1,6 +1,6 @@
 # Driver, screen and SMB backend
 
-This increment extends the existing Fastify service and website routes. The Android clients still need to implement the new contracts. No live rollout or funds transfer is part of this setup.
+This increment extends the existing Fastify service and website routes. The Screen Player now supports the online radius image contract. See [local screen acceptance](device/RADIUS_ACCEPTANCE.md) for client and hardware limits. No live rollout or funds transfer is part of this setup.
 
 ## Setup
 
@@ -45,10 +45,10 @@ Requests use JSON, UUIDs and ISO 8601 timestamps with UTC offsets. Monetary ledg
 
 ### Local business and wallet
 
-1. Verified Brand members POST business to /api/v1/smb/application and GET the same route for status. GET /api/admin/v1/radius lists recent applications and bookings. Reviewers with campaign approval rights POST kind business, id equal to the account ID and status APPROVED or REJECTED.
+1. Verified Brand members POST business to /api/v1/smb/application and GET the same route for status. GET /api/admin/v1/radius lists recent applications and bookings. Reviewers with campaign approval rights POST kind business, id equal to the account ID and status APPROVED, SUSPENDED or REJECTED. Suspension pauses live campaigns and restoring access does not automatically restart them.
 2. GET /api/v1/smb/wallet shows available funds less active holds, ledger and policy. POST /api/v1/smb/recharge with requestId and integer rupees. Use the returned orderId and keyId for checkout. Only a signed matching capture credits the account. Reuse requestId for retries.
 3. Use the existing /api/creative-submissions upload and admin approval flow. POST /api/v1/smb/bookings with requestId, creativeId, latitude, longitude, radiusMeters, startsAt, endsAt and budgetPaise. The entire circle must fit within the approved area. GET the same URL for status. Review with kind booking, id and status LIVE, PAUSED or REJECTED at the admin radius route.
-4. Only tag compatible screens radius-v1. Use a spare RADIUS_FILL slot after fulfilling standard contracts. POST /api/v1/device/radius/permit with requestId and gps containing source GNSS, occurredAt, latitude, longitude and accuracyMeters. The oldest eligible funded booking has priority. A permit holds one play against wallet and booking until expiry. A retry must never start a second play. Verify checksum, recheck position continuously and stop if the accuracy circle touches the boundary, connectivity or trusted time is lost, or the permit expires. Fall back to the regular playlist on any error or fallback=true.
+4. Only tag compatible screens radius-v1. Use a spare RADIUS_FILL slot after fulfilling standard contracts. POST /api/v1/device/radius/permit with requestId and gps containing source GNSS, occurredAt, latitude, longitude and accuracyMeters. The configured overlap rule selects the oldest or least recently served eligible funded booking. Only an otherwise empty fullscreen manifest is supported. A permit holds one play against wallet and booking until expiry. A retry must never start a second play. Verify checksum, recheck position continuously and stop if the accuracy circle touches the boundary, connectivity or trusted time is lost, or the permit expires. Fall back to the regular playlist on any error or fallback=true.
 5. POST /api/v1/device/radius/proof with permitId, eventId, creativeId, checksum, completedAt, durationMs, zone RADIUS_FILL and a fresh gps object. The provisional trigger is one full play received before expiry, with 15 seconds of grace capped by campaign end. A serializable transaction writes proof, debit and campaign spend together. GET /api/v1/smb/report?bookingId=UUID returns up to 100 billed plays. Pass the last id as cursor. These are device reports, never audience counts.
 
 ## Verification and launch limits

@@ -125,12 +125,12 @@ internal fun isVerifiedCachedAsset(file: File, expectedChecksum: String?, record
 }
 
 @Synchronized
-internal fun downloadVerifiedAsset(url: String, temp: File, target: File, expectedChecksum: String?): File {
+internal fun downloadVerifiedAsset(url: String, temp: File, target: File, expectedChecksum: String?, maxBytes: Long = Long.MAX_VALUE): File {
     temp.delete()
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = 10_000
     connection.readTimeout = 30_000
-    connection.instanceFollowRedirects = true
+    connection.instanceFollowRedirects = maxBytes == Long.MAX_VALUE
     connection.useCaches = false
     try {
         val responseCode = connection.responseCode
@@ -138,7 +138,15 @@ internal fun downloadVerifiedAsset(url: String, temp: File, target: File, expect
         val expectedLength = connection.contentLengthLong
         connection.inputStream.use { input ->
             temp.outputStream().use { output ->
-                input.copyTo(output)
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                var total = 0L
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    require(total <= maxBytes) { "asset exceeds cache limit" }
+                    output.write(buffer, 0, count)
+                }
                 output.fd.sync()
             }
         }

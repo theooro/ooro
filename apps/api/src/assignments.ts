@@ -604,19 +604,33 @@ export function registerAssignments(app: FastifyInstance) {
             orderBy: { occurredAt: 'desc' },
           })
         : null
+    const grants = active ? await prisma.driverPermissionGrant.findMany({
+      where: { driverId: active.driverId, permission: { in: ['LOCATION', 'DATA_PROCESSING'] }, granted: true, revokedAt: null },
+      select: { permission: true, grantedAt: true, updatedAt: true },
+    }) : []
     const phone =
-      active && screen?.vehicleId === active.vehicleId
+      active && new Set(grants.map(g => g.permission)).size === 2 && screen?.vehicleId === active.vehicleId
         ? await prisma.rideLocation.findFirst({
-            where: { ride: { shiftId: active.id } },
+            where: { ride: { shiftId: active.id }, occurredAt: {
+              gte: new Date(Math.max(+active.startedAt, ...grants.map(g => +(g.grantedAt ?? g.updatedAt)))),
+            } },
             orderBy: { occurredAt: 'desc' },
           })
         : null
     const health = (point: { occurredAt: Date } | null) =>
       !point
         ? 'MISSING'
-        : Date.now() - +point.occurredAt > 30000
+        : +point.occurredAt > Date.now() || Date.now() - +point.occurredAt > 30000
           ? 'STALE'
           : 'FRESH'
+    if (z.object({ summary: z.string().optional() }).parse(r.query).summary === '1') {
+      return response(r, {
+        connectivity: getDisplayConnectivity(screen?.lastHeartbeatAt ?? undefined),
+        shifts: shifts.map(({ id, vehicleId, startedAt, endedAt }) => ({ id, vehicleId, startedAt, endedAt })),
+        screenGps: { status: health(latest), captured: latest?.occurredAt, received: latest?.receivedAt, accuracy: latest?.accuracyMeters },
+        phoneGps: { status: health(phone), captured: phone?.occurredAt, received: phone?.receivedAt, accuracy: phone?.accuracy },
+      })
+    }
     return response(r, {
       shifts,
       screen,

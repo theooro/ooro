@@ -2184,6 +2184,9 @@ model RadiusBooking {
 }
 
 model RadiusPermit {
+ manifestVersion Int?
+ policyHash String?
+ proofHash String?
  id String @id @default(uuid()) @db.Uuid
  requestId String @db.Uuid
  bookingId String @db.Uuid

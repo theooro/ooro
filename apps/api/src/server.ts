@@ -1,7 +1,7 @@
 import { requireDocumentUploads } from './document-uploads.js'
 import { driverBalance, requestPayout } from './domain/payout-balance.js'
 import {registerScreenEvents} from './screen-events.js'
-import {registerRadius} from "./radius.js"
+import {registerRadius, radiusManifest} from "./radius.js"
 import {registerAssignments} from "./assignments.js"
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import Fastify from 'fastify'
@@ -1451,7 +1451,7 @@ app.get('/api/device/manifest', async (request, reply) => {
   const { manifest, reasons } = await buildDisplayManifest(display.id, authenticatedServerTime)
   reply.header('x-server-instance-id', serverInstanceId).header('cache-control', 'private, no-store')
   request.log.info({ requestId: request.id, displayId: display.id, serverInstanceId, authenticatedServerTime: authenticatedServerTime.toISOString(), generatedAt: manifest.generatedAt, reasons, itemCount: manifest.items.length, hasSponsoredItem: Boolean(manifest.sponsoredItem), hasCustomLayout: Boolean(manifest.layoutStudioContract) }, 'display manifest evaluated')
-  return ok(request, { version: manifest.version, manifestId: manifest.manifestId, screenId: display.id, generatedAt: manifest.generatedAt, authenticatedServerTime: authenticatedServerTime.toISOString(), serverInstanceId, validUntil: manifest.expiresAt, deliveryReasons: reasons, layoutVersion: manifest.layoutVersion, sponsorSlot: manifest.sponsorSlot, timezone: 'Asia/Kolkata', layout: manifest.layout, ...(manifest.layoutStudioContract ? { layoutStudioContract: manifest.layoutStudioContract } : {}), news: manifest.news, items: manifest.items, ...(manifest.sponsoredItem ? { sponsoredItem: manifest.sponsoredItem } : {}), sponsoredSlotDiagnostic: manifest.sponsoredSlotDiagnostic }, reply)
+  return ok(request, { ...radiusManifest(display.tags, manifest), version: manifest.version, manifestId: manifest.manifestId, screenId: display.id, generatedAt: manifest.generatedAt, authenticatedServerTime: authenticatedServerTime.toISOString(), serverInstanceId, validUntil: manifest.expiresAt, deliveryReasons: reasons, layoutVersion: manifest.layoutVersion, sponsorSlot: manifest.sponsorSlot, timezone: 'Asia/Kolkata', layout: manifest.layout, ...(manifest.layoutStudioContract ? { layoutStudioContract: manifest.layoutStudioContract } : {}), news: manifest.news, items: manifest.items, ...(manifest.sponsoredItem ? { sponsoredItem: manifest.sponsoredItem } : {}), sponsoredSlotDiagnostic: manifest.sponsoredSlotDiagnostic }, reply)
 })
 
 app.get('/api/admin/displays/:displayId/manifest-debug', async (request, reply) => { await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS']); const { displayId } = request.params as { displayId: string }; const { manifest, reasons } = await buildDisplayManifest(displayId); return ok(request, { displayId, reasons, selected: manifest.items, manifestVersion: manifest.version }, reply) })
@@ -1479,18 +1479,16 @@ app.get('/api/device/commands', async (request, reply) => {
     orderBy: { createdAt: 'asc' },
     take: 20,
   })
-  if (commands.length) {
-    const deliveredAt = new Date()
-    await prisma.displayCommand.updateMany({
-      where: { id: { in: commands.map((command) => command.id) } },
-      data: { status: 'DELIVERED', deliveredAt },
-    })
-    commands.forEach((command) => {
-      command.status = 'DELIVERED'
-      command.deliveredAt = deliveredAt
-    })
-  }
-  return ok(request, asJson(commands), reply)
+  if (!commands.length) return ok(request, [], reply)
+  // A concurrent poll or handover can revoke a command after selection.
+  const deliveredAt = new Date()
+  const claimed = await prisma.displayCommand.updateManyAndReturn({
+    where: { displayId: display.id, id: { in: commands.map(c => c.id) }, status: 'QUEUED',
+      OR: [{ expiresAt: null }, { expiresAt: { gt: deliveredAt } }] },
+    data: { status: 'DELIVERED', deliveredAt },
+  })
+  const byId = new Map(claimed.map(c => [c.id, c]))
+  return ok(request, asJson(commands.map(c => byId.get(c.id)).filter(Boolean)), reply)
 })
 app.post('/api/device/commands/:commandId/ack', async (request, reply) => {
   const display = await authenticateDisplay(request)
@@ -1502,8 +1500,11 @@ app.post('/api/device/commands/:commandId/ack', async (request, reply) => {
   if (isCommandExpired(command.expiresAt, new Date()) && command.status !== 'ACKNOWLEDGED' && command.status !== 'FAILED') throw new ApiError('COMMAND_EXPIRED', 'Command expired before acknowledgement', 409)
   assertCommandCanBeAcknowledged(command.status, nextStatus)
 
+  if (command.status === nextStatus && ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus)) return ok(request, command, reply)
   const updated = await prisma.$transaction(async (tx) => {
-    const acknowledged = await tx.displayCommand.update({ where: { id: commandId }, data: { status: nextStatus, acknowledgedAt: new Date(), failedAt: nextStatus === 'FAILED' ? new Date() : undefined, error: safeCommandError(input.errorMessage) } })
+    const [acknowledged] = await tx.displayCommand.updateManyAndReturn({ where: { id: commandId, displayId: display.id, status: command.status,
+      OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, data: { status: nextStatus, acknowledgedAt: new Date(), failedAt: nextStatus === 'FAILED' ? new Date() : undefined, error: safeCommandError(input.errorMessage) } })
+    if (!acknowledged) throw new ApiError('COMMAND_STATE_CONFLICT', 'Command changed before acknowledgement', 409)
     if (command.commandType === 'UNPAIR' && input.status === 'SUCCEEDED') {
       const deleteAfterUnpair = Boolean(command.payload && typeof command.payload === 'object' && 'deleteAfterUnpair' in command.payload && command.payload.deleteAfterUnpair === true)
       await tx.display.update({ where: { id: display.id }, data: { deviceTokenHash: null, state: deleteAfterUnpair ? 'DELETED' : 'UNPAIRED', pairingStatus: 'UNPAIRED', pairedAt: null } })
