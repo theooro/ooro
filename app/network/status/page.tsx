@@ -1,37 +1,174 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ArrowRight, Check, Clock3, MonitorPlay } from "lucide-react";
 import type { Metadata } from "next";
+import { ArrowRight, ShieldCheck } from "lucide-react";
+import { CustomerShell } from "@/components/app/customer-shell";
+import {
+  WorkspaceBadge,
+  WorkspaceButton,
+  WorkspacePanel,
+} from "@/components/app/workspace-ui";
 import { webContext } from "@/lib/web-owner";
 import { ensureNetworkReview } from "@/lib/ensure-network-review";
+import { resolveFleetAccess } from "@/lib/fleet/access";
 
 export const metadata: Metadata = { robots: { index: false, follow: false } };
+const humanize = (value: string) =>
+  value
+    .toLowerCase()
+    .replaceAll("_", " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
 
 export default async function NetworkStatusPage() {
   const context = await webContext();
   if (!context) redirect("/login");
   if (context.account.accountType !== "NETWORK") redirect("/welcome");
-  if (context.account.onboardingStatus !== "COMPLETED") redirect("/onboarding/network");
-  const organization = context.organization ?? await ensureNetworkReview(context.account);
+  if (context.account.onboardingStatus !== "COMPLETED")
+    redirect("/onboarding/network");
+  const organization =
+    context.organization ?? (await ensureNetworkReview(context.account));
+  const access = await resolveFleetAccess();
   const saved = context.account.onboardingData;
-  const application = saved && typeof saved === "object" && !Array.isArray(saved) ? saved as Record<string, unknown> : {};
-  const date = typeof application.applicationSubmittedAt === "string" ? new Date(application.applicationSubmittedAt) : context.account.onboardingCompletedAt;
-  const submitted = date && Number.isFinite(date.getTime()) ? date.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" }) : "Received";
-  const role = String(application.role ?? "Network applicant").replaceAll("_", " ").toLowerCase();
-  const reviewStatus = organization.verificationStatus;
-  const approved = reviewStatus === "VERIFIED";
-
-  return <main className="min-h-screen bg-[#f7f7f5] px-5 py-10 sm:px-8 sm:py-16"><div className="mx-auto max-w-3xl">
-    <p className="app-eyebrow">OORO / FLEET NETWORK</p>
-    <div className="mt-4 flex flex-wrap items-start justify-between gap-5"><div><h1 className="max-w-2xl text-3xl font-medium tracking-[-.04em] sm:text-4xl">{approved ? "Your network application is approved." : reviewStatus === "NEEDS_INFORMATION" || reviewStatus === "REJECTED" ? "Your application needs an update." : "Your fleet application is in review."}</h1><p className="mt-4 max-w-xl text-sm leading-6 text-neutral-600">{approved ? "The review is complete. OORO operations will contact you separately about vehicle eligibility, equipment and installation." : reviewStatus === "NEEDS_INFORMATION" || reviewStatus === "REJECTED" ? "Please update your application so the network team can continue its review." : "We’ve received your details. Our network team will check operating areas, vehicle fit and installation availability before confirming next steps."}</p></div><span className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium ${approved ? "border-lime-300 bg-lime-50 text-lime-900" : "border-amber-300 bg-amber-50 text-amber-900"}`}>{approved ? <Check size={14}/> : <Clock3 size={14}/>} {reviewStatus.replaceAll("_", " ")}</span></div>
-    <section className="mt-8 rounded-xl border border-neutral-200 bg-white p-5 sm:p-7" aria-labelledby="application-progress">
-      <h2 id="application-progress" className="text-lg font-medium">What happens next</h2>
-      <ol className="mt-5 grid gap-3 sm:grid-cols-3">
-        {[{ title: "Application received", detail: `Submitted ${submitted}.`, done: true }, { title: "Operations review", detail: approved ? "Network details reviewed by OORO." : "We assess fleet details and local availability.", done: approved }, { title: "Next steps", detail: "Vehicle eligibility and installation are confirmed separately.", done: false }].map((step, i) => <li key={step.title} className="rounded-lg border border-neutral-200 bg-[#fafaf8] p-4"><span className={`grid h-7 w-7 place-items-center rounded-full text-xs ${step.done ? "bg-[#dfff00] text-black" : "bg-neutral-200 text-neutral-600"}`}>{step.done ? <Check size={14}/> : `0${i + 1}`}</span><h3 className="mt-4 text-sm font-medium">{step.title}</h3><p className="mt-1 text-xs leading-5 text-neutral-500">{step.detail}</p></li>)}
-      </ol>
-    </section>
-    <section className="mt-4 rounded-xl border border-neutral-200 bg-white p-5 sm:p-7"><div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-lg bg-neutral-100"><MonitorPlay size={18}/></span><div><p className="text-sm font-medium">Application summary</p><p className="mt-1 text-xs text-neutral-500">For {role} review</p></div></div><dl className="mt-5 grid gap-x-8 gap-y-4 border-t border-neutral-200 pt-5 text-sm sm:grid-cols-2"><div><dt className="text-xs text-neutral-500">Vehicle</dt><dd className="mt-1 font-medium">{String(application.vehicleType || "Not provided")}{application.registration ? ` · ${String(application.registration)}` : ""}</dd></div><div><dt className="text-xs text-neutral-500">City</dt><dd className="mt-1 font-medium">{String(application.city || "Not provided")}</dd></div><div className="sm:col-span-2"><dt className="text-xs text-neutral-500">Operating areas</dt><dd className="mt-1 font-medium">{String(application.operatingAreas || "Not provided")}</dd></div></dl></section>
-    <p className="mt-5 max-w-2xl text-xs leading-5 text-neutral-500">Application review does not pair or activate a screen. OORO operations will separately confirm eligibility, equipment and installation with you.</p>
-    <div className="mt-7 flex flex-wrap gap-3"><Link href="/onboarding/network" className="inline-flex items-center gap-2 rounded-lg bg-black px-5 py-3 text-sm font-medium text-white">Update application<ArrowRight size={15}/></Link><Link href="/settings" className="rounded-lg border border-neutral-300 bg-white px-5 py-3 text-sm font-medium">Account settings</Link></div>
-  </div></main>;
+  const application =
+    saved && typeof saved === "object" && !Array.isArray(saved)
+      ? (saved as Record<string, unknown>)
+      : {};
+  const approved = organization.verificationStatus === "VERIFIED";
+  const role = String(application.role ?? "NETWORK");
+  const legacy = role === "DRIVER" || role === "VEHICLE_OWNER";
+  return (
+    <CustomerShell
+      accountType="NETWORK"
+      fleetAccess={access.ok}
+      email={context.email}
+    >
+      <div className="client-workspace">
+        <div className="ws-page-heading">
+          <div>
+            <p className="ws-eyebrow">Your next step with OORO</p>
+            <h1>
+              {access.ok
+                ? "Your fleet workspace is ready."
+                : approved
+                  ? "Network review complete."
+                  : "Your application status."}
+            </h1>
+            <p>
+              Application review and fleet workspace access are shown
+              separately.
+            </p>
+          </div>
+          <WorkspaceButton href={access.ok ? "/fleet" : "/contact"}>
+            {access.ok ? "Open fleet workspace" : "Contact OORO"}
+            <ArrowRight size={16} aria-hidden="true" />
+          </WorkspaceButton>
+        </div>
+        <div className="ws-main-grid">
+          <div className="ws-column">
+            <WorkspacePanel title="Review and access">
+              <div className="ws-panel-body">
+                <dl className="ws-detail-list">
+                  <div>
+                    <dt>Network review</dt>
+                    <dd>
+                      <WorkspaceBadge
+                        tone={
+                          approved
+                            ? "good"
+                            : organization.verificationStatus === "REJECTED"
+                              ? "bad"
+                              : "warning"
+                        }
+                      >
+                        {humanize(organization.verificationStatus)}
+                      </WorkspaceBadge>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Fleet workspace</dt>
+                    <dd>
+                      <WorkspaceBadge tone={access.ok ? "good" : "neutral"}>
+                        {access.ok ? "Available" : "Not available yet"}
+                      </WorkspaceBadge>
+                    </dd>
+                  </div>
+                </dl>
+                <p className="ws-form-help">
+                  {access.ok
+                    ? "Your fleet organisation and owner or manager membership meet the current access requirements."
+                    : access.message}
+                </p>
+                {!access.ok && (
+                  <p className="ws-form-help">
+                    Completing Network review does not by itself activate
+                    vehicles, pair screens or grant fleet access. Contact OORO
+                    if you need help with the remaining requirements.
+                  </p>
+                )}
+              </div>
+            </WorkspacePanel>
+            <WorkspacePanel title="Your submitted details">
+              <div className="ws-panel-body">
+                <dl className="ws-detail-list">
+                  {[
+                    ["Fleet or owner", application.name],
+                    ["Vehicle type", application.vehicleType],
+                    ["City", application.city],
+                    ["Operating areas", application.operatingAreas],
+                    ["Vehicle count", application.fleetSize],
+                    ["Application role", humanize(role)],
+                  ].map(([label, value]) => (
+                    <div key={String(label)}>
+                      <dt>{String(label)}</dt>
+                      <dd>{String(value || "Not provided")}</dd>
+                    </div>
+                  ))}
+                </dl>
+                {legacy && (
+                  <p className="ws-form-help">
+                    Your existing {humanize(role).toLowerCase()} application and
+                    stored role are unchanged. New Network signup is for vehicle
+                    owners. Contact OORO for help with your existing
+                    application.
+                  </p>
+                )}
+              </div>
+            </WorkspacePanel>
+          </div>
+          <aside className="ws-column">
+            <WorkspacePanel title="What happens next">
+              <ol className="ws-guide">
+                {[
+                  [
+                    "Application recorded",
+                    "Your saved application can be reviewed by OORO.",
+                  ],
+                  [
+                    "Network review",
+                    "The actual review status is shown alongside your details.",
+                  ],
+                  [
+                    "Fleet eligibility",
+                    "Fleet verification and active owner or manager membership determine workspace access.",
+                  ],
+                ].map(([title, copy], index) => (
+                  <li key={title}>
+                    <span className="ws-guide-number">0{index + 1}</span>
+                    <div>
+                      <h3>{title}</h3>
+                      <p>{copy}</p>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+              <div className="ws-policy">
+                <ShieldCheck size={14} aria-hidden="true" />
+                Vehicle participation and installation are confirmed separately.
+                No review or activation time is promised.
+              </div>
+            </WorkspacePanel>
+          </aside>
+        </div>
+      </div>
+    </CustomerShell>
+  );
 }

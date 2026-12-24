@@ -9,6 +9,8 @@
     "start": "next start",
     "test": "pnpm --filter @ooro/api test",
     "test:e2e": "playwright test",
+    "preview:workspace": "node scripts/workspace-preview.mjs",
+    "test:workspaces": "playwright test --config playwright.workspaces.config.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
   },

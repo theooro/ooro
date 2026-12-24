@@ -15,7 +15,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
     if (!response.ok) { const payload = await response.json().catch(() => null); setError(typeof payload?.error === "string" ? payload.error : payload?.error?.message || (signup ? "Unable to create your account. Please try again." : "Invalid email or password.")); return; }
     const requested = new URLSearchParams(window.location.search).get("next");
     const next = safeWebReturnPath(requested);
-    window.location.assign(signup ? `/welcome${requested && next !== "/dashboard" ? `?next=${encodeURIComponent(next)}` : ""}` : next);
+    window.location.assign(`/welcome${requested && next !== "/dashboard" ? `?next=${encodeURIComponent(next)}` : ""}`);
   } catch {
     setError("Unable to connect to OORO. Please check your connection and retry.");
   } finally { setLoading(false); } }
