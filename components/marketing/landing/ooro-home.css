@@ -1,6 +1,7 @@
 /* Homepage-only faces. The shared font fallback in app/globals.css is unchanged. */
 @font-face{font-family:"Ooro Display";src:url("./fonts/space-grotesk-bold.ttf") format("truetype");font-weight:700;font-style:normal;font-display:swap}
-@font-face{font-family:"Ooro Telemetry";src:url("./fonts/jetbrains-mono.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"Ooro Telemetry";src:url("/fonts/jetbrains-mono-full.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"Ooro Telemetry";src:url("/fonts/jetbrains-mono.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap;unicode-range:U+0000-024F,U+2000-206F,U+20A0-20CF,U+2100-214F,U+2190-21FF,U+2212,U+FEFF,U+FFFD}
 /* Exact source palette: public/ooro-mark.svg. All chromatic effects derive from it. */
 .orbit-site {
   --font-journey:var(--font-sans); --font-orbit:"Ooro Display",var(--font-sans); --font-telemetry:"Ooro Telemetry",ui-monospace,monospace;

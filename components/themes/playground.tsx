@@ -12,7 +12,23 @@ const label = "Sample campaign";
 export function Print({ art, idea = false }: { art: Art; idea?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
-    paint(ref.current!, art, 0, idea);
+    const canvas = ref.current;
+    if (!canvas) return;
+    if (!("IntersectionObserver" in window)) {
+      paint(canvas, art, 0, idea);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        const pixels = Math.min(1024, Math.max(1, Math.ceil(entry.boundingClientRect.width * Math.min(devicePixelRatio, 2))));
+        canvas.width = pixels;
+        canvas.height = Math.round(pixels * 576 / 1024);
+        paint(canvas, art, 0, idea);
+        observer.disconnect();
+      }
+    }, { rootMargin: "400px" });
+    observer.observe(canvas);
+    return () => observer.disconnect();
   }, [art, idea]);
   return (
     <canvas
@@ -71,7 +87,8 @@ function Poster({ art, view }: { art: Art; view: number }) {
       {view === 2 && <Auto view={view} />}
       {view === 0 && (
         // A native img keeps the same responsive request discoverable in streamed HTML.
-        // eslint-disable-next-line @next/next/no-img-element -- Pre-encoded showroom assets preserve the original WebP alpha and quality.
+                <picture>
+        <source type="image/avif" srcSet="/showroom-640.avif 640w, /showroom-768.avif 768w, /showroom-960.avif 960w, /showroom-1280.avif 1280w" sizes="(max-width: 700px) calc(100vw - 40px), (max-width: 1050px) calc(100vw - 48px), 50vw" />
         <img
           className="product-still"
           src="/ride.webp"
@@ -82,6 +99,7 @@ function Poster({ art, view }: { art: Art; view: number }) {
           alt=""
           fetchPriority="high"
         />
+        </picture>
       )}
       {view===1 && <div className="passenger-still" style={{backgroundImage:'url('+cabin.src+')'}}><Print art={art}/></div>}
       {view===2 && <Print art={art} />}
@@ -100,9 +118,9 @@ function Stage({ art, creative }: { art: Art; creative: boolean }) {
   const instance = useRef<Viewer | null>(null),
     angle = useRef(0);
   useEffect(() => {
-    paint(screen.current!, art);
+    if (creative) paint(screen.current!, art);
     instance.current?.refresh();
-  }, [art]);
+  }, [art, creative]);
   useEffect(() => {
     if (!creative) return;
     const reduce = matchMedia("(prefers-reduced-motion: reduce)");

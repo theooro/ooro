@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { ArrowDown, ArrowUpRight, ChevronLeft, ChevronRight, Check, Minus, Plus, RotateCcw, Sun, Moon, Volume2, VolumeX, Menu, X, Play, Pause, MapPin, ScanLine, SkipForward, Crosshair, Cpu, ShieldCheck } from "lucide-react";
 import { NeighborhoodMap } from "./neighborhood-map";
+import { FieldVideo } from "./field-video";
 import { Brand } from "@/components/brand";
 import { ThemeSelector } from "@/components/themes/selector";
 import { concepts } from "@/components/themes/art";
@@ -276,7 +277,7 @@ export function OoroHome() {
         }}>{journeys.map((item, index) => <article className="orbit-journey-card" key={item.label}><div className="orbit-journey-art"><Print art={{index:[0,1,2,4][index],offer:index===2,fill:false,place:index===1?"Indiranagar":""}}/><span className="orbit-mono">{item.label}</span></div><div className="orbit-journey-copy"><span className="orbit-mono">THE PASSENGER EXPERIENCE</span><h3>{item.title}</h3><p>{item.text}</p></div></article>)}</div></div></div></section>
       <FleetExplorer />
       <CampaignGallery />
-      <section id="reality" className="orbit-section orbit-field"><div className="orbit-shell"><div className="orbit-section-head"><div><SectionLabel number="06">ON THE GROUND</SectionLabel><h2>Real streets.<br /><span>Real people. Real OORO.</span></h2></div><p>Behind the technology, there&apos;s a team doing the work. Original photography and installation footage from Bengaluru.</p></div><div className="orbit-field-grid"><figure className="orbit-field-photo"><Image src="/field/ooro-bengaluru-auto-02.webp" alt="OORO field team beside a Bengaluru auto-rickshaw" fill sizes="(max-width: 700px) 90vw, 52vw" /><figcaption>01 / FIELD OPERATIONS <span>BENGALURU, INDIA</span></figcaption><FieldFilmButton /></figure><figure className="orbit-field-video"><video controls playsInline preload="none" {...{ loading: "lazy" }} poster="/field/poster.webp" aria-label="Original OORO field installation footage"><source src="/field/ooro-installation-01.mp4" type="video/mp4" /></video><figcaption><Play size={13} /> THE MAKING OF OORO<span>ORIGINAL FOOTAGE</span></figcaption><p>Building a new medium starts with showing up.</p></figure></div></div></section>
+      <section id="reality" className="orbit-section orbit-field"><div className="orbit-shell"><div className="orbit-section-head"><div><SectionLabel number="06">ON THE GROUND</SectionLabel><h2>Real streets.<br /><span>Real people. Real OORO.</span></h2></div><p>Behind the technology, there&apos;s a team doing the work. Original photography and installation footage from Bengaluru.</p></div><div className="orbit-field-grid"><figure className="orbit-field-photo"><Image src="/field/ooro-bengaluru-auto-02.webp" alt="OORO field team beside a Bengaluru auto-rickshaw" fill sizes="(max-width: 700px) 90vw, 52vw" /><figcaption>01 / FIELD OPERATIONS <span>BENGALURU, INDIA</span></figcaption><FieldFilmButton /></figure><figure className="orbit-field-video"><FieldVideo /><figcaption><Play size={13} /> THE MAKING OF OORO<span>ORIGINAL FOOTAGE</span></figcaption><p>Building a new medium starts with showing up.</p></figure></div></div></section>
       <section id="campaign-process" className="orbit-section orbit-process"><div className="orbit-shell"><SectionLabel number="07">FROM AN IDEA TO THE STREETS</SectionLabel><h2>A clear path to your campaign.</h2><div className="orbit-process-grid">{[{ title: "Tell us your plan.", text: "Choose your preferred areas, campaign dates and budget." }, { title: "Make it your own.", text: "Share an image or video. We review the creative and campaign fit." }, { title: "Confirm. Then move.", text: "We confirm inventory, pricing and details before you book." }].map((step, index) => <article key={step.title}><span>0{index + 1}</span><h3>{step.title}</h3><p>{step.text}</p></article>)}</div></div></section>
       <MovingRoadSection />
       <section className="orbit-shell ride-faq"><div><h2>Campaign questions</h2><p>Planning a first ride?</p><Link href="/contact">Talk to OORO ↗</Link></div>
@@ -288,6 +289,6 @@ export function OoroHome() {
       ].map(([q,a])=><details key={q}><summary>{q}</summary><p>{a}</p></details>)}</div></section>
       <section id="plan" className="orbit-finale"><div className="orbit-shell orbit-finale-grid"><div><SectionLabel number="YOUR NEXT MOVE">LET&apos;S GET YOU MOVING</SectionLabel><h2>The city<br />won&apos;t stand still.<br /><span>Neither should<br />your brand.</span></h2><a href="mailto:jay@theooro.com?subject=OORO%20campaign%20enquiry" className="orbit-founder-contact">Talk to the OORO team <ArrowUpRight size={20} /></a></div><Estimator /></div></section>
     </main>
-    <div className="orbit-footer-preserved"><Footer /></div>
+    <div className="orbit-footer-preserved"><Footer preloadLogo={false} /></div>
   </div>;
 }
