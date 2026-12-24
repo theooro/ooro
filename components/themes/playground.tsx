@@ -69,7 +69,20 @@ function Poster({ art, view }: { art: Art; view: number }) {
   return (
     <div className={"drawing-box angle" + view}>
       {view === 2 && <Auto view={view} />}
-      {view===0 && <div className="product-still" />}
+      {view === 0 && (
+        // A native img keeps the same responsive request discoverable in streamed HTML.
+        // eslint-disable-next-line @next/next/no-img-element -- Pre-encoded showroom assets preserve the original WebP alpha and quality.
+        <img
+          className="product-still"
+          src="/ride.webp"
+          srcSet="/showroom-480.webp 480w, /showroom-640.webp 640w, /showroom-768.webp 768w, /showroom-960.webp 960w, /ride.webp 1280w"
+          sizes="(max-width: 380px) calc(100vw - 32px), (max-width: 700px) calc(100vw - 40px), (max-width: 1050px) calc(100vw - 48px), (max-width: 1440px) 50vw, 730px"
+          width={1280}
+          height={853}
+          alt=""
+          fetchPriority="high"
+        />
+      )}
       {view===1 && <div className="passenger-still" style={{backgroundImage:'url('+cabin.src+')'}}><Print art={art}/></div>}
       {view===2 && <Print art={art} />}
     </div>
