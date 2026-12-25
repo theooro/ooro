@@ -92,8 +92,10 @@ test("3D switches vehicles, inspects cabin, maps artwork and exports transparent
   const file = await downloaded;
   expect(file.suggestedFilename()).toBe("ooro-cab-concept.png");
   await file.saveAs("tmp/studio-checks/cab-transparent.png");
-  await page.getByRole("button", { name: "Use static preview" }).click();
+  await page.getByRole("button", { name: "Exit 3D" }).click();
   await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
+  await expect(page.locator(".studio-viewport .studio-poster img")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open interactive 3D" })).toBeVisible();
   await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-filename")).toHaveText("brand.png");
   expect(errors).toEqual([]);
 });

@@ -173,6 +173,7 @@ test("homepage semantic content and poster remain visible without JavaScript", a
   await expect(page.locator(".orbit-hero img.product-still")).toBeVisible();
   await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
   await expect(page.getByRole("contentinfo")).toContainText("Advertise");
-  await expect(page.locator(".orbit-hero-visual-chapter")).toHaveCSS("min-height", "620px");
+  // The sticky, scroll-driven hero was removed; the poster itself must still render at a usable size.
+  expect((await page.locator(".orbit-hero img.product-still").boundingBox())!.height).toBeGreaterThan(200);
   await context.close();
 });
