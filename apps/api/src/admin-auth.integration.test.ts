@@ -132,7 +132,7 @@ test('admin email/password workflow, generic failures, session revocation, and s
   const reset = await app.inject({ method: 'POST', url: '/api/auth/admin/reset-password', payload: { token: resetToken, password: 'new correct horse battery staple' } })
   assert.equal(reset.statusCode, 200, reset.body)
   assert.equal((await app.inject({ method: 'POST', url: '/api/auth/admin/reset-password', payload: { token: resetToken, password: 'another password here' } })).statusCode, 400)
-  await prisma.adminLoginAttempt.deleteMany()
+  await prisma.adminLoginAttempt.deleteMany({ where: { key: { in: ['ip:127.0.0.1', `email:${admin.email}`] } } })
   const newLogin = await app.inject({ method: 'POST', url: '/api/auth/admin/login', payload: { email: admin.email, password: 'new correct horse battery staple' } })
   assert.equal(newLogin.statusCode, 200, newLogin.body)
 })

@@ -191,7 +191,8 @@ test('refresh keeps the original MFA time and sensitive actions need it to be re
 })
 
 test('a Super Admin can reset another administrator, who must then enrol again', { skip: !enabled }, async () => {
-  const boss = await enrol((await admin()).email!)
+  const bossUser = await admin()
+  const boss = await enrol(bossUser.email!)
   const user = await admin('OPERATIONS')
   const victim = await enrol(user.email!)
   const reset = await call(`/api/admin/users/${user.id}/mfa-reset`, {}, boss.accessToken)
@@ -203,8 +204,8 @@ test('a Super Admin can reset another administrator, who must then enrol again',
   assert.equal(await prisma.adminRecoveryCode.count({ where: { userId: user.id } }), 0)
   assert.equal(await prisma.auditLog.count({ where: { entityId: user.id, action: 'ADMIN_MFA_RESET', actorId: { not: null } } }), 1)
 
-  const self = (await prisma.session.findFirstOrThrow({ where: { revokedAt: null, user: { role: 'SUPER_ADMIN' } }, orderBy: { createdAt: 'desc' } })).userId
-  assert.equal((await call(`/api/admin/users/${self}/mfa-reset`, {}, boss.accessToken)).status, 409)
+  await enrol((await admin()).email!) // another Super Admin signing in must not change who "self" is
+  assert.equal((await call(`/api/admin/users/${bossUser.id}/mfa-reset`, {}, boss.accessToken)).status, 409)
   const lowly = await enrol((await admin('ADMIN')).email!)
   assert.equal((await call(`/api/admin/users/${user.id}/mfa-reset`, {}, lowly.accessToken)).status, 403)
 })
