@@ -55,8 +55,10 @@ export function VerificationQueue({ canReview = false, initialType = "ALL" }: { 
   const restoreFocus = () => {
     const target = restoreTarget.current;
     restoreTarget.current = null;
-    if (target?.isConnected && !target.matches(":disabled")) target.focus();
-    else root.current?.focus();
+    window.requestAnimationFrame(() => {
+      if (target?.isConnected && !target.matches(":disabled")) target.focus();
+      else root.current?.focus();
+    });
   };
   function open(item: VerificationItem, source: HTMLElement, next?: "NEEDS_INFORMATION" | "REJECTED") {
     opener.current = source; openerFallback.current = source.parentElement?.querySelector<HTMLElement>("button:not(:disabled)") ?? root.current; setReason(""); setError(""); setAction({ id: item.id, status: next });
