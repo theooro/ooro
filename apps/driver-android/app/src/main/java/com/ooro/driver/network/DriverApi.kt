@@ -16,9 +16,18 @@ import java.security.MessageDigest
 import android.util.Base64
 
 data class DimRequest(val id: String, val status: String)
+data class PairableVehicle(val id: String, val registrationNumber: String)
+/** A screen this driver may run a shift on. `activeShiftId` belongs to whoever holds the vehicle now. */
+data class ShiftOption(val accessId: String, val registration: String, val activeShiftId: String?, val mine: Boolean)
+/** Starting duty takes the screen shift only when there is exactly one, so a rental driver never takes over the wrong vehicle. */
+fun autoShiftChoice(options: List<ShiftOption>): ShiftOption? = options.singleOrNull()?.takeUnless { it.mine }
 interface DriverApi {
     suspend fun requestDim(): DimRequest = throw UnsupportedOperationException()
     suspend fun dimStatus(commandId: String): String = throw UnsupportedOperationException()
+    suspend fun pairableVehicles(): List<PairableVehicle> = emptyList()
+    suspend fun shiftOptions(): List<ShiftOption> = emptyList()
+    suspend fun startShift(option: ShiftOption) {}
+    suspend fun endShift(option: ShiftOption) {}
     suspend fun driverAuthConfig(): DriverAuthConfig
     suspend fun requestEmailOtp(email: String)
     suspend fun verifyEmailOtp(email: String, otp: String): SessionResponse
@@ -68,6 +77,7 @@ class MockDriverApi(
     private val scenario: () -> String = { "APPROVED" }
 ) : DriverApi {
     override suspend fun driverAuthConfig() = DriverAuthConfig(true, false, true, null)
+    override suspend fun pairableVehicles() = listOf(PairableVehicle("vehicle-demo", "KA01DEMO"))
     override suspend fun requestEmailOtp(email: String) = Unit
     override suspend fun verifyEmailOtp(email: String, otp: String): SessionResponse { require(otp == "000000") { "Use 000000 in debug mode" }; return SessionResponse("demo-access", "demo-refresh", "demo-driver", DriverProfile("demo-driver", "OORO Demo Driver", "", email, "Bengaluru", driverType = DriverType.INDIVIDUAL, kycStatus = VerificationStatus.VERIFIED)) }
     override suspend fun authenticateGoogle(idToken: String): SessionResponse = verifyEmailOtp("google.driver@example.test", "000000")
@@ -132,6 +142,28 @@ class HttpDriverApi(private val baseUrl: String, private val token: () -> String
     override suspend fun verifyOtp(phone: String, otp: String): SessionResponse { val response = data(request("/api/auth/verify-otp", "POST", JSONObject().put("phone", phone).put("code", otp).toString())); val driver = response.optJSONObject("driver") ?: JSONObject(); val user = response.optJSONObject("user") ?: JSONObject(); val id = driver.optString("id", user.optString("id")); return SessionResponse(response.getString("accessToken"), response.getString("refreshToken"), id, DriverProfile(id, user.optString("name", ""), phone, user.optString("email").takeIf { it.isNotBlank() })) }
     override suspend fun refreshSession(session: Session): Session { val response = data(request("/api/auth/refresh", "POST", JSONObject().put("refreshToken", session.refreshToken).toString())); return session.copy(accessToken = response.getString("accessToken"), refreshToken = response.getString("refreshToken")) }
     override suspend fun logout(refreshToken: String) { request("/api/auth/logout", "POST", JSONObject().put("refreshToken", refreshToken).toString()) }
+    override suspend fun pairableVehicles(): List<PairableVehicle> {
+        val rows = arrayData(request("/api/vehicles", "GET"))
+        return (0 until rows.length()).map { rows.getJSONObject(it) }
+            .filter { it.optString("status") in setOf("VERIFIED", "ACTIVE") }
+            .map { PairableVehicle(it.getString("id"), it.optString("registrationNumber")) }
+    }
+
+    override suspend fun shiftOptions(): List<ShiftOption> {
+        val rows = arrayData(request("/api/v1/driver/access", "GET"))
+        return (0 until rows.length()).map { rows.getJSONObject(it) }.map {
+            ShiftOption(it.getString("id"), it.optString("registration"), if (it.isNull("activeShiftId")) null else it.getString("activeShiftId"), it.optBoolean("mine"))
+        }
+    }
+
+    override suspend fun startShift(option: ShiftOption) = switchShift(option, offDuty = false)
+    override suspend fun endShift(option: ShiftOption) = switchShift(option, offDuty = true)
+
+    private suspend fun switchShift(option: ShiftOption, offDuty: Boolean) {
+        request("/api/v1/driver/switch", "POST", JSONObject().put("accessId", option.accessId)
+            .put("expectedShiftId", option.activeShiftId ?: JSONObject.NULL).put("offDuty", offDuty).toString())
+    }
+
     override suspend fun requestDim(): DimRequest {
         val access = JSONObject(request("/api/v1/driver/access", "GET")).getJSONArray("data")
         val shift = (0 until access.length()).map { access.getJSONObject(it) }

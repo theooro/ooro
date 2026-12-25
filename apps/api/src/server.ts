@@ -936,15 +936,41 @@ app.post('/api/displays/:displayId/recovery-code/revoke', async (request, reply)
   return ok(request, { displayId, status: 'REVOKED', revokedAt: now }, reply)
 
 })
+/** A screen player code identifies the screen; this one only lets an approved driver claim it for their vehicle. */
+app.post('/api/admin/displays/:displayId/driver-pairing-code', async (request, reply) => {
+  reply.header('Cache-Control', 'no-store')
+  const auth = await requirePermission(request, 'device:write')
+  const { displayId } = request.params as { displayId: string }
+  if (!z.string().uuid().safeParse(displayId).success) throw new ApiError('VALIDATION_ERROR', 'A valid screen ID is required', 422)
+  const display = await prisma.display.findFirst({ where: { id: displayId, state: { not: 'DELETED' } }, select: { id: true } })
+  if (!display) throw notFound('OORO screen not found')
+  const pairingCode = generatePairingCode()
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000)
+  await prisma.$transaction(async (tx) => {
+    await tx.displayPairingCode.updateMany({ where: { displayId, purpose: 'DRIVER', consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } })
+    await tx.displayPairingCode.create({ data: { displayId, codeHash: hashSecret(pairingCode), codeLast4: pairingCode.slice(-4), purpose: 'DRIVER', expiresAt } })
+    await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_PAIRING_CODE_ISSUED', entityType: 'Display', entityId: displayId, after: { expiresAt: expiresAt.toISOString() }, requestId: request.id } })
+  })
+  return ok(request, { displayId, pairingCode, expiresAt }, reply)
+})
 app.post('/api/displays/pair', async (request, reply) => {
   const auth = await requireAuth(request); const d = await driverFrom(auth)
   if (d.onboardingStatus !== 'APPROVED' || d.user.accountStatus !== 'ACTIVE') throw forbidden('Approved driver account required')
-  const input = bodyOf(request, z.object({ pairingCode: z.string().min(6), vehicleId: z.string().uuid(), ownershipType: z.string().optional() }))
+  const input = bodyOf(request, z.object({ pairingCode: z.string().trim().min(6).max(32), vehicleId: z.string().uuid(), ownershipType: z.string().optional() }))
   const v = await prisma.vehicle.findFirst({ where: { id: input.vehicleId, driverId: d.id, status: { in: ['VERIFIED', 'ACTIVE'] } } }); if (!v) throw notFound('Verified vehicle not found')
-  const p = await prisma.displayPairingCode.findFirst({ where: { codeHash: hashSecret(input.pairingCode.toUpperCase()), purpose: 'SCREEN_PLAYER', consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, include: { display: { select: { id: true, vehicleId: true, state: true } } } }); if (!p) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or expired', 400)
-
+  const p = await prisma.displayPairingCode.findFirst({ where: { codeHash: hashSecret(input.pairingCode.toUpperCase()), purpose: 'DRIVER', consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, include: { display: { select: { id: true, vehicleId: true, state: true, deviceTokenHash: true } } } })
+  if (!p) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or expired', 400)
   if (p.display.vehicleId && p.display.vehicleId !== v.id) throw forbidden('Display is assigned to another vehicle')
-  const display = await prisma.$transaction(async (tx) => { await tx.displayPairingCode.update({ where: { id: p.id }, data: { consumedAt: new Date() } }); const updated = await tx.display.update({ where: { id: p.displayId }, data: { vehicleId: v.id, ownershipType: input.ownershipType ?? v.type, state: 'PAIRING' } }); await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DISPLAY_PAIRED_BY_DRIVER', entityType: 'Display', entityId: updated.id, before: { vehicleId: p.display.vehicleId, state: p.display.state }, after: { vehicleId: v.id, state: updated.state }, requestId: request.id } }); return updated })
+  const display = await prisma.$transaction(async (tx) => {
+    const consumed = await tx.displayPairingCode.updateMany({ where: { id: p.id, consumedAt: null, revokedAt: null }, data: { consumedAt: new Date() } })
+    if (consumed.count !== 1) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or expired', 400)
+    // A screen whose player is already paired keeps its state; only an unclaimed one waits for its player.
+    const updated = await tx.display.update({ where: { id: p.displayId }, data: { vehicleId: v.id, ownershipType: input.ownershipType ?? v.type, ...(p.display.deviceTokenHash ? {} : { state: 'PAIRING' as const }) } })
+    const grant = { driverId: d.id, vehicleId: v.id, displayId: updated.id }
+    if (!(await tx.driverAccess.findFirst({ where: { ...grant, revokedAt: null } }))) await tx.driverAccess.create({ data: grant })
+    await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DISPLAY_PAIRED_BY_DRIVER', entityType: 'Display', entityId: updated.id, before: { vehicleId: p.display.vehicleId, state: p.display.state }, after: { vehicleId: v.id, state: updated.state, accessGranted: true }, requestId: request.id } })
+    return updated
+  })
   return ok(request, { displayId: display.id, vehicleId: v.id, state: display.state, pairedAt: new Date() }, reply)
 })
 app.get('/api/displays/:displayId/status', async (request, reply) => { const auth = await requireAuth(request); const { displayId } = request.params as { displayId: string }; const display = await prisma.display.findUnique({ where: { id: displayId }, include: { vehicle: true, heartbeats: { orderBy: { receivedAt: 'desc' }, take: 1 } } }); if (!display) throw notFound('Display not found'); if (display.vehicle && auth.driverId !== display.vehicle.driverId && !['ADMIN','SUPER_ADMIN','OPERATIONS'].includes(auth.role)) throw forbidden(); const hb = display.heartbeats[0]; const state = getDisplayConnectivity(hb?.receivedAt, new Date(), config.heartbeatOnlineSeconds, config.heartbeatDegradedSeconds); const connectivity = state === 'STALE' ? 'DEGRADED' : state; const { deviceTokenHash: _tokenHash, lastLatitude: _latitude, lastLongitude: _longitude, lastLocationAccuracy: _accuracy, lastLocationAt: _locationAt, ...safeDisplay } = display; const safeHeartbeat = hb ? { ...hb, ...(adminRoles.includes(auth.role) ? {} : { latitude: undefined, longitude: undefined, accuracyMeters: undefined, speedMps: undefined, headingDegrees: undefined, locationOccurredAt: undefined }) } : null; return ok(request, { ...asJson({ ...safeDisplay, ...(adminRoles.includes(auth.role) ? { lastLatitude: display.lastLatitude, lastLongitude: display.lastLongitude, lastLocationAccuracy: display.lastLocationAccuracy, lastLocationAt: display.lastLocationAt } : {}) }), connectivity, lastHeartbeat: safeHeartbeat ? asJson(safeHeartbeat) : null }, reply) })

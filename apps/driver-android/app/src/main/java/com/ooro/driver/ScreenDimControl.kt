@@ -12,6 +12,14 @@ internal fun ScreenDimControl(vm: DriverAppViewModel) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    val shifts by vm.shifts.collectAsState()
+    LaunchedEffect(Unit) { vm.refreshShifts() }
+    // One button per screen the driver may run: how a rental driver switches vehicle.
+    shifts.forEach { option ->
+        if (option.mine) OutlinedButton(onClick = { vm.endShift(option) }) { Text("End screen shift on ${option.registration}") }
+        else OutlinedButton(onClick = { vm.startShift(option) }) { Text("Start screen shift on ${option.registration}") }
+    }
+    if (shifts.isEmpty()) Text("No screen is assigned to you yet. Ask your operator for access or a pairing code.")
     OutlinedButton(enabled = !busy, onClick = {
         busy = true
         message = "Checking active shift…"
