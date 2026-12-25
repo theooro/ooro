@@ -5,7 +5,7 @@
 | Method and path | Contract | Storage / payment behavior |
 | --- | --- | --- |
 | `GET /api/public/campaign-packages` | List active packages | No order persistence |
-| `POST /api/public/campaign-orders` | Validate a campaign request and return its order number, status, amount, currency and contact message | Creates a `GuestCampaignOrder` in PostgreSQL with `CREATED`; never contacts Razorpay |
+| `POST /api/public/campaign-orders` | Validate a campaign request and return the legacy response fields, order number, status and contact message; amount remains in paise, provider identifiers are null | Creates a `GuestCampaignOrder` in PostgreSQL with `CREATED`; never contacts Razorpay |
 | `POST /api/public/campaign-orders/verify` | Retired checkout verification | Always returns 410 `PAYMENT_PROCESSING_RETIRED` in the pre-handler |
 | `GET /api/public/campaign-orders/:orderNumber` | Secure order details | Requires matching receipt access token hash |
 | `GET /api/public/campaign-orders/:orderNumber/receipt` | Secure historical PDF receipt | Requires matching token and `PAID`/`FULFILLED` status |

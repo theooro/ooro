@@ -15,7 +15,10 @@ test('payment-free guest campaign request persists, retries idempotently, and re
   assert.equal(first.statusCode, 201, first.body)
   const order = first.json().data
   assert.equal(order.status, 'CREATED')
-  assert.equal(order.amount, 3000)
+  assert.equal(order.amount, 300000)
+  assert.equal(order.razorpayOrderId, null)
+  assert.equal(order.keyId, null)
+  assert.equal(order.paymentAvailable, false)
   assert.equal(order.currency, 'INR')
   const retry = await app.inject({ method: 'POST', url: '/api/public/campaign-orders', headers: { 'idempotency-key': key }, payload: input })
   assert.equal(retry.statusCode, 201, retry.body)
