@@ -93,3 +93,11 @@ MongoDB dependency removal and compatible patches reports 0 critical, 0 high,
 registry advisory set changes. One audit run between updates reported a low
 Fastify advisory; Fastify was advanced to the current compatible patched 5.x
 release afterward.
+
+On 2026-12-25, `pnpm audit --prod` still reported zero advisories. The full
+workspace `pnpm audit` reported 13 development-tree advisories (4 high, 9
+moderate): transitive `brace-expansion`, `minimatch`, `semver`, and
+`postcss-selector-parser`, plus `csv-parse` used by the local India data import
+script. These do not occur in the production dependency graph, but remain
+unresolved development-tool exposure. Do not treat the full workspace audit as
+clean; update with compatible upstream versions and re-run both scopes.

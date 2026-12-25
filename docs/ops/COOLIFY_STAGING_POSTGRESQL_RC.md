@@ -12,9 +12,18 @@ branch passes its release checks. No command here targets production.
 - PostgreSQL: isolated staging database and role, reachable only by the API
   service and authorized operators. Do not reuse production credentials or
   database. Do not provision MongoDB.
-- R2: keep the existing S3-compatible Cloudflare R2 endpoint, bucket, region
-  (`auto`), access key id and secret. Configure the existing `ASSET_S3_*`
-  variables in Coolify secret storage. Do not print values in deployment logs.
+- R2: keep the existing S3-compatible Cloudflare R2 endpoint and `auto` region.
+  Configure the asset `ASSET_S3_BUCKET`, `ASSET_S3_REGION`,
+  `ASSET_S3_ENDPOINT`, `ASSET_S3_ACCESS_KEY_ID` and
+  `ASSET_S3_SECRET_ACCESS_KEY` variables. Configure private documents with
+  `DOCUMENT_STORAGE_MODE=s3` and `DOCUMENT_STORAGE_BUCKET`,
+  `DOCUMENT_STORAGE_REGION`, `DOCUMENT_STORAGE_ENDPOINT`,
+  `DOCUMENT_STORAGE_ACCESS_KEY_ID` and `DOCUMENT_STORAGE_SECRET_ACCESS_KEY`.
+  Configure DeviceOS packages with `DEVICEOS_S3_BUCKET`,
+  `DEVICEOS_S3_REGION`, `DEVICEOS_S3_ENDPOINT`,
+  `DEVICEOS_S3_ACCESS_KEY_ID`, `DEVICEOS_S3_SECRET_ACCESS_KEY` and the
+  existing `DEVICEOS_DOWNLOAD_BASE_URL`. Keep all values in Coolify secret
+  storage; do not print them in deployment logs.
 - Public web/API configuration: keep the web service proxy pointed to the
   staging API service. Preserve `api.theooro.com` for production; use the
   approved staging API hostname and staging Cloudflare DNS record for this
