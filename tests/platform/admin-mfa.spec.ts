@@ -10,7 +10,8 @@ test("an administrator enrols at sign-in and confirms again before a sensitive a
   await page.getByLabel("Admin email").fill(admin.email!);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByAltText("Authenticator setup QR code")).toBeVisible();
+  await expect(page.getByLabel("Enrolment code")).toBeVisible();
+  await expect(page.getByAltText("Authenticator setup QR code")).toHaveCount(0);
   expect((await page.context().cookies()).some((cookie) => cookie.name === "ooro_session")).toBe(false);
   await completeAdminMfa(page, admin.email!);
   await expect(page).toHaveURL(/\/admin$/);

@@ -65,9 +65,19 @@ Next.js App Router with React, Tailwind and route-scoped CSS. Customer routes li
 | DeviceOS agent | Separate device credential from a single-use enrollment code |
 | Partner | Environment-bound OAuth client credentials |
 
-**Administrator MFA.** A password alone yields a five-minute challenge, never a session; the API rejects admin tokens whose session did not pass a second factor. Existing administrators enrol at their next sign-in, which also ends their old sessions. Recovery codes are single use. Screen commands, brightness, device releases, layout publication and administrator accounts need a code from the last ten minutes (`sensitiveRoute` in `apps/api/src/server.ts`); other admin writes need only an MFA session. Secrets are encrypted with `ADMIN_MFA_ENCRYPTION_KEY`.
+**Privileged MFA.** Every administrator role and HR needs TOTP. A password alone yields a five-minute challenge, never a session or an authenticator secret; both APIs reject privileged tokens whose session did not pass a second factor, and any token whose session is revoked or expired. Recovery codes are single use. Secrets are encrypted with `ADMIN_MFA_ENCRYPTION_KEY`.
 
-First enrolment trusts the password, so enrol every administrator immediately after deploying and check the `ADMIN_MFA_ENROLLED` audit entries. Lost authenticator and recovery codes: another Super Admin uses "Reset MFA"; if there is none, run `node dist/reset-admin-mfa.js <email>` in `apps/api` with database access.
+Actions needing a code from the last ten minutes: administrator accounts and HR access, deleting an applicant, everything under screens and DeviceOS, screen recovery codes, brightness, driver access, radius and location grants, vehicle network changes, driver identity, approval and payout decisions, document cleanup, partner credentials, and layout publication. `apps/api/src/admin-mfa.integration.test.ts` classifies every privileged write, so a new route fails CI until someone decides.
+
+**Enrolment procedure.** Enrolling needs a one-time code (24 hours) in addition to the password, so a stolen password cannot take over an account.
+
+1. First Super Admin, with server access: `node dist/reset-admin-mfa.js <email>` in `apps/api`. Verify the person first; hand the code over directly, never by email next to anything password related.
+2. Everyone else: a signed-in Super Admin verifies them, then uses "Reset MFA" (Admin users) or "MFA code" (HR access) and passes the code on directly.
+3. Check the `ADMIN_MFA_RESET` and `ADMIN_MFA_ENROLLED` audit entries match the people you expected.
+
+**Cutover.** The migration revokes every administrator and HR session. Until they enrol, those accounts cannot sign in, so run step 1 as part of the release.
+
+**Recovery and revocation.** Lost authenticator: sign in with a recovery code, or repeat step 2 (or step 1 if no other Super Admin). Removing someone: suspend the account or use "Revoke sessions"; both take effect on the next request.
 
 Roles are enforced server-side. Browser mutations require a same-origin check (`lib/auth/request-origin.ts`). Tenant isolation is per organization: advertiser queries go through `lib/advertiser-campaign-scope.ts`, fleet access through `lib/fleet/access.ts`, partner queries are scoped to the authenticated partner and environment.
 

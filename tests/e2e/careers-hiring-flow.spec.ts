@@ -2,7 +2,7 @@ import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { rejects } from "node:assert/strict";
 import { expect, test } from "@playwright/test";
-import { completeAdminMfa } from "./admin-mfa";
+import { completeAdminMfa, nextAdminCode } from "./admin-mfa";
 import { hashPassword } from "../../apps/api/src/domain/admin-password-auth";
 import { privateDocumentStorage } from "../../apps/api/src/domain/document-storage";
 
@@ -108,6 +108,7 @@ test("applicant submits privately and authorized HR reviews, downloads, and dele
   await page.getByLabel("Work email").fill(hrEmail);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in to hiring" }).click();
+  await completeAdminMfa(page, hrEmail);
   await expect(page).toHaveURL(/\/hr$/);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await expect(page.getByText("Synthetic Applicant")).toBeVisible();
@@ -197,7 +198,7 @@ test("Admin job manager requires a real session and supports job lifecycle on mo
   await page.getByLabel("Requirements (one per line)").fill("Edited synthetic requirement");
   expect(await page.getByLabel("Summary").inputValue()).toBe("Edited synthetic summary saved from the full Admin job editor.");
   expect(await page.getByLabel("Requirements (one per line)").inputValue()).toBe("Edited synthetic requirement");
-  const submittedFormValues = await page.locator("form").evaluate((form) => {
+  const submittedFormValues = await page.locator("form", { has: page.getByLabel("Summary") }).evaluate((form) => {
     if (!(form instanceof HTMLFormElement)) throw new Error("Hiring role form is unavailable.");
     return Object.fromEntries(new FormData(form).entries());
   });
@@ -284,14 +285,20 @@ test("Admin pricing rejects missing, non-admin, and revoked sessions", async ({ 
   expect(missing.status()).toBe(401);
   expect(await missing.json()).toMatchObject({ error: { code: "ADMIN_AUTH_REQUIRED" } });
 
-  const hrLogin = await page.request.post("/api/auth/hr/login", { data: { email: hrEmail, password } });
-  expect(hrLogin.status()).toBe(200);
+  const origin = new URL(process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3137").origin;
+  const signIn = async (path: string, email: string) => {
+    const login = await page.request.post(path, { headers: { origin }, data: { email, password } });
+    expect(login.status()).toBe(200);
+    const { challengeToken } = (await login.json()).data;
+    const verified = await page.request.post("/api/auth/admin/mfa", { headers: { origin }, data: { challengeToken, code: nextAdminCode(email) } });
+    expect(verified.status()).toBe(200);
+  };
+  await signIn("/api/auth/hr/login", hrEmail);
   const hrDenied = await page.request.get("/api/admin/pricing");
   expect(hrDenied.status()).toBe(403);
   expect(await hrDenied.json()).toMatchObject({ error: { code: "ADMIN_ACCESS_DENIED" } });
 
-  const adminLogin = await page.request.post("/api/auth/admin/login", { headers: { Origin: new URL(process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3137").origin }, data: { email: adminEmail, password } });
-  expect(adminLogin.status()).toBe(200);
+  await signIn("/api/auth/admin/login", adminEmail);
   await prisma.session.updateMany({ where: { userId: superAdminId, revokedAt: null }, data: { revokedAt: new Date() } });
   const revoked = await page.request.get("/api/admin/pricing");
   expect(revoked.status()).toBe(401);

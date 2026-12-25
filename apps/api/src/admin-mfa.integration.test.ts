@@ -6,6 +6,7 @@ import { prisma } from './prisma.js'
 import { hashPassword } from './domain/admin-password-auth.js'
 import { totpCode } from './domain/totp.js'
 import { issueTokens } from './http.js'
+import { resetAdminMfa } from './domain/admin-mfa.js'
 
 const enabled = process.env.OORO_ADMIN_AUTH_INTEGRATION_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
 const password = 'correct horse battery staple'
@@ -21,38 +22,102 @@ async function admin(role = 'SUPER_ADMIN') {
   return prisma.user.create({ data: { phone: `mfa-${id}`, email: `mfa-${id}@example.test`, passwordHash: await hashPassword(password), role, accountStatus: 'ACTIVE' } })
 }
 const login = (email: string) => call('/api/auth/admin/login', { email, password })
-async function enrol(email: string) {
-  const first = await login(email)
-  const done = await call('/api/auth/admin/mfa/verify', { challengeToken: first.data.challengeToken, code: totpCode(first.data.secret, stepNow() - 1) })
+/** What the operator CLI or another Super Admin hands to the new administrator. */
+const approve = async (email: string) => {
+  const user = await prisma.user.findUniqueOrThrow({ where: { email } })
+  return (await resetAdminMfa(user.id, { userId: null, role: 'OPERATOR_CLI' }, 'test')).enrollmentCode
+}
+const unlock = (challengeToken: string, enrollmentCode: string) => call('/api/auth/admin/mfa/enroll', { challengeToken, enrollmentCode })
+async function enrol(email: string, signIn = login) {
+  const enrollmentCode = await approve(email)
+  const { challengeToken } = (await signIn(email)).data
+  const { secret } = (await unlock(challengeToken, enrollmentCode)).data
+  const done = await call('/api/auth/admin/mfa/verify', { challengeToken, code: totpCode(secret, stepNow() - 1) })
   assert.equal(done.status, 200)
-  return { secret: first.data.secret as string, ...done.data } as { secret: string; accessToken: string; refreshToken: string; recoveryCodes: string[] }
+  return { secret, ...done.data } as { secret: string; accessToken: string; refreshToken: string; recoveryCodes: string[] }
 }
 
 test.after(async () => { await app.close(); await prisma.$disconnect() })
 
-test('an existing administrator is taken through enrolment, never straight to a session', { skip: !enabled }, async () => {
+test('a password alone cannot enrol an authenticator', { skip: !enabled }, async () => {
   const user = await admin()
   const first = await login(user.email!)
   assert.equal(first.status, 200)
   assert.equal(first.data.accessToken, undefined)
   assert.equal(first.data.enrollmentRequired, true)
-  assert.match(first.data.otpauthUri, /^otpauth:\/\/totp\//)
+  assert.equal(first.data.secret, undefined)
+  assert.equal(first.data.otpauthUri, undefined)
+  assert.equal(await prisma.adminMfa.count({ where: { userId: user.id } }), 0)
+  assert.equal((await unlock(first.data.challengeToken, 'AAAAAAAAAAAAAAAA')).status, 401)
+  assert.equal((await call('/api/auth/admin/mfa/verify', { challengeToken: first.data.challengeToken, code: '000000' })).status, 401)
+})
 
-  const wrong = await call('/api/auth/admin/mfa/verify', { challengeToken: first.data.challengeToken, code: '000000' })
-  assert.equal(wrong.status, 401)
+test('an issued enrolment code unlocks one enrolment, for one account, until it expires', { skip: !enabled }, async () => {
+  const user = await admin()
+  const other = await admin()
+  const enrollmentCode = await approve(user.email!)
+  assert.equal((await unlock((await login(other.email!)).data.challengeToken, enrollmentCode)).status, 401)
 
-  const done = await call('/api/auth/admin/mfa/verify', { challengeToken: first.data.challengeToken, code: totpCode(first.data.secret, stepNow()) })
+  const { challengeToken } = (await login(user.email!)).data
+  const unlocked = await unlock(challengeToken, enrollmentCode)
+  assert.equal(unlocked.status, 200)
+  assert.match(unlocked.data.otpauthUri, /^otpauth:\/\/totp\//)
+  // Another sign-in cannot finish an enrolment it did not unlock.
+  const intruder = (await login(user.email!)).data.challengeToken
+  assert.equal((await call('/api/auth/admin/mfa/verify', { challengeToken: intruder, code: totpCode(unlocked.data.secret, stepNow()) })).status, 401)
+
+  const done = await call('/api/auth/admin/mfa/verify', { challengeToken, code: totpCode(unlocked.data.secret, stepNow()) })
   assert.equal(done.status, 200)
   assert.equal(done.data.recoveryCodes.length, 10)
   assert.equal((await call('/api/auth/session', undefined, done.data.accessToken)).status, 200)
+  assert.equal((await unlock((await login(user.email!)).data.challengeToken, enrollmentCode)).status, 401)
 
   const stored = await prisma.adminMfa.findUniqueOrThrow({ where: { userId: user.id } })
   assert.ok(stored.enabledAt)
-  assert.ok(!stored.secretCiphertext.includes(first.data.secret))
+  assert.ok(!stored.secretCiphertext.includes(unlocked.data.secret))
   const codes = await prisma.adminRecoveryCode.findMany({ where: { userId: user.id } })
   assert.ok(codes.every((row) => !done.data.recoveryCodes.includes(row.codeHash)))
   assert.equal(await prisma.auditLog.count({ where: { entityId: user.id, action: 'ADMIN_MFA_ENROLLED' } }), 1)
-  assert.equal(await prisma.auditLog.count({ where: { entityId: user.id, action: 'ADMIN_MFA_FAILED' } }), 1)
+
+  const late = await admin()
+  const expired = await approve(late.email!)
+  await prisma.adminMfaEnrollment.update({ where: { userId: late.id }, data: { expiresAt: new Date(Date.now() - 1) } })
+  assert.equal((await unlock((await login(late.email!)).data.challengeToken, expired)).status, 401)
+})
+
+test('HR accounts need a second factor too', { skip: !enabled }, async () => {
+  const user = await admin('HR')
+  await prisma.hiringHrGrant.create({ data: { userId: user.id, previousRole: 'SUPPORT', grantedById: (await admin()).id } })
+  const hrLogin = (email: string) => call('/api/auth/hr/login', { email, password })
+  const first = await hrLogin(user.email!)
+  assert.equal(first.data.accessToken, undefined)
+  assert.equal(first.data.enrollmentRequired, true)
+  const legacy = await issueTokens(user.id, 'HR')
+  assert.equal((await call('/api/auth/hr/session', undefined, legacy.accessToken)).status, 401)
+  assert.equal((await call('/api/auth/refresh', { refreshToken: legacy.refreshToken })).status, 401)
+
+  const session = await enrol(user.email!, hrLogin)
+  assert.equal((await call('/api/auth/hr/session', undefined, session.accessToken)).status, 200)
+  await prisma.session.updateMany({ where: { userId: user.id }, data: { mfaVerifiedAt: new Date(Date.now() - 11 * 60_000) } })
+  const remove = await app.inject({ method: 'DELETE', url: `/api/hr/applications/${randomUUID()}`, headers: { authorization: `Bearer ${session.accessToken}` } })
+  assert.equal(remove.json().error.code, 'MFA_REAUTH_REQUIRED')
+  assert.equal((await call('/api/auth/admin/mfa/step-up', { code: totpCode(session.secret, stepNow()) }, session.accessToken)).status, 200)
+})
+
+test('revoked, expired and suspended sessions stop working at once', { skip: !enabled }, async () => {
+  for (const broken of [{ revokedAt: new Date() }, { expiresAt: new Date(Date.now() - 1) }, { mfaVerifiedAt: null }]) {
+    const user = await admin()
+    const session = await enrol(user.email!)
+    await prisma.session.updateMany({ where: { userId: user.id }, data: broken })
+    assert.equal((await call('/api/auth/session', undefined, session.accessToken)).status, 401, JSON.stringify(broken))
+    assert.equal((await call('/api/auth/refresh', { refreshToken: session.refreshToken })).status, 401, JSON.stringify(broken))
+  }
+  const user = await admin()
+  const session = await enrol(user.email!)
+  await prisma.user.update({ where: { id: user.id }, data: { accountStatus: 'SUSPENDED' } })
+  assert.equal((await call('/api/auth/session', undefined, session.accessToken)).status, 403)
+  assert.equal((await call('/api/auth/refresh', { refreshToken: session.refreshToken })).status, 401)
+  assert.equal((await login(user.email!)).status, 401)
 })
 
 test('a used code, a used challenge and an expired challenge are all refused', { skip: !enabled }, async () => {
@@ -129,9 +194,11 @@ test('a Super Admin can reset another administrator, who must then enrol again',
   const reset = await call(`/api/admin/users/${user.id}/mfa-reset`, {}, boss.accessToken)
   assert.equal(reset.status, 200)
   assert.equal((await call('/api/auth/session', undefined, victim.accessToken)).status, 401)
-  assert.equal((await login(user.email!)).data.enrollmentRequired, true)
+  const again = (await login(user.email!)).data
+  assert.equal(again.enrollmentRequired, true)
+  assert.equal((await unlock(again.challengeToken, reset.data.enrollmentCode)).status, 200)
   assert.equal(await prisma.adminRecoveryCode.count({ where: { userId: user.id } }), 0)
-  assert.equal(await prisma.auditLog.count({ where: { entityId: user.id, action: 'ADMIN_MFA_RESET' } }), 1)
+  assert.equal(await prisma.auditLog.count({ where: { entityId: user.id, action: 'ADMIN_MFA_RESET', actorId: { not: null } } }), 1)
 
   const self = (await prisma.session.findFirstOrThrow({ where: { revokedAt: null, user: { role: 'SUPER_ADMIN' } }, orderBy: { createdAt: 'desc' } })).userId
   assert.equal((await call(`/api/admin/users/${self}/mfa-reset`, {}, boss.accessToken)).status, 409)
@@ -151,4 +218,65 @@ test('administrator sign-in fails closed when the MFA key is missing', { skip: !
     process.env.NODE_ENV = 'test'
     if (key) process.env.ADMIN_MFA_ENCRYPTION_KEY = key
   }
+})
+
+// Every write that needs an administrator or HR role is listed here, so adding
+// a route forces a decision about whether it needs a fresh authenticator code.
+const routine = [
+  'POST /api/admin/assets', 'PATCH /api/admin/assets/:code', 'POST /api/admin/assets/:code/documents/upload-intent', 'POST /api/admin/assets/:code/documents/complete',
+  'POST /api/admin/layout-studio', 'PUT /api/admin/layout-studio/:layoutId/draft', 'POST /api/admin/layout-studio/:layoutId/validate',
+  'POST /api/admin/orders/:orderNumber/create-campaign', 'POST /api/admin/screen-groups', 'POST /api/admin/v1/passenger',
+  'POST /api/admin/hiring/jobs', 'PATCH /api/admin/hiring/jobs/:id', 'POST /api/admin/hiring/jobs/:id/:action', 'PATCH /api/hr/applications/:id',
+  'POST /api/admin/partners/submissions/:submissionId/review', 'POST /api/admin/partners/submissions/:submissionId/link-campaign', 'POST /api/admin/partners/webhooks/deliver-due',
+]
+const sensitive = [
+  'PATCH /api/admin/users/:id', 'POST /api/admin/users/:id/mfa-reset', 'POST /api/admin/users/:id/revoke-sessions', 'POST /api/admin/users/invitations', 'POST /api/admin/users/invitations/:id/revoke',
+  'POST /api/admin/hiring/hr-access/:userId', 'DELETE /api/admin/hiring/hr-access/:userId', 'DELETE /api/hr/applications/:id',
+  'POST /api/admin/displays', 'DELETE /api/admin/displays/:displayId', 'PATCH /api/admin/displays/:displayId/assignment', 'POST /api/admin/displays/:displayId/unpair',
+  'POST /api/admin/displays/:displayId/driver-pairing-code', 'POST /api/admin/displays/:displayId/player-release', 'PUT /api/admin/displays/:displayId/sponsor-slot',
+  'POST /api/admin/displays/:displayId/commands', 'POST /api/admin/displays/:displayId/commands/:commandId/cancel',
+  'POST /api/displays/pairing-code', 'POST /api/displays/:displayId/recovery-code/rotate', 'POST /api/displays/:displayId/recovery-code/revoke',
+  'POST /api/admin/v1/brightness', 'POST /api/admin/v1/access', 'POST /api/admin/v1/radius', 'POST /api/admin/v1/location-grants', 'POST /api/admin/network',
+  'POST /api/admin/drivers', 'POST /api/admin/drivers/:driverId/restrict', 'POST /api/admin/drivers/:driverId/reactivate', 'POST /api/admin/drivers/:driverId/approval',
+  'POST /api/admin/drivers/:driverId/kyc/:documentId/decision', 'POST /api/admin/drivers/:driverId/beneficiaries/:beneficiaryId/decision', 'POST /api/admin/documents/cleanup',
+  'POST /api/admin/partners', 'POST /api/admin/partners/:partnerId/clients', 'POST /api/admin/partners/clients/:clientId/rotate', 'POST /api/admin/partners/clients/:clientId/revoke',
+  'POST /api/admin/layout-studio/:layoutId/assign', 'POST /api/admin/layout-studio/:layoutId/publish', 'POST /api/admin/layout-studio/:layoutId/rollback', 'POST /api/admin/layout-studio/:layoutId/archive',
+  'POST /api/admin/deviceos/displays/:displayId/enrollment-code', 'POST /api/admin/deviceos/devices/:managedDeviceId/installer-capability-verification',
+  'POST /api/admin/deviceos/devices/:managedDeviceId/revoke', 'POST /api/admin/deviceos/devices/:managedDeviceId/rotate-credential', 'POST /api/admin/deviceos/devices/:managedDeviceId/commands',
+  'POST /api/admin/deviceos/applications', 'POST /api/admin/deviceos/applications/:applicationId/allowlist', 'POST /api/admin/deviceos/applications/:applicationId/releases',
+  'POST /api/admin/deviceos/releases/:releaseId/approve', 'POST /api/admin/deviceos/deployments', 'POST /api/admin/deviceos/deployments/:campaignId/pause', 'POST /api/admin/deviceos/deployments/:campaignId/resume',
+]
+
+test('each privileged write is classified, and the sensitive ones demand a fresh code', { skip: !enabled }, async () => {
+  const user = await admin()
+  const { accessToken } = await enrol(user.email!)
+  await prisma.session.updateMany({ where: { userId: user.id }, data: { mfaVerifiedAt: new Date(Date.now() - 11 * 60_000) } })
+  await app.ready()
+  const missing: string[] = []
+  for (const route of sensitive) {
+    const [method, path] = route.split(' ') as ['POST', string]
+    assert.ok(app.hasRoute({ method, url: path }), `no such route: ${route}`)
+    if (path.startsWith('/api/hr/')) continue // exercised with an HR session above
+    const reply = await app.inject({ method, url: path.replace(/:[A-Za-z]+/g, randomUUID()), payload: {}, headers: { authorization: `Bearer ${accessToken}` } })
+    if (reply.json().error?.code !== 'MFA_REAUTH_REQUIRED') missing.push(route)
+  }
+  assert.deepEqual(missing, [])
+  for (const route of routine) {
+    const [method, path] = route.split(' ') as ['POST', string]
+    assert.ok(app.hasRoute({ method, url: path }), `no such route: ${route}`)
+  }
+  // Routes printed by the server but not classified above.
+  const tree = app.printRoutes({ commonPrefix: false })
+  const stack: string[] = [], unclassified: string[] = []
+  for (const line of tree.split('\n')) {
+    const match = line.match(/^([│ ]*)[├└]── (\S*) ?(?:\(([A-Z, ]+)\))?/)
+    if (!match) continue
+    const depth = match[1]!.length / 4
+    stack.length = depth; stack.push(match[2]!)
+    const url = stack.join('')
+    if (!url.startsWith('/api/admin/')) continue
+    for (const method of (match[3] ?? '').split(', ').filter((m) => m && !['GET', 'HEAD', 'OPTIONS'].includes(m)))
+      if (![...routine, ...sensitive].includes(`${method} ${url}`)) unclassified.push(`${method} ${url}`)
+  }
+  assert.deepEqual(unclassified, [])
 })

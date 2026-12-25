@@ -22,11 +22,15 @@ export async function authenticate(request: FastifyRequest): Promise<AuthContext
     const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] })
     if (!payload.sub) throw unauthorized()
     const auth = { userId: String(payload.sub), role: String(payload.role ?? 'DRIVER'), driverId: payload.driverId ? String(payload.driverId) : undefined }
-    if (!adminRoles.includes(auth.role)) return auth
+    const privileged = adminRoles.includes(auth.role) || auth.role === 'HR'
+    // Every token that names a session dies with it, whatever the role.
+    if (!privileged && typeof payload.sid !== 'string') return auth
     const session = typeof payload.sid === 'string'
       ? await prisma.session.findFirst({ where: { id: payload.sid, userId: auth.userId, revokedAt: null, expiresAt: { gt: new Date() } }, select: { mfaVerifiedAt: true } })
       : null
-    if (!session?.mfaVerifiedAt) throw unauthorized('Administrator session has expired')
+    if (!session) throw unauthorized('Session has expired')
+    if (!privileged) return auth
+    if (!session.mfaVerifiedAt) throw unauthorized('Administrator session has expired')
     return { ...auth, mfaVerifiedAt: session.mfaVerifiedAt }
   } catch { throw unauthorized('Invalid or expired access token') }
 }

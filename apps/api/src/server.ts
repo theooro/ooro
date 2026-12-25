@@ -38,8 +38,8 @@ import { getDisplayConnectivity, isVerifiedCurrentPlayback } from './domain/disp
 import { pairingStateAfterAdminRecoveryRequest, pairingStateAfterAuthenticatedHeartbeat } from './domain/display-pairing-state.js'
 import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand } from './domain/display-command.js'
 import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay } from './domain/proof-policy.js'
-import { completeMfaChallenge, mfaFreshMillis, resetAdminMfa, startMfaChallenge, stepUpMfa } from './domain/admin-mfa.js'
-import { adminRoles, isAdminRole, deviceOsDeploymentRoles, deviceOsReleaseRoles, deviceOsWriteRoles } from './domain/admin-auth.js'
+import { completeMfaChallenge, mfaFreshMillis, resetAdminMfa, startMfaChallenge, stepUpMfa, unlockEnrollment } from './domain/admin-mfa.js'
+import { adminRoles, isAdminRole, requiresMfa, deviceOsDeploymentRoles, deviceOsReleaseRoles, deviceOsWriteRoles } from './domain/admin-auth.js'
 import { asDeviceOsJson } from './domain/deviceos-http.js'
 import { assertApprovedScreenPlayerRelease, assertHttpsDownloadUrl, assertSigningCertificateContinuity, decodeApkBase64, inspectApk } from './domain/apk-release.js'
 import { deviceOsStorage, parseDeviceOsRange, sliceDeviceOsContent, verifyLocalDownloadSignature } from './domain/deviceos-storage.js'
@@ -669,17 +669,23 @@ app.post('/api/auth/admin/login', async (request, reply) => {
   }
 })
 
+app.post('/api/auth/admin/mfa/enroll', async (request, reply) => {
+  reply.header('Cache-Control', 'no-store')
+  const input = bodyOf(request, z.object({ challengeToken: z.string().min(32).max(128), enrollmentCode: z.string().min(16).max(24) }).strict())
+  return ok(request, await unlockEnrollment(input.challengeToken, input.enrollmentCode, request.id), reply)
+})
+
 app.post('/api/auth/admin/mfa/verify', async (request, reply) => {
   const input = bodyOf(request, z.object({ challengeToken: z.string().min(32).max(128), code: z.string().min(6).max(16) }).strict())
   const { user, recoveryCodes } = await completeMfaChallenge(input.challengeToken, input.code, request.id)
-  if (!isAdminRole(user.role)) throw unauthorized('Invalid email or password')
+  if (user.role === 'HR' && !(await prisma.hiringHrGrant.findFirst({ where: { userId: user.id, revokedAt: null }, select: { id: true } }))) throw unauthorized('Invalid email or password')
   const tokens = await issueTokens(user.id, user.role, undefined, { userAgent: request.headers['user-agent'], ipAddress: request.ip, mfaVerifiedAt: new Date() })
   return ok(request, { ...tokens, recoveryCodes, user: { id: user.id, email: user.email, role: user.role, name: user.name } }, reply)
 })
 
 app.post('/api/auth/admin/mfa/step-up', async (request, reply) => {
   const auth = await requireAuth(request)
-  if (!isAdminRole(auth.role) || !auth.sessionId) throw forbidden()
+  if (!requiresMfa(auth.role) || !auth.sessionId) throw forbidden()
   const { code } = bodyOf(request, z.object({ code: z.string().length(6) }).strict())
   await stepUpMfa(auth.userId, auth.role, auth.sessionId, code, request.id)
   return ok(request, { verified: true }, reply)
@@ -690,19 +696,22 @@ app.post('/api/admin/users/:id/mfa-reset', async (request, reply) => {
   const { id } = z.object({ id: z.string().uuid() }).parse(request.params)
   if (id === actor.userId) throw new ApiError('MFA_SELF_RESET', 'Another Super Admin must reset your MFA, or use a recovery code.', 409)
   const target = await prisma.user.findUnique({ where: { id }, select: { role: true } })
-  if (!target || !isAdminRole(target.role)) throw notFound('Administrator not found')
-  await resetAdminMfa(id, actor, request.id)
-  return ok(request, { reset: true }, reply)
+  if (!target || !requiresMfa(target.role)) throw notFound('Administrator not found')
+  reply.header('Cache-Control', 'no-store')
+  return ok(request, { reset: true, ...(await resetAdminMfa(id, actor, request.id)) }, reply)
 })
 
-// Screen control, device releases, layout publication and administrator accounts
-// need a second-factor check from the last ten minutes.
-const sensitiveRoute = /^\/api\/admin\/(users|hiring\/hr-access|displays|deviceos|v1\/(brightness|access|radius)|layout-studio\/:layoutId\/(assign|publish|rollback|archive))(\/|$)/
+// Screen control, device releases, layout publication, credentials, driver
+// identity and payout decisions, and administrator accounts need a second-factor
+// check from the last ten minutes. admin-mfa.integration.test.ts classifies every write.
+const sensitiveRoute = /^\/api\/(admin\/(users|hiring\/hr-access|displays|deviceos|drivers|documents|network|v1\/(brightness|access|radius|location-grants)|partners(?!\/(submissions|webhooks))|layout-studio\/:layoutId\/(assign|publish|rollback|archive))(\/|$)|displays\/(pairing-code$|:displayId\/recovery-code\/))/
 app.addHook('preHandler', async (request) => {
-  if (['GET', 'HEAD', 'OPTIONS'].includes(request.method) || !sensitiveRoute.test(request.routeOptions.url ?? '')) return
+  const url = request.routeOptions.url ?? ''
+  const deletesApplicant = request.method === 'DELETE' && url === '/api/hr/applications/:id'
+  if (['GET', 'HEAD', 'OPTIONS'].includes(request.method) || (!sensitiveRoute.test(url) && !deletesApplicant)) return
   const auth = await authenticate(request).catch(() => null) // the route itself rejects anonymous callers
-  if (!auth?.sessionId || !isAdminRole(auth.role)) return
-  const session = await prisma.session.findUnique({ where: { id: auth.sessionId }, select: { mfaVerifiedAt: true } })
+  if (!auth?.sessionId || !requiresMfa(auth.role)) return
+  const session = await prisma.session.findFirst({ where: { id: auth.sessionId }, select: { mfaVerifiedAt: true } })
   if (!session?.mfaVerifiedAt || Date.now() - session.mfaVerifiedAt.getTime() > mfaFreshMillis)
     throw new ApiError('MFA_REAUTH_REQUIRED', 'Enter your authenticator code to continue.', 403)
 })
@@ -721,8 +730,7 @@ app.post('/api/auth/hr/login', async (request, reply) => {
       throw unauthorized('Invalid email or password')
     }
     await Promise.all([resetAdminLoginFailures(user.id), clearAdminLoginRateLimit(email)])
-    const tokens = await issueTokens(user.id, user.role, undefined, { userAgent: request.headers['user-agent'], ipAddress: request.ip })
-    return ok(request, { ...tokens, user: { id: user.id, email: user.email, role: user.role, name: user.name } }, reply)
+    return ok(request, await startMfaChallenge(user), reply)
   } catch (error) { throw authStoreError(error) }
 })
 
@@ -753,7 +761,7 @@ app.post('/api/auth/admin/reset-password', async (request, reply) => {
 app.post('/api/auth/refresh', async (request, reply) => {
   const { refreshToken } = bodyOf(request, z.object({ refreshToken: z.string().min(20) }))
   const session = await prisma.session.findUnique({ where: { refreshTokenHash: hashSecret(refreshToken) }, include: { user: { include: { driver: true } } } })
-  if (!session || session.revokedAt || session.expiresAt <= new Date() || session.user.accountStatus !== 'ACTIVE' || (isAdminRole(session.user.role) && !session.mfaVerifiedAt)) throw new ApiError('INVALID_SESSION', 'Refresh session is invalid', 401)
+  if (!session || session.revokedAt || session.expiresAt <= new Date() || session.user.accountStatus !== 'ACTIVE' || (requiresMfa(session.user.role) && !session.mfaVerifiedAt)) throw new ApiError('INVALID_SESSION', 'Refresh session is invalid', 401)
   const tokens = await prisma.$transaction(async tx => {
     const claimed = await tx.session.updateMany({ where: { id: session.id, revokedAt: null, expiresAt: { gt: new Date() } }, data: { revokedAt: new Date() } })
     if (claimed.count !== 1) throw new ApiError('INVALID_SESSION', 'Refresh session is invalid', 401)

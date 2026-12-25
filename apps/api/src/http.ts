@@ -5,7 +5,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { config } from './config.js'
 import { prisma } from './prisma.js'
 import { forbidden, unauthorized } from './errors.js'
-import { canAdmin, isAdminRole, type AdminPermission } from './domain/admin-auth.js'
+import { canAdmin, requiresMfa, type AdminPermission } from './domain/admin-auth.js'
 
 const secret = new TextEncoder().encode(config.jwtSecret)
 export type AuthContext = { userId: string; role: string; driverId?: string; displayId?: string; sessionId?: string }
@@ -36,10 +36,10 @@ export async function authenticate(request: FastifyRequest): Promise<AuthContext
         select: { id: true, mfaVerifiedAt: true },
       })
       if (!active) throw unauthorized('Session has expired')
-      // An administrator session exists only after a second factor. This also covers
-      // sessions from before MFA and admin accounts signing in by phone OTP.
-      if (isAdminRole(role) && !active.mfaVerifiedAt) throw unauthorized('Administrator session has expired')
-    } else if (['ADMIN', 'SUPER_ADMIN', 'OPERATIONS', 'SUPPORT', 'FINANCE'].includes(role)) {
+      // A privileged session exists only after a second factor. This also covers
+      // sessions from before MFA and privileged accounts signing in by phone OTP.
+      if (requiresMfa(role) && !active.mfaVerifiedAt) throw unauthorized('Administrator session has expired')
+    } else if (requiresMfa(role)) {
       throw unauthorized('Administrator session has expired')
     }
     return { userId: String(verified.payload.sub), role, driverId: verified.payload.driverId ? String(verified.payload.driverId) : undefined, sessionId: typeof verified.payload.sid === 'string' ? verified.payload.sid : undefined }
@@ -53,7 +53,7 @@ async function verifyCurrentUser(auth: AuthContext) {
 }
 export async function requireAuth(request: FastifyRequest) {
   const auth = await authenticate(request)
-  return ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS', 'SUPPORT', 'FINANCE'].includes(auth.role) ? verifyCurrentUser(auth) : auth
+  return requiresMfa(auth.role) ? verifyCurrentUser(auth) : auth
 }
 export async function requireRoles(request: FastifyRequest, roles: string[]) {
   const auth = await authenticate(request)

@@ -10,6 +10,11 @@ export function isAdminRole(role: string | null | undefined) {
   return role !== undefined && role !== null && adminRoles.includes(role)
 }
 
+/** Accounts that never get a session without a second factor. */
+export function requiresMfa(role: string | null | undefined) {
+  return isAdminRole(role) || role === 'HR'
+}
+
 export function canWriteDeviceOs(role: string | null | undefined) {
   return role !== undefined && role !== null && deviceOsWriteRoles.includes(role)
 }

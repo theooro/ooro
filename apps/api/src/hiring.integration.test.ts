@@ -6,6 +6,7 @@ import { prisma } from './prisma.js'
 import { issueTokens } from './http.js'
 import { privateDocumentStorage } from './domain/document-storage.js'
 import { hashPassword } from './domain/admin-password-auth.js'
+import { signInWithEnrollment } from './test-support/mfa.js'
 
 const enabled = process.env.OORO_HIRING_INTEGRATION_TESTS === 'true'
 
@@ -86,7 +87,7 @@ test('HR access is explicitly provisioned, isolated from Admin APIs, and revocab
 
     const granted = await app.inject({ method: 'POST', url: `/api/admin/hiring/hr-access/${hrCandidate.id}`, headers: { authorization: `Bearer ${superTokens.accessToken}` } })
     assert.equal(granted.statusCode, 201, granted.body)
-    const login = await app.inject({ method: 'POST', url: '/api/auth/hr/login', payload: { email: hrCandidate.email, password: 'synthetic test password 123' } })
+    const login = await signInWithEnrollment(hrCandidate.email, 'synthetic test password 123', '/api/auth/hr/login')
     assert.equal(login.statusCode, 200, login.body)
     const hrSession = await app.inject({ method: 'GET', url: '/api/auth/hr/session', headers: { authorization: `Bearer ${login.json().data.accessToken}` } })
     assert.equal(hrSession.statusCode, 200)

@@ -1,3 +1,4 @@
+import { approveEnrollment } from "../e2e/admin-mfa";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { hashPassword } from "../../apps/api/src/domain/admin-password-auth";
@@ -34,11 +35,12 @@ export async function loginStaff(context: BrowserContext, role = "SUPER_ADMIN") 
   }
   const response = await context.request.post(origin + (role === "HR" ? "/api/auth/hr/login" : "/api/auth/admin/login"), { headers: { origin }, data: { email: user.email, password } });
   expect(response.status(), await response.text()).toBe(200);
-  if (role !== "HR") {
-    const { challengeToken, secret } = (await response.json()).data;
-    const verified = await context.request.post(origin + "/api/auth/admin/mfa", { headers: { origin }, data: { challengeToken, code: totpCode(secret, Math.floor(Date.now() / 30_000)) } });
-    expect(verified.status(), await verified.text()).toBe(200);
-  }
+  const { challengeToken } = (await response.json()).data;
+  const unlocked = await context.request.post(origin + "/api/auth/admin/mfa/enroll", { headers: { origin }, data: { challengeToken, enrollmentCode: await approveEnrollment(user.email!) } });
+  expect(unlocked.status(), await unlocked.text()).toBe(200);
+  const { secret } = (await unlocked.json()).data;
+  const verified = await context.request.post(origin + "/api/auth/admin/mfa", { headers: { origin }, data: { challengeToken, code: totpCode(secret, Math.floor(Date.now() / 30_000)) } });
+  expect(verified.status(), await verified.text()).toBe(200);
   return user;
 }
 export const applications: Record<string, Record<string, unknown>> = {
