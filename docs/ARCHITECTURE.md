@@ -197,9 +197,20 @@ Document malware scanning uses a private ClamAV (`ops/staging-clamav/docker-comp
 5. Smoke test: `BASE_URL=… API_URL=… scripts/release/staging-smoke.sh` (set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_MFA_CODE` and `SMOKE_REQUIRE_ADMIN=true` in a protected shell for admin checks).
 6. Production only after staging acceptance and explicit authorization.
 
-For radius permit migrations, stop new permits and drain holds first. The guest order decimal migration widens integer columns; do not reverse it. The previous release can still read those columns, but silently drops paise (1179998.82 reads as 1179998): once an order has a fractional amount, do not roll the API back without checking affected orders.
+For radius permit migrations, stop new permits and drain holds first. The guest order decimal migration widens integer columns; do not reverse it.
 
-**Rehearsal, 25 December 2026, local synthetic data only.** From the schema before `20261225120000`, with minimum, maximum 32-bit and ordinary amounts: the four later migrations applied, amounts were unchanged, the schema matched `schema.prisma`, a `pg_dump` taken before the upgrade restored intact, and a client generated from the previous release read the upgraded tables. **Still required:** the same on a clone of staging data.
+**Guest order amounts and the rollback floor.** `20261228090000_guest_order_amount_column_names` renames `subtotal`, `tax`, `total` and `refundAmount`. A release that reads them as integers, and would silently drop paise, now fails with "column does not exist" instead. So:
+
+- Stop the old API before migrating; while both run, the old one cannot serve guest orders.
+- The oldest safe rollback target is the first release that contains this migration.
+- If something older must run anyway, guest orders stay unavailable on it. Restore the old names only after this returns 0, inside a maintenance window, and rename forward again before redeploying:
+
+```sql
+SELECT count(*) FROM "GuestCampaignOrder"
+WHERE "subtotalAmount" % 1 <> 0 OR "taxAmount" % 1 <> 0 OR "totalAmount" % 1 <> 0 OR coalesce("refundedAmount", 0) % 1 <> 0;
+```
+
+**Rehearsal, 25 December 2026, local synthetic data only.** From the schema before `20261225120000`, with zero, maximum 32-bit and ordinary amounts and live sessions: every later migration applied, amounts were unchanged, the schema matched `schema.prisma`, privileged sessions were revoked and a driver session kept, a `pg_dump` taken before the upgrade restored identically, and a client generated from the previous release was refused on both read and write of the renamed columns. **Still required:** the same on a clone of staging data.
 
 **Rollback.** Redeploy the last known-good image; do not rebuild a moving branch. Leave additive migrations in place. For an incompatible change, restore the backup to a separate database, verify it, then plan the data move. Do not edit `_prisma_migrations`. For Android, pause the rollout and ship a higher version code with the same signer; never uninstall or clear data.
 

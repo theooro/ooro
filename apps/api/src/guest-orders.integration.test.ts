@@ -9,7 +9,7 @@ import { findGuestOrder } from './domain/guest-orders.js'
 import { receiptPdf } from './domain/receipt.js'
 
 const databaseUrl = process.env.DATABASE_URL ?? ''
-const enabled = process.env.OORO_GUEST_ORDER_TESTS === 'true' && /^postgresql:\/\/[^@/]+@127\.0\.0\.1:55449\/ooro_arch_test(?:\?|$)/.test(databaseUrl)
+const enabled = process.env.OORO_GUEST_ORDER_TESTS === 'true' && /^postgresql:\/\/[^@/]+@127\.0\.0\.1:(55449|55432)\/ooro_arch_test(?:\?|$)/.test(databaseUrl)
 const input = { packageId: 'TPT_30D_4H_5', name: 'Test Customer', email: 'guest-order-test@example.test', phone: '9876543210', businessName: 'Test Business', campaignNotes: 'Synthetic test only' }
 
 test('payment-free guest campaign request persists, retries idempotently, and rejects invalid requests', { skip: !enabled }, async () => {
@@ -165,4 +165,11 @@ test('fractional historical amounts survive PostgreSQL reads and receipt renderi
     assert.ok(receiptPdf(order!).toString().includes(`INR ${expected}`))
   }
   await prisma.guestCampaignOrder.deleteMany({ where: { id: { in: rows.map((row) => row.id) } } })
+})
+
+test('a release that reads money as integers fails instead of truncating paise', { skip: !enabled }, async () => {
+  // Releases before the decimal columns declare these four names as Int.
+  for (const column of ['subtotal', 'tax', 'total', 'refundAmount'])
+    await assert.rejects(prisma.$queryRawUnsafe(`SELECT "${column}" FROM "GuestCampaignOrder" LIMIT 1`), /does not exist/, column)
+  await prisma.$disconnect()
 })
