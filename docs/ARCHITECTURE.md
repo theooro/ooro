@@ -184,7 +184,9 @@ Document malware scanning uses a private ClamAV (`ops/staging-clamav/docker-comp
 5. Smoke test: `BASE_URL=… API_URL=… scripts/release/staging-smoke.sh` (set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_MFA_CODE` and `SMOKE_REQUIRE_ADMIN=true` in a protected shell for admin checks).
 6. Production only after staging acceptance and explicit authorization.
 
-For radius permit migrations, stop new permits and drain holds first. The guest order decimal migration widens integer columns; do not reverse it.
+For radius permit migrations, stop new permits and drain holds first. The guest order decimal migration widens integer columns; do not reverse it. The previous release can still read those columns, but silently drops paise (1179998.82 reads as 1179998): once an order has a fractional amount, do not roll the API back without checking affected orders.
+
+**Rehearsal, 25 December 2026, local synthetic data only.** From the schema before `20261225120000`, with minimum, maximum 32-bit and ordinary amounts: the four later migrations applied, amounts were unchanged, the schema matched `schema.prisma`, a `pg_dump` taken before the upgrade restored intact, and a client generated from the previous release read the upgraded tables. **Still required:** the same on a clone of staging data.
 
 **Rollback.** Redeploy the last known-good image; do not rebuild a moving branch. Leave additive migrations in place. For an incompatible change, restore the backup to a separate database, verify it, then plan the data move. Do not edit `_prisma_migrations`. For Android, pause the rollout and ship a higher version code with the same signer; never uninstall or clear data.
 
@@ -208,6 +210,28 @@ pnpm --filter @ooro/api admin:password-setup # optional ADMIN_PASSWORD_SETUP_EMA
 Release builds of Screen Player and the DeviceOS agent require `OORO_ANDROID_SIGNING_STORE_FILE`, `_KEY_ALIAS`, `_STORE_PASSWORD` and `_KEY_PASSWORD`. Use the exact signer already on fleet devices; do not create a new keystore. Check with `apksigner verify --print-certs`. A signer mismatch blocks the update. The approved production signer has not been confirmed.
 
 Never run `connectedDebugAndroidTest` with physical boards attached; use `apps/screen-android/scripts/connected-test-safe.py` against one disposable emulator. Device Owner is provisioned on a factory-reset test board with `adb shell dpm set-device-owner com.ooro.screenplayer/.kiosk.OoroDeviceAdminReceiver`.
+
+## H616 acceptance checklist
+
+Run on the actual H616 hardware against staging, with release-signed builds, before the 100-screen rollout. Record box model, Android version, build numbers and date with each result. "Automated" says what the test suites cover; it is **not** evidence about hardware.
+
+| Area | Steps | Pass when | Automated | Physical result |
+|---|---|---|---|---|
+| Screen pairing | Pair a factory-fresh player with a screen recovery code; re-pair the same box after clearing app data | One screen record, `PAIRED`, heartbeat within 1 minute | API | Not run |
+| Device authorization | Unpair from admin while online, then while offline; try a revoked code | Removal pending until the player confirms; playback stops; revoked code refused | API | Not run |
+| Media playback | Run image and video creatives in every assigned preset for 8 hours | No black frames, crashes or thermal throttling | Player unit tests only | Not run |
+| Offline playback | Disconnect the network during playback; separately, reboot while offline | Plays only within the server grant (15-minute lease), then stops; no playback after an offline reboot until reauthorized | Player unit tests | Not run |
+| Network recovery | Drop and restore Wi-Fi and mobile data, including a captive portal | Manifest and heartbeat resume without touching the box | Partial | Not run |
+| GPS | Drive a known route; deny, then restore, location permission | Fresh fixes with stated accuracy; missing location shown as missing | API | Not run |
+| Radius campaigns | With `OORO_RADIUS_POLICY` set on staging, enter and leave a test radius | Delivery and charge only inside, once per completed play | API | Not run |
+| Remote layouts | Assign, publish and roll back a layout while playing | Applied without restart; rollback restores the previous revision | API and browser | Not run |
+| Brightness control | Calibrate `dim-floor-N`; run an admin window and a driver dim; measure the panel with a light meter | Visible change on the physical panel, never below the floor, schedule restored | API only; panel effect untested | Not run |
+| Restart recovery | Cut power during playback and during a download | Boots into the player, cache passes checksum, no partial file plays | Player unit tests | Not run |
+| Proof of play | Compare a video recording of the screen with reported proof, including offline queueing | Every counted play happened, once | API | Not run |
+| OTA updates | Canary one box through DeviceOS with a higher version code; then a wrong-certificate APK | Update installs (may need on-device confirmation); bad APK refused | API and agent unit tests | Not run |
+| Driver switching | Pair by driver code, start a shift, hand over to a relief driver, end duty | Only the current shift holder can dim; old shift refused | API and app unit tests | Not run |
+
+Start with one box, then ten for at least 72 hours, before scaling.
 
 ## Monitoring and incidents
 
