@@ -14,7 +14,7 @@ test("redesigned homepage preserves the existing footer information and destinat
     ["About OORO", "/about"], ["Careers — 2 internships", "/careers"], ["Campaign enquiries", "/advertise"],
   ];
   for (const [name, href] of links) await expect(footer.getByRole("link", { name, exact: true })).toHaveAttribute("href", href);
-  await expect(footer.locator('img[src*="ooro-mark.svg"]')).toBeVisible();
+  await expect(footer.locator('img[src*="ooro-logo.png"]')).toBeVisible();
 });
 
 test("shared font fallback and honest campaign disclosures remain intact", async ({ page }) => {
