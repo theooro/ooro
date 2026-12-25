@@ -1,50 +1,101 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { EmptyState, ErrorState, LoadingSkeleton, SectionCard, StatusBadge } from "@/components/app/app-ui";
+import { readLayoutResponse, screenDeliveryState, type LayoutAssignmentRow, type ScreenDeliveryState } from "@/lib/admin/layout-studio-model";
 
-type Assignment = { id: string; state: string; revision: { revision: number }; display: { id: string; name: string }; compatibility: { status?: string; acknowledgedAt?: string; errorCode?: string } };
-export function LayoutDeliveryControl({ layoutId, versions, canPublish }: { layoutId: string; versions: Array<{id:string;revision:number}>; canPublish: boolean }) {
-  const [target, setTarget] = useState("");
-  const [vehicles, setVehicles] = useState(false);
+type Assignment = LayoutAssignmentRow & { id: string; display: { id: string }; compatibility: { status?: string; acknowledgedAt?: string; errorCode?: string } };
+type Screen = { id: string; name: string; registrationNumber: string | null; city: string | null; appVersion: string | null; lastHeartbeatAt: string | null; connectivity: string; unmet: Array<{ code: string; label: string }>; current: { layoutId: string; layoutName: string; revision: number; status: string } | null };
+type Data = { liveAssignmentEnabled: boolean; truncated: boolean; screens: Screen[]; assignments: Assignment[] };
+const stateLabel: Record<ScreenDeliveryState, string> = { INCOMPATIBLE: "Incompatible", READY: "Compatible", PENDING: "Pending", APPLIED: "Applied", FAILED: "Failed", ROLLED_BACK: "Rolled back", REPLACED: "Replaced" };
+const control = "min-h-11 min-w-0 rounded-lg border border-neutral-300 bg-white px-3 text-sm disabled:opacity-40";
+
+export function LayoutDeliveryControl({ layoutId, versions, canPublish }: { layoutId: string; versions: Array<{ id: string; revision: number }>; canPublish: boolean }) {
+  const [data, setData] = useState<Data | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("ALL");
   const [revision, setRevision] = useState("");
-  const [rows, setRows] = useState<Assignment[]>([]);
-  const [enabled, setEnabled] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let live = true;
-    async function refresh() {
-      try {
-        const [catalog, response] = await Promise.all([fetch('/api/admin/layout-studio', {cache:'no-store'}), fetch(`/api/admin/layout-studio/${layoutId}/assignments`, {cache:'no-store'})]);
-        if (!response.ok || !catalog.ok) throw new Error('Layout synchronization status unavailable');
-        const [c, r] = await Promise.all([catalog.json(), response.json()]);
-        if (live) { setEnabled(c.data.liveAssignmentEnabled === true); setRows(r.data.assignments); }
-      } catch { if (live) setMessage('Layout synchronization status unavailable'); }
-    }
-    void refresh(); const timer = window.setInterval(() => void refresh(), 10000);
-    return () => { live = false; window.clearInterval(timer); };
-  }, [layoutId]);
-  async function assign() {
-    setBusy(true);
+
+  const refresh = useCallback(async () => {
     try {
-      const ids = [...new Set(target.split(',').map(v=>v.trim()).filter(Boolean))];
-      const response = await fetch(`/api/admin/layout-studio/${layoutId}/assign`, {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({revisionId:revision || versions[0]?.id, [vehicles?'vehicleIds':'displayIds']:ids})});
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error?.message || 'Layout assignment failed');
-      setMessage(`Revision queued for ${result.data.assignments.length} screen(s). Awaiting device acknowledgement.`);
-      const status = await fetch(`/api/admin/layout-studio/${layoutId}/assignments`,{cache:'no-store'});
-      if (status.ok) setRows((await status.json()).data.assignments);
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'Layout assignment failed'); }
+      const [screens, history] = await Promise.all([
+        fetch("/api/admin/layout-studio/screens", { cache: "no-store" }).then(response => readLayoutResponse<Omit<Data, "assignments">>(response)),
+        fetch(`/api/admin/layout-studio/${layoutId}/assignments`, { cache: "no-store" }).then(response => readLayoutResponse<{ assignments: Assignment[] }>(response)),
+      ]);
+      if (!Array.isArray(screens.data.screens) || !Array.isArray(history.data.assignments)) throw new Error("Invalid screen synchronization response.");
+      setData({ ...screens.data, assignments: history.data.assignments }); setLoadError("");
+    } catch (error) { setLoadError(error instanceof Error ? error.message : "Screen synchronization status unavailable."); }
+  }, [layoutId]);
+  useEffect(() => {
+    // Arriving from a screen's detail page preselects that screen.
+    const requested = new URLSearchParams(window.location.search).get("screenId");
+    if (requested) setSelected([requested]);
+    void refresh(); const timer = window.setInterval(() => void refresh(), 10000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  const screens = (data?.screens ?? []).map(screen => {
+    const history = data!.assignments.filter(row => row.display.id === screen.id);
+    const desired = history.find(row => row.state === "ACTIVE");
+    const applied = history.find(row => row.compatibility.status === "APPLIED");
+    return { ...screen, desired, applied, delivery: screenDeliveryState(screen.unmet, history) };
+  });
+  const assignable = canPublish && data?.liveAssignmentEnabled === true;
+  const chosen = screens.filter(screen => selected.includes(screen.id) && !screen.unmet.length).map(screen => screen.id);
+  const needle = search.trim().toLowerCase();
+  const shown = screens.filter(screen => (!needle || `${screen.name} ${screen.registrationNumber ?? ""} ${screen.city ?? ""}`.toLowerCase().includes(needle))
+    && (filter === "ALL" || (filter === "COMPATIBLE" && !screen.unmet.length) || (filter === "INCOMPATIBLE" && screen.unmet.length > 0) || (filter === "ASSIGNED" && screen.desired)))
+    .sort((a, b) => Number(Boolean(b.desired)) - Number(Boolean(a.desired)) || a.unmet.length - b.unmet.length);
+  const target = versions.find(version => version.id === revision) ?? versions[0];
+
+  async function assign() {
+    if (!target || !window.confirm(`Assign revision ${target.revision} to ${chosen.length} screen(s)? It replaces their current layout assignment.`)) return;
+    setBusy(true); setMessage("");
+    try {
+      const response = await fetch(`/api/admin/layout-studio/${layoutId}/assign`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ revisionId: target.id, displayIds: chosen }) });
+      const result = await readLayoutResponse<{ assignments: unknown[] }>(response);
+      setMessage(`Revision queued for ${result.data.assignments.length} screen(s). Each stays Pending until the device acknowledges it.`);
+      setSelected([]); await refresh();
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Layout assignment failed."); }
     finally { setBusy(false); }
   }
-  const displays = [...new Set(rows.map(r=>r.display.id))];
-  return <section aria-label="Live layout delivery" className="mt-4 space-y-3 border-t border-white/10 pt-4 text-xs">
-    <h3>Screen synchronization</h3>
-    {!enabled && <p>Live assignments require environment activation.</p>}
-    <label className="block">Target IDs (comma separated)<input aria-label="Layout target IDs" className="mt-1 w-full rounded bg-black p-2" value={target} onChange={e=>setTarget(e.target.value)}/></label>
-    <label className="block"><input type="checkbox" checked={vehicles} onChange={e=>setVehicles(e.target.checked)}/> Target vehicle group</label>
-    <label className="block">Published revision<select aria-label="Delivery revision" className="mt-1 w-full bg-black p-2" value={revision || versions[0]?.id || ''} onChange={e=>setRevision(e.target.value)}>{versions.map(v=><option key={v.id} value={v.id}>Revision {v.revision}</option>)}</select></label>
-    <button disabled={!canPublish || !enabled || busy || !target.trim() || !versions.length} onClick={()=>void assign()} className="rounded border border-white/20 px-3 py-2 disabled:opacity-40">Apply selected revision / rollback</button>
-    <p role="status">{message}</p>
-    {displays.map(id=>{const history=rows.filter(r=>r.display.id===id); const desired=history.find(r=>r.state==='ACTIVE'); const applied=history.find(r=>r.compatibility.status==='APPLIED'); return <div key={id} className="rounded border border-white/10 p-2"><p>{history[0].display.name}</p><p>Desired: {desired?.revision.revision ?? 'none'} · Applied: {applied?.revision.revision ?? 'unreported'}</p><p>{desired?.compatibility.status ?? 'REVOKED'} {desired?.compatibility.errorCode ?? ''}</p><p>Last acknowledgement: {desired?.compatibility.acknowledgedAt ?? 'pending'}</p></div>;})}
+
+  return <section aria-label="Live layout delivery" className="space-y-3 border-t border-neutral-200 p-3 sm:p-5">
+    <SectionCard title="Screen synchronization" description="Pick compatible screens, assign a published revision, then wait for each device to acknowledge it. To roll back, assign an earlier revision.">
+      <div className="space-y-3 text-sm">
+        {data && !data.liveAssignmentEnabled && <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">Live assignment is switched off. An operator must set OORO_LIVE_LAYOUTS_ENABLED=true on the API service and restart it.</p>}
+        {!canPublish && <p className="rounded-lg border border-neutral-200 px-3 py-2 text-neutral-600">Only a Super Admin can assign layouts to screens.</p>}
+        {loadError && <ErrorState title="Screen status unavailable" description={loadError} onRetry={() => void refresh()}/>}
+        {!data ? !loadError && <LoadingSkeleton className="h-24 w-full"/> : !data.screens.length ? <EmptyState title="No screens yet" description="Add and pair a screen before assigning a layout."/> : <>
+          <div className="flex flex-wrap gap-2">
+            <input aria-label="Search screens" placeholder="Search name, vehicle or city" value={search} onChange={event => setSearch(event.target.value)} className={`${control} flex-1 basis-56`}/>
+            <select aria-label="Screen filter" value={filter} onChange={event => setFilter(event.target.value)} className={control}><option value="ALL">All screens</option><option value="COMPATIBLE">Compatible</option><option value="INCOMPATIBLE">Incompatible</option><option value="ASSIGNED">Assigned this layout</option></select>
+            <button type="button" disabled={!assignable} onClick={() => setSelected(shown.filter(screen => !screen.unmet.length).map(screen => screen.id).slice(0, 200))} className={control}>Select compatible shown</button>
+          </div>
+          <ul className="max-h-[480px] divide-y divide-neutral-200 overflow-y-auto rounded-lg border border-neutral-200">
+            {shown.map(screen => <li key={screen.id} className="flex gap-3 p-3">
+              <input type="checkbox" aria-label={`Select ${screen.name}`} disabled={!assignable || screen.unmet.length > 0} checked={chosen.includes(screen.id)} onChange={event => setSelected(ids => event.target.checked ? [...ids, screen.id] : ids.filter(id => id !== screen.id))} className="mt-1"/>
+              <div className="min-w-0 flex-1 break-words">
+                <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{screen.name}</span><StatusBadge tone={screen.delivery === "APPLIED" ? "yellow" : "neutral"}>{stateLabel[screen.delivery]}</StatusBadge>{screen.connectivity !== "ONLINE" && <StatusBadge>{screen.connectivity.toLowerCase()}</StatusBadge>}</div>
+                <p className="mt-1 text-xs text-neutral-500">{[screen.registrationNumber, screen.city, `player ${screen.appVersion ?? "unreported"}`, `last heartbeat ${screen.lastHeartbeatAt ? new Date(screen.lastHeartbeatAt).toLocaleString() : "never"}`].filter(Boolean).join(" · ")}</p>
+                {screen.unmet.length > 0 && <ul className="mt-1 list-disc pl-4 text-xs text-amber-800">{screen.unmet.map(item => <li key={item.code}>{item.label}</li>)}</ul>}
+                {screen.desired && <p className="mt-1 text-xs">Desired revision {screen.desired.revision.revision} · Applied {screen.applied?.revision.revision ?? "unreported"} · {screen.desired.compatibility.acknowledgedAt ? `acknowledged ${new Date(screen.desired.compatibility.acknowledgedAt).toLocaleString()}` : "awaiting acknowledgement"}{screen.desired.compatibility.errorCode ? ` · ${screen.desired.compatibility.errorCode.replaceAll("_", " ").toLowerCase()}` : ""}</p>}
+                {screen.current && screen.current.layoutId !== layoutId && <p className="mt-1 text-xs text-neutral-500">Currently assigned: {screen.current.layoutName} revision {screen.current.revision} ({screen.current.status.toLowerCase()})</p>}
+              </div>
+            </li>)}
+            {!shown.length && <li className="p-4 text-neutral-500">No screens match this search or filter.</li>}
+          </ul>
+          {data.truncated && <p className="text-xs text-neutral-500">Only the first 500 screens are listed.</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <select aria-label="Delivery revision" value={target?.id ?? ""} onChange={event => setRevision(event.target.value)} className={control}>{versions.map(version => <option key={version.id} value={version.id}>Revision {version.revision}</option>)}</select>
+            <button type="button" disabled={!assignable || busy || !chosen.length || chosen.length > 200 || !target} onClick={() => void assign()} className="min-h-11 rounded-lg bg-[#dfff00] px-4 text-sm font-semibold text-black disabled:opacity-40">{busy ? "Assigning…" : `Assign to ${chosen.length} screen(s)`}</button>
+          </div>
+        </>}
+        <p role="status" className="break-words">{message}</p>
+      </div>
+    </SectionCard>
   </section>;
 }
