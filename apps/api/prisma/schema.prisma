@@ -780,9 +780,9 @@ model GuestCampaignOrder {
   autos                  Int
   hoursPerDay            Int
   campaignDurationDays   Int
-  subtotal               Int
-  tax                    Int       @default(0)
-  total                  Int
+  subtotal               Decimal   @db.Decimal(20, 6)
+  tax                    Decimal   @default(0) @db.Decimal(20, 6)
+  total                  Decimal   @db.Decimal(20, 6)
   currency               String    @default("INR")
   status                 String    @default("CREATED")
   razorpayOrderId        String?   @unique
@@ -799,7 +799,7 @@ model GuestCampaignOrder {
   resolvedAt             DateTime?
   resolvedBy             String?
   refundReference        String?
-  refundAmount           Int?
+  refundAmount           Decimal?  @db.Decimal(20, 6)
   refundedAt             DateTime?
   refundedBy             String?
   receiptNumber          String?   @unique

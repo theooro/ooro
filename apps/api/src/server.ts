@@ -55,6 +55,8 @@ import { sendDriverEmailOtp } from './domain/transactional-email.js'
 import { normalizeIndianPhone } from './domain/phone.js'
 import { layoutDraftSchema, standardV3Draft, validateLayoutDraft, type LayoutDraft } from './domain/layout-studio.js'
 import { readTrustedDatabaseTime, trustedServerInstanceId } from './domain/trusted-server-time.js'
+import { databaseReady } from './domain/readiness.js'
+import { toMinorUnits } from './domain/money.js'
 
 const app = Fastify({ logger: true })
 const deviceOsUploadBodyLimit = Math.ceil(config.deviceOsMaxApkBytes * 4 / 3) + 1024 * 1024
@@ -177,15 +179,16 @@ const consumeDeviceRequest = async (tx: Prisma.TransactionClient, managedDeviceI
   }
 }
 
-app.get('/health', async (request, reply) => ok(request, { status: 'ok', service: 'ooro-api' }, reply))
-app.get('/api/health', async (request, reply) => ok(request, { status: 'ok', service: 'ooro-api' }, reply))
+app.get('/health', async (request, reply) => ok(request, { status: 'ok', service: 'ooro-api', liveness: 'ok' }, reply))
+app.get('/health/live', async (request, reply) => ok(request, { status: 'ok', service: 'ooro-api', liveness: 'ok' }, reply))
+app.get('/api/health', async (request, reply) => ok(request, { status: 'ok', service: 'ooro-api', liveness: 'ok' }, reply))
+app.get('/health/ready', async (request, reply) => {
+  if (!await databaseReady()) return reply.code(503).send({ data: null, error: { code: 'DATABASE_UNAVAILABLE', message: 'Database dependency unavailable' } })
+  return ok(request, { status: 'ok', service: 'ooro-api', readiness: 'ready' }, reply)
+})
 app.get('/api/health/db', async (request, reply) => {
-  try {
-    await prisma.$queryRaw`SELECT 1`
-    return ok(request, { status: 'ok', service: 'ooro-api', database: 'ok' }, reply)
-  } catch {
-    return reply.code(503).send({ data: null, error: { code: 'DATABASE_UNAVAILABLE', message: 'Database dependency unavailable' } })
-  }
+  if (!await databaseReady()) return reply.code(503).send({ data: null, error: { code: 'DATABASE_UNAVAILABLE', message: 'Database dependency unavailable' } })
+  return ok(request, { status: 'ok', service: 'ooro-api', database: 'ok' }, reply)
 })
 
 // Layout Studio V1 persists presentation contracts independently of campaign
@@ -392,32 +395,49 @@ app.get('/api/admin/campaigns/:campaignId/qr-analytics', async (request, reply) 
   return ok(request, { completedPlays, qrScans, scanRate: completedPlays === 0 ? null : (qrScans / completedPlays) * 100 }, reply)
 })
 app.get('/api/public/campaign-packages', async (request, reply) => ok(request, campaignPackages.filter((item) => item.active), reply))
-app.post('/api/public/campaign-orders', async (request, reply) => { const input = bodyOf(request, guestOrderInput); const selected = packageFor(input.packageId); if (!selected) throw new ApiError('INVALID_PACKAGE', 'This campaign package is unavailable', 422); const phone = normalizePhone(input.phone); const idempotencyKey = request.headers['idempotency-key']; if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || idempotencyKey.length < 8 || idempotencyKey.length > 128)) throw new ApiError('VALIDATION_ERROR', 'Idempotency-Key must contain 8 to 128 characters', 422); const orderNumber = `OORO-${Date.now().toString(36).toUpperCase()}-${randomSecret(3).toUpperCase()}`; const order = await createGuestOrder({ orderNumber, idempotencyKey: typeof idempotencyKey === 'string' ? idempotencyKey : undefined, name: input.name, email: input.email.toLowerCase(), phone, businessName: input.businessName, gstin: input.gstin, campaignNotes: input.campaignNotes, websiteOrInstagram: input.websiteOrInstagram, packageId: selected.id, city: selected.city, autos: selected.autos, hoursPerDay: selected.hoursPerDay, campaignDurationDays: selected.durationDays, amount: selected.amount, currency: selected.currency }); return reply.send(response(request, { orderNumber: order.orderNumber, status: order.status, razorpayOrderId: null, keyId: null, amount: order.amount * 100, currency: order.currency, name: order.name, email: order.email, phone: order.phone, paymentAvailable: false, message: 'Campaign request received. Our team will contact you to arrange next steps.' })) })
+app.post('/api/public/campaign-orders', async (request, reply) => { const input = bodyOf(request, guestOrderInput); const selected = packageFor(input.packageId); if (!selected) throw new ApiError('INVALID_PACKAGE', 'This campaign package is unavailable', 422); const phone = normalizePhone(input.phone); const idempotencyKey = request.headers['idempotency-key']; if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || idempotencyKey.length < 8 || idempotencyKey.length > 128)) throw new ApiError('VALIDATION_ERROR', 'Idempotency-Key must contain 8 to 128 characters', 422); const orderNumber = `OORO-${Date.now().toString(36).toUpperCase()}-${randomSecret(3).toUpperCase()}`; const order = await createGuestOrder({ orderNumber, idempotencyKey: typeof idempotencyKey === 'string' ? idempotencyKey : undefined, name: input.name, email: input.email.toLowerCase(), phone, businessName: input.businessName, gstin: input.gstin, campaignNotes: input.campaignNotes, websiteOrInstagram: input.websiteOrInstagram, packageId: selected.id, city: selected.city, autos: selected.autos, hoursPerDay: selected.hoursPerDay, campaignDurationDays: selected.durationDays, amount: selected.amount, currency: selected.currency }); const amountPaise = BigInt(order.amountMinor); if (amountPaise > BigInt(Number.MAX_SAFE_INTEGER)) throw new ApiError('AMOUNT_OUT_OF_RANGE', 'Campaign amount cannot be represented by the existing API contract', 422); return reply.send(response(request, { orderNumber: order.orderNumber, status: order.status, razorpayOrderId: null, keyId: null, amount: Number(amountPaise), currency: order.currency, name: order.name, email: order.email, phone: order.phone, paymentAvailable: false, message: 'Campaign request received. Our team will contact you to arrange next steps.' })) })
 app.post('/api/public/campaign-orders/verify', async () => { throw new ApiError('PAYMENT_PROCESSING_RETIRED', 'Online payment processing is no longer available.', 410) })
 app.get('/api/public/campaign-orders/:orderNumber', async (request, reply) => { const { orderNumber } = request.params as { orderNumber: string }; const accessToken = String((request.query as { accessToken?: string }).accessToken ?? request.headers['x-order-access-token'] ?? ''); const order = await findGuestOrder(orderNumber); if (!order || !accessToken || hashSecret(accessToken) !== order.receiptAccessTokenHash) throw unauthorized('Secure order access required'); return ok(request, { orderNumber: order.orderNumber, name: order.name, email: order.email, businessName: order.businessName, packageId: order.packageId, city: order.city, autos: order.autos, hoursPerDay: order.hoursPerDay, campaignDurationDays: order.campaignDurationDays, amount: order.amount, currency: order.currency, status: order.status, paymentCapturedAt: order.paymentCapturedAt, receiptNumber: order.receiptNumber, emailDeliveryStatus: order.emailDeliveryStatus }, reply) })
 app.get('/api/public/campaign-orders/:orderNumber/receipt', async (request, reply) => { const { orderNumber } = request.params as { orderNumber: string }; const accessToken = String((request.query as { accessToken?: string }).accessToken ?? request.headers['x-order-access-token'] ?? ''); const order = await findGuestOrder(orderNumber); if (!order || !accessToken || hashSecret(accessToken) !== order.receiptAccessTokenHash) throw unauthorized('Secure receipt access required'); if (order.status !== 'PAID' && order.status !== 'FULFILLED') throw new ApiError('RECEIPT_NOT_READY', 'Receipt is not available', 409); return reply.type('application/pdf').header('Content-Disposition', `attachment; filename="${order.receiptNumber ?? order.orderNumber}.pdf"`).send(receiptPdf(order)) })
 app.post('/api/webhooks/razorpay', async (request, reply) => {
   const signature = request.headers['x-razorpay-signature']
   if (typeof signature !== 'string' || !verifyWebhookSignature(String((request as any).rawBody ?? ''), signature)) throw new ApiError('INVALID_WEBHOOK_SIGNATURE', 'Webhook signature could not be verified', 400)
-  const payload = request.body as { event?: string; payload?: { payment?: { entity?: { id?: string; order_id?: string } }; order?: { entity?: { id?: string } } } }
+  const payload = request.body as { event?: string; payload?: { payment?: { entity?: { id?: string; order_id?: string; amount?: number; currency?: string } }; order?: { entity?: { id?: string; amount?: number; currency?: string } } } }
   const payment = payload.payload?.payment?.entity
-  const orderId = payment?.order_id ?? payload.payload?.order?.entity?.id
-  const eventId = String(request.headers['x-razorpay-event-id'] ?? `${payload.event}-${payment?.id ?? payload.payload?.order?.entity?.id ?? randomSecret(8)}`)
+  const providerOrder = payload.payload?.order?.entity
+  const orderId = payment?.order_id ?? providerOrder?.id
+  const eventId = String(request.headers['x-razorpay-event-id'] ?? `${payload.event}-${payment?.id ?? providerOrder?.id ?? randomSecret(8)}`)
   if (await prisma.razorpayWebhookEvent.findUnique({ where: { eventId } })) return ok(request, { received: true, duplicate: true }, reply)
+  let eventType = payload.event ?? 'unknown'
   if ((payload.event === 'payment.captured' || payload.event === 'order.paid') && orderId) {
-    const paid = await markOrderPaid(orderId, payment?.id ?? '')
-    if (paid?.order && paid.order.emailDeliveryStatus === 'PENDING') {
-      try { await updateGuestOrder(paid.order._id, { emailDeliveryStatus: await sendOrderConfirmation(paid.order) }) }
-      catch (error) { await updateGuestOrder(paid.order._id, { emailDeliveryStatus: 'FAILED', emailLastError: error instanceof Error ? error.message : 'Email failed' }) }
+    const order = await prisma.guestCampaignOrder.findUnique({ where: { razorpayOrderId: orderId } })
+    if (order) {
+      const paidAmount = payment?.amount ?? providerOrder?.amount
+      const paidCurrency = payment?.currency ?? providerOrder?.currency
+      let mismatch = !Number.isSafeInteger(paidAmount) || typeof paidCurrency !== 'string'
+      if (!mismatch) {
+        try { mismatch = BigInt(paidAmount!) !== toMinorUnits(order.total.toString(), order.currency) || paidCurrency!.toUpperCase() !== order.currency.toUpperCase() }
+        catch { mismatch = true }
+      }
+      if (mismatch) {
+        eventType = 'PAYMENT_STATUS_MISMATCH'
+        await prisma.guestCampaignOrder.updateMany({ where: { id: order.id, status: { notIn: ['PAID', 'FULFILLED'] } }, data: { status: 'PAYMENT_STATUS_MISMATCH', failureReason: 'RAZORPAY_AMOUNT_OR_CURRENCY_MISMATCH', resolutionStatus: 'OPEN' } })
+      } else {
+        const paid = await markOrderPaid(orderId, payment?.id ?? '')
+        if (paid?.order && paid.order.emailDeliveryStatus === 'PENDING') {
+          try { await updateGuestOrder(paid.order._id, { emailDeliveryStatus: await sendOrderConfirmation(paid.order) }) }
+          catch (error) { await updateGuestOrder(paid.order._id, { emailDeliveryStatus: 'FAILED', emailLastError: error instanceof Error ? error.message : 'Email failed' }) }
+        }
+      }
     }
   } else if (payload.event === 'payment.failed' && orderId) await markOrderFailed(orderId)
   try {
-    await prisma.razorpayWebhookEvent.create({ data: { eventId, eventType: payload.event ?? 'unknown', payload: (request.body ?? {}) as Prisma.InputJsonValue, processedAt: new Date() } })
+    await prisma.razorpayWebhookEvent.create({ data: { eventId, eventType, payload: (request.body ?? {}) as Prisma.InputJsonValue, processedAt: new Date() } })
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return ok(request, { received: true, duplicate: true }, reply)
     throw error
   }
-  return ok(request, { received: true, eventId }, reply)
+  return ok(request, { received: true, eventId, ...(eventType === 'PAYMENT_STATUS_MISMATCH' ? { reviewRequired: true } : {}) }, reply)
 })
 
 app.get('/api/driver/auth/config', async (request, reply) => {

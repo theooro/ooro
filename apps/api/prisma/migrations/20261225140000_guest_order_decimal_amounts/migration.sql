@@ -1,0 +1,5 @@
+ALTER TABLE "GuestCampaignOrder"
+  ALTER COLUMN "subtotal" TYPE DECIMAL(20, 6) USING "subtotal"::DECIMAL(20, 6),
+  ALTER COLUMN "tax" TYPE DECIMAL(20, 6) USING "tax"::DECIMAL(20, 6),
+  ALTER COLUMN "total" TYPE DECIMAL(20, 6) USING "total"::DECIMAL(20, 6),
+  ALTER COLUMN "refundAmount" TYPE DECIMAL(20, 6) USING "refundAmount"::DECIMAL(20, 6);

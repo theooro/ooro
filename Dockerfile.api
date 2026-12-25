@@ -37,5 +37,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl libstdc++6
 COPY --from=build /app ./
 
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD curl -fsS http://127.0.0.1:8080/health/ready >/dev/null || exit 1
 WORKDIR /app/apps/api
 CMD ["node", "dist/standalone.js"]
