@@ -3,12 +3,21 @@ import { z } from 'zod'
 import { prisma } from './prisma.js'
 import { requirePermission, response } from './http.js'
 import { revokeDriverAccess } from './assignments.js'
-import { ApiError } from './errors.js'
+import { ApiError, notFound } from './errors.js'
+import { connectivityOf, listedDisplays } from './operations.js'
 export function registerNetworkOperations(app:FastifyInstance){
  app.get('/api/admin/network',async(request,reply)=>{
   await requirePermission(request,'operations:write')
-  const [depots,routes,vehicles,drivers,screens,fleetOrganizations]=await Promise.all([prisma.depot.findMany(),prisma.route.findMany(),prisma.vehicle.findMany({select:{id:true,registrationNumber:true,type:true,city:true,area:true,depotId:true,routeId:true,driverId:true,status:true,fleetOrganizationId:true}}),prisma.driver.findMany({select:{id:true,user:{select:{name:true}}}}),prisma.display.findMany({select:{id:true,name:true,vehicleId:true,state:true,tags:true}}),prisma.organization.findMany({where:{type:'FLEET',verificationStatus:'VERIFIED'},select:{id:true,name:true},orderBy:{name:'asc'}})])
-  return reply.send(response(request,{depots,routes,vehicles,drivers,screens,fleetOrganizations}))
+  const [depots,routes,vehicles,drivers,screens,fleetOrganizations,accesses,shifts]=await Promise.all([
+   prisma.depot.findMany({orderBy:{name:'asc'}}),prisma.route.findMany({orderBy:{name:'asc'}}),
+   prisma.vehicle.findMany({select:{id:true,registrationNumber:true,type:true,city:true,area:true,depotId:true,routeId:true,driverId:true,status:true,fleetOrganizationId:true},orderBy:{registrationNumber:'asc'}}),
+   prisma.driver.findMany({select:{id:true,onboardingStatus:true,user:{select:{name:true}}}}),
+   prisma.display.findMany({where:listedDisplays,select:{id:true,name:true,vehicleId:true,state:true,tags:true,pairingStatus:true,lastHeartbeatAt:true},orderBy:{name:'asc'}}),
+   prisma.organization.findMany({where:{type:'FLEET',verificationStatus:'VERIFIED'},select:{id:true,name:true},orderBy:{name:'asc'}}),
+   prisma.driverAccess.findMany({where:{revokedAt:null},select:{driverId:true,vehicleId:true,displayId:true}}),
+   prisma.driverShift.findMany({where:{endedAt:null},select:{driverId:true,vehicleId:true,displayId:true,startedAt:true}}),
+  ])
+  return reply.send(response(request,{depots,routes,vehicles,drivers,screens:screens.map(screen=>({...screen,connectivity:connectivityOf(screen.lastHeartbeatAt)})),fleetOrganizations,accesses,shifts}))
  })
  app.post('/api/admin/network',async(request,reply)=>{
   const actor=await requirePermission(request,'operations:write')
@@ -23,7 +32,7 @@ export function registerNetworkOperations(app:FastifyInstance){
    if(input.kind==='depot'){const data={name:input.name,city:input.city};row=input.id?await tx.depot.update({where:{id:input.id},data}):await tx.depot.create({data})}
    else if(input.kind==='route'){const data={name:input.name,city:input.city,depotId:input.depotId};row=input.id?await tx.route.update({where:{id:input.id},data}):await tx.route.create({data})}
    else if(input.kind==='vehicle'){if(input.fleetOrganizationId){const fleet=await tx.organization.findFirst({where:{id:input.fleetOrganizationId,type:'FLEET',verificationStatus:'VERIFIED'},select:{id:true}});if(!fleet)throw new ApiError('FLEET_NOT_VERIFIED','Only a verified fleet organization can be assigned vehicles',422)}const data={registrationNumber:input.registrationNumber,driverId:input.driverId,type:input.type,city:input.city,area:input.area,routeId:input.routeId,depotId:input.depotId,fleetOrganizationId:input.fleetOrganizationId};if(input.id){const before=await tx.vehicle.findUnique({where:{id:input.id},select:{driverId:true}});if(before&&before.driverId!==input.driverId)await revokeDriverAccess(tx,{vehicleId:input.id},actor,request.id)}row=input.id?await tx.vehicle.update({where:{id:input.id},data}):await tx.vehicle.create({data:{...data,manufacturer:'Unspecified',model:'Unspecified',status:'ACTIVE'}})}
-   else {const before=await tx.display.findUnique({where:{id:input.id},select:{vehicleId:true}});if(before&&before.vehicleId!==input.vehicleId)await revokeDriverAccess(tx,{displayId:input.id},actor,request.id);row=await tx.display.update({where:{id:input.id},data:{vehicleId:input.vehicleId,state:input.state,tags:input.tags}});await tx.displayCommand.create({data:{displayId:input.id,commandType:'REFRESH_MANIFEST',expiresAt:null}})}
+   else {const before=await tx.display.findFirst({where:{...listedDisplays,id:input.id},select:{vehicleId:true}});if(!before)throw notFound('Screen not found');if(before.vehicleId!==input.vehicleId)await revokeDriverAccess(tx,{displayId:input.id},actor,request.id);row=await tx.display.update({where:{id:input.id},data:{vehicleId:input.vehicleId,state:input.state,tags:input.tags}});await tx.displayCommand.create({data:{displayId:input.id,commandType:'REFRESH_MANIFEST',expiresAt:null}})}
    const record=row as {id:string};await tx.auditLog.create({data:{actorId:actor.userId,actorRole:actor.role,action:'NETWORK_CONFIGURATION_UPDATED',entityType:input.kind,entityId:record.id,after:input,requestId:request.id}})
    return record
   });return reply.send(response(request,{id:result.id}))

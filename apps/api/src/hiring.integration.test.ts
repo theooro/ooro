@@ -85,6 +85,17 @@ test('HR access is explicitly provisioned, isolated from Admin APIs, and revocab
     const cannotProvision = await app.inject({ method: 'POST', url: `/api/admin/hiring/hr-access/${hrCandidate.id}`, headers: { authorization: `Bearer ${adminTokens.accessToken}` } })
     assert.equal(cannotProvision.statusCode, 403)
 
+    // Neither the acting account nor any other Super Admin can be converted to HR.
+    const otherSuper = await prisma.user.create({ data: { phone: `hiring-super2-${suffix}`, email: `super2-${suffix}@example.test`, passwordHash: 'synthetic-not-a-login', role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
+    try {
+      for (const id of [superAdmin.id, otherSuper.id]) {
+        const refused = await app.inject({ method: 'POST', url: `/api/admin/hiring/hr-access/${id}`, headers: { authorization: `Bearer ${superTokens.accessToken}` } })
+        assert.equal(refused.statusCode, 422, refused.body)
+        assert.equal((await prisma.user.findUniqueOrThrow({ where: { id } })).role, 'SUPER_ADMIN')
+      }
+      assert.equal(await prisma.hiringHrGrant.count({ where: { userId: { in: [superAdmin.id, otherSuper.id] } } }), 0)
+    } finally { await prisma.user.delete({ where: { id: otherSuper.id } }) }
+
     const granted = await app.inject({ method: 'POST', url: `/api/admin/hiring/hr-access/${hrCandidate.id}`, headers: { authorization: `Bearer ${superTokens.accessToken}` } })
     assert.equal(granted.statusCode, 201, granted.body)
     const login = await signInWithEnrollment(hrCandidate.email, 'synthetic test password 123', '/api/auth/hr/login')

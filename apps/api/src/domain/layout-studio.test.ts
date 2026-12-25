@@ -169,3 +169,9 @@ test('overlapping active zones are rejected while intentional text overlays rema
   draft.zones.splice(1, 1)
   assert.equal(validateLayoutDraft(draft).issues.some(issue => issue.code === 'ZONE_OVERLAP'), false)
 })
+
+test('Standard V3 publishes only at the player resolution', () => {
+  const draft = standardV3Draft()
+  const issues = validateLayoutDraft({ ...draft, target: { ...draft.target, width: 1920, height: 1080 } }).issues
+  assert.ok(issues.some(issue => issue.code === 'STANDARD_LOCKED'))
+})
