@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { prisma } from './prisma.js'
 import { requirePermission, response } from './http.js'
+import { revokeDriverAccess } from './assignments.js'
 import { ApiError } from './errors.js'
 export function registerNetworkOperations(app:FastifyInstance){
  app.get('/api/admin/network',async(request,reply)=>{
@@ -21,8 +22,8 @@ export function registerNetworkOperations(app:FastifyInstance){
    let row:unknown
    if(input.kind==='depot'){const data={name:input.name,city:input.city};row=input.id?await tx.depot.update({where:{id:input.id},data}):await tx.depot.create({data})}
    else if(input.kind==='route'){const data={name:input.name,city:input.city,depotId:input.depotId};row=input.id?await tx.route.update({where:{id:input.id},data}):await tx.route.create({data})}
-   else if(input.kind==='vehicle'){if(input.fleetOrganizationId){const fleet=await tx.organization.findFirst({where:{id:input.fleetOrganizationId,type:'FLEET',verificationStatus:'VERIFIED'},select:{id:true}});if(!fleet)throw new ApiError('FLEET_NOT_VERIFIED','Only a verified fleet organization can be assigned vehicles',422)}const data={registrationNumber:input.registrationNumber,driverId:input.driverId,type:input.type,city:input.city,area:input.area,routeId:input.routeId,depotId:input.depotId,fleetOrganizationId:input.fleetOrganizationId};row=input.id?await tx.vehicle.update({where:{id:input.id},data}):await tx.vehicle.create({data:{...data,manufacturer:'Unspecified',model:'Unspecified',status:'ACTIVE'}})}
-   else {row=await tx.display.update({where:{id:input.id},data:{vehicleId:input.vehicleId,state:input.state,tags:input.tags}});await tx.displayCommand.create({data:{displayId:input.id,commandType:'REFRESH_MANIFEST',expiresAt:null}})}
+   else if(input.kind==='vehicle'){if(input.fleetOrganizationId){const fleet=await tx.organization.findFirst({where:{id:input.fleetOrganizationId,type:'FLEET',verificationStatus:'VERIFIED'},select:{id:true}});if(!fleet)throw new ApiError('FLEET_NOT_VERIFIED','Only a verified fleet organization can be assigned vehicles',422)}const data={registrationNumber:input.registrationNumber,driverId:input.driverId,type:input.type,city:input.city,area:input.area,routeId:input.routeId,depotId:input.depotId,fleetOrganizationId:input.fleetOrganizationId};if(input.id){const before=await tx.vehicle.findUnique({where:{id:input.id},select:{driverId:true}});if(before&&before.driverId!==input.driverId)await revokeDriverAccess(tx,{vehicleId:input.id},actor,request.id)}row=input.id?await tx.vehicle.update({where:{id:input.id},data}):await tx.vehicle.create({data:{...data,manufacturer:'Unspecified',model:'Unspecified',status:'ACTIVE'}})}
+   else {const before=await tx.display.findUnique({where:{id:input.id},select:{vehicleId:true}});if(before&&before.vehicleId!==input.vehicleId)await revokeDriverAccess(tx,{displayId:input.id},actor,request.id);row=await tx.display.update({where:{id:input.id},data:{vehicleId:input.vehicleId,state:input.state,tags:input.tags}});await tx.displayCommand.create({data:{displayId:input.id,commandType:'REFRESH_MANIFEST',expiresAt:null}})}
    const record=row as {id:string};await tx.auditLog.create({data:{actorId:actor.userId,actorRole:actor.role,action:'NETWORK_CONFIGURATION_UPDATED',entityType:input.kind,entityId:record.id,after:input,requestId:request.id}})
    return record
   });return reply.send(response(request,{id:result.id}))

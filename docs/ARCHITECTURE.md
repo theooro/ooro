@@ -132,6 +132,8 @@ Proof events carry idempotency keys and occurred/received timestamps. A playback
 
 **Screens, shifts and dimming.** On the admin screen page an operator issues a driver code (single use, ten minutes). Redeeming it in the app pairs the screen to the driver's verified vehicle and grants `DriverAccess`; it is not a Screen Player code and cannot enrol a device. Relief drivers are granted access on the same page. A screen shift (`POST /api/v1/driver/switch`) names the active driver of a vehicle and is separate from the location duty session: "Start duty" takes the shift only when the driver has exactly one screen. Only the shift holder can request a temporary dim.
 
+**Driver access rules.** A code can be issued only for a screen an administrator has put on a vehicle, and only that vehicle can redeem it. Ten wrong codes block that driver for thirty minutes. Unpairing, deleting or moving the screen, or handing the vehicle to another driver, ends open shifts and withdraws access; all shift starts and ends are audited.
+
 ## DeviceOS
 
 Enrollment codes are single-use and expire in ten minutes. The agent runs in non-owner observation mode, so installs may need on-device confirmation. Before installing, it checks SHA-256, package, version, minSdk and signing certificate. There is no remote shell, factory reset, automatic downgrade or uninstall. The API still serves the DeviceOS routes during the compatibility window.

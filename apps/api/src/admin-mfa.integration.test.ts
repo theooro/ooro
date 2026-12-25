@@ -29,6 +29,9 @@ const approve = async (email: string) => {
 }
 const unlock = (challengeToken: string, enrollmentCode: string) => call('/api/auth/admin/mfa/enroll', { challengeToken, enrollmentCode })
 async function enrol(email: string, signIn = login) {
+  // The code below is one step old, so do not start just before a step boundary.
+  const left = 30_000 - (Date.now() % 30_000)
+  if (left < 3_000) await new Promise((resolve) => setTimeout(resolve, left + 50))
   const enrollmentCode = await approve(email)
   const { challengeToken } = (await signIn(email)).data
   const { secret } = (await unlock(challengeToken, enrollmentCode)).data
