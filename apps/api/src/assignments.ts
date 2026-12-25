@@ -74,7 +74,8 @@ export async function validShift(tx: Tx, s: DriverShift | null) {
     throw conflict()
   return s
 }
-async function close(tx: Tx, s: DriverShift, now: Date) {
+type Actor = { userId: string; role: string }
+async function close(tx: Tx, s: DriverShift, now: Date, actor: Actor, requestId: string) {
   await tx.ride.updateMany({
     where: { shiftId: s.id, completedAt: null },
     data: { state: 'CANCELLED', completedAt: now },
@@ -88,6 +89,44 @@ async function close(tx: Tx, s: DriverShift, now: Date) {
     data: { status: 'CANCELLED' },
   })
   await tx.driverShift.update({ where: { id: s.id }, data: { endedAt: now } })
+  await auditShift(tx, 'DRIVER_SHIFT_ENDED', s, actor, requestId)
+}
+const auditShift = (tx: Tx, action: string, s: DriverShift, actor: Actor, requestId: string) =>
+  tx.auditLog.create({
+    data: {
+      actorId: actor.userId,
+      actorRole: actor.role,
+      action,
+      entityType: 'DriverShift',
+      entityId: s.id,
+      after: { driverId: s.driverId, vehicleId: s.vehicleId, displayId: s.displayId },
+      requestId,
+    },
+  })
+/** Ends shifts and withdraws grants when an administrator takes a screen or vehicle away. */
+export async function revokeDriverAccess(
+  tx: Tx,
+  where: Prisma.DriverAccessWhereInput,
+  actor: Actor,
+  requestId: string,
+) {
+  const now = new Date()
+  for (const row of await tx.driverAccess.findMany({ where: { ...where, revokedAt: null } })) {
+    const shift = await tx.driverShift.findFirst({ where: { accessId: row.id, endedAt: null } })
+    if (shift) await close(tx, shift, now, actor, requestId)
+    await tx.driverAccess.update({ where: { id: row.id }, data: { revokedAt: now } })
+    await tx.auditLog.create({
+      data: {
+        actorId: actor.userId,
+        actorRole: actor.role,
+        action: 'REVOKE',
+        entityType: 'DriverAccess',
+        entityId: row.id,
+        after: { driverId: row.driverId, vehicleId: row.vehicleId, displayId: row.displayId },
+        requestId,
+      },
+    })
+  }
 }
 export function registerAssignments(app: FastifyInstance) {
   app.post('/api/v1/device/passenger', async (r) => {
@@ -298,7 +337,7 @@ export function registerAssignments(app: FastifyInstance) {
             const s = await tx.driverShift.findFirst({
               where: { accessId: row.id, endedAt: null },
             })
-            if (s) await close(tx, s, now)
+            if (s) await close(tx, s, now, a, r.id)
           }
           await tx.auditLog.create({
             data: {
@@ -372,10 +411,11 @@ export function registerAssignments(app: FastifyInstance) {
           if (p.offDuty && active?.accessId !== access.id) throw forbidden()
           if (!p.offDuty && active?.accessId === access.id)
             return validShift(tx, active)
-          if (active) await close(tx, active, now)
+          const actor = { userId: (await requireAuth(r)).userId, role: 'DRIVER' }
+          if (active) await close(tx, active, now, actor, r.id)
           if (p.offDuty) return { offDuty: true }
           const screen = await validate(tx, access)
-          return tx.driverShift.create({
+          const started = await tx.driverShift.create({
             data: {
               accessId: access.id,
               driverId,
@@ -385,6 +425,8 @@ export function registerAssignments(app: FastifyInstance) {
               startedAt: now,
             },
           })
+          await auditShift(tx, 'DRIVER_SHIFT_STARTED', started, actor, r.id)
+          return started
         },
         { isolationLevel: 'Serializable' },
       ),

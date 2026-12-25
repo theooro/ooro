@@ -132,6 +132,8 @@ Proof events carry idempotency keys and occurred/received timestamps. A playback
 
 **Screens, shifts and dimming.** On the admin screen page an operator issues a driver code (single use, ten minutes). Redeeming it in the app pairs the screen to the driver's verified vehicle and grants `DriverAccess`; it is not a Screen Player code and cannot enrol a device. Relief drivers are granted access on the same page. A screen shift (`POST /api/v1/driver/switch`) names the active driver of a vehicle and is separate from the location duty session: "Start duty" takes the shift only when the driver has exactly one screen. Only the shift holder can request a temporary dim.
 
+**Driver access rules.** A code can be issued only for a screen an administrator has put on a vehicle, and only that vehicle can redeem it. Ten wrong codes block that driver for thirty minutes. Unpairing, deleting or moving the screen, or handing the vehicle to another driver, ends open shifts and withdraws access; all shift starts and ends are audited.
+
 ## DeviceOS
 
 Enrollment codes are single-use and expire in ten minutes. The agent runs in non-owner observation mode, so installs may need on-device confirmation. Before installing, it checks SHA-256, package, version, minSdk and signing certificate. There is no remote shell, factory reset, automatic downgrade or uninstall. The API still serves the DeviceOS routes during the compatibility window.
@@ -191,6 +193,7 @@ Document malware scanning uses a private ClamAV (`ops/staging-clamav/docker-comp
 2. Review every pending migration, including `pnpm --filter @ooro/api exec prisma migrate status`.
 3. Run `pnpm --filter @ooro/api exec prisma migrate deploy` once, as a controlled release job, **before** the new API takes traffic. Never use `migrate reset` or `db push` on a shared database. The Docker images do not migrate on start.
 4. Deploy API, then web, from the same reviewed commit. Keep clients compatible: players update after the backend.
+0. To read the staging configuration, run `scripts/release/coolify-staging-check.sh <private coolify.env>`: it needs `COOLIFY_URL`, `COOLIFY_API_TOKEN`, `COOLIFY_APP_UUID` (and `COOLIFY_API_APP_UUID`, `COOLIFY_DEVICEOS_APP_UUID`, `COOLIFY_DB_UUID`), sends only GET requests and never prints values. Keep that file outside the repository.
 5. Smoke test: `BASE_URL=… API_URL=… scripts/release/staging-smoke.sh` (set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_MFA_CODE` and `SMOKE_REQUIRE_ADMIN=true` in a protected shell for admin checks).
 6. Production only after staging acceptance and explicit authorization.
 

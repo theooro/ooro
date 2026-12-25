@@ -8,7 +8,9 @@ const accounts = new Map<string, { secret: string; step: number }>();
 /** The next unused time step; the API accepts one step either side of now and refuses reuse. */
 export function nextAdminCode(email: string, secret?: string) {
   const known = accounts.get(email);
-  const step = Math.max(Math.floor(Date.now() / 30_000) - 1, (known?.step ?? 0) + 1);
+  // A previous-step code sent just before a boundary would arrive two steps old.
+  const earliest = Math.floor(Date.now() / 30_000) - (Date.now() % 30_000 > 25_000 ? 0 : 1);
+  const step = Math.max(earliest, (known?.step ?? 0) + 1);
   const value = secret ?? known!.secret;
   accounts.set(email, { secret: value, step });
   return totpCode(value, step);
