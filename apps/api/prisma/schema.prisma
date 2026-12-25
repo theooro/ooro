@@ -765,6 +765,8 @@ model DisplaySponsorSlotAuthorization {
 
 model GuestCampaignOrder {
   id                     String    @id @default(uuid()) @db.Uuid
+  legacyId               String?   @unique
+  idempotencyKey         String?   @unique
   publicOrderNumber      String    @unique
   customerName           String
   customerEmail          String
