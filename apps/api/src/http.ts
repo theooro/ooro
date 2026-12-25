@@ -5,17 +5,17 @@ import { createHash, randomBytes } from 'node:crypto'
 import { config } from './config.js'
 import { prisma } from './prisma.js'
 import { forbidden, unauthorized } from './errors.js'
-import { canAdmin, type AdminPermission } from './domain/admin-auth.js'
+import { canAdmin, isAdminRole, type AdminPermission } from './domain/admin-auth.js'
 
 const secret = new TextEncoder().encode(config.jwtSecret)
-export type AuthContext = { userId: string; role: string; driverId?: string; displayId?: string }
+export type AuthContext = { userId: string; role: string; driverId?: string; displayId?: string; sessionId?: string }
 
 export const hashSecret = (value: string) => createHash('sha256').update(value).digest('hex')
 export const randomSecret = (bytes = 32) => randomBytes(bytes).toString('hex')
 
-export async function issueTokens(userId: string, role: string, driverId?: string, sessionMeta?: { userAgent?: string; ipAddress?: string }, database: Pick<Prisma.TransactionClient, "session"> = prisma) {
+export async function issueTokens(userId: string, role: string, driverId?: string, sessionMeta?: { userAgent?: string; ipAddress?: string; mfaVerifiedAt?: Date }, database: Pick<Prisma.TransactionClient, "session"> = prisma) {
   const refreshToken = randomSecret()
-  const session = await database.session.create({ data: { userId, refreshTokenHash: hashSecret(refreshToken), expiresAt: new Date(Date.now() + config.refreshTtlSeconds * 1000), userAgent: sessionMeta?.userAgent?.slice(0, 512), ipAddress: sessionMeta?.ipAddress?.slice(0, 64) } })
+  const session = await database.session.create({ data: { userId, refreshTokenHash: hashSecret(refreshToken), expiresAt: new Date(Date.now() + config.refreshTtlSeconds * 1000), userAgent: sessionMeta?.userAgent?.slice(0, 512), ipAddress: sessionMeta?.ipAddress?.slice(0, 64), mfaVerifiedAt: sessionMeta?.mfaVerifiedAt } })
   const accessToken = await new SignJWT({ role, ...(driverId ? { driverId } : {}), sid: session.id })
     .setProtectedHeader({ alg: 'HS256' }).setSubject(userId).setIssuedAt()
     .setExpirationTime(`${config.accessTtlSeconds}s`).sign(secret)
@@ -33,13 +33,16 @@ export async function authenticate(request: FastifyRequest): Promise<AuthContext
       const sid = verified.payload.sid
       const active = await prisma.session.findFirst({
         where: { id: sid, userId: String(verified.payload.sub), revokedAt: null, expiresAt: { gt: new Date() } },
-        select: { id: true },
+        select: { id: true, mfaVerifiedAt: true },
       })
       if (!active) throw unauthorized('Session has expired')
+      // An administrator session exists only after a second factor. This also covers
+      // sessions from before MFA and admin accounts signing in by phone OTP.
+      if (isAdminRole(role) && !active.mfaVerifiedAt) throw unauthorized('Administrator session has expired')
     } else if (['ADMIN', 'SUPER_ADMIN', 'OPERATIONS', 'SUPPORT', 'FINANCE'].includes(role)) {
       throw unauthorized('Administrator session has expired')
     }
-    return { userId: String(verified.payload.sub), role, driverId: verified.payload.driverId ? String(verified.payload.driverId) : undefined }
+    return { userId: String(verified.payload.sub), role, driverId: verified.payload.driverId ? String(verified.payload.driverId) : undefined, sessionId: typeof verified.payload.sid === 'string' ? verified.payload.sid : undefined }
   } catch { throw unauthorized('Invalid or expired access token') }
 }
 

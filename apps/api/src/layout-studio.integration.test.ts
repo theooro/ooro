@@ -15,8 +15,8 @@ test('Layout Studio persists drafts, enforces Super Admin publication and keeps 
   const suffix = randomUUID()
   const superAdmin = await prisma.user.create({ data: { phone: `layout-super-${suffix}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const admin = await prisma.user.create({ data: { phone: `layout-admin-${suffix}`, role: 'ADMIN', accountStatus: 'ACTIVE' } })
-  const superToken = (await issueTokens(superAdmin.id, superAdmin.role)).accessToken
-  const adminToken = (await issueTokens(admin.id, admin.role)).accessToken
+  const superToken = (await issueTokens(superAdmin.id, superAdmin.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
+  const adminToken = (await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
   const superHeaders = { authorization: `Bearer ${superToken}` }
   const adminHeaders = { authorization: `Bearer ${adminToken}` }
   const draft = standardV3Draft()

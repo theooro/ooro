@@ -19,7 +19,7 @@ test('R2-compatible asset routes authorize uploads, scope objects, validate file
   const suffix = randomUUID(), user = await prisma.user.create({ data: { phone: `r2-test-${suffix}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const asset = await prisma.companyAsset.create({ data: { assetCode: `R2-${suffix.slice(0, 8).toUpperCase()}`, title: 'Synthetic R2 test asset' } })
   const otherAsset = await prisma.companyAsset.create({ data: { assetCode: `R2-${randomUUID().slice(0, 8).toUpperCase()}`, title: 'Synthetic second asset' } })
-  const token = (await issueTokens(user.id, user.role)).accessToken
+  const token = (await issueTokens(user.id, user.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
   const auth = { authorization: `Bearer ${token}` }
   t.after(async () => {
     S3Client.prototype.send = originalSend

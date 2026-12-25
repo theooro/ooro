@@ -33,10 +33,10 @@ test('Phase 2: Super Admin directory, invitation, lifecycle and immediately revo
   assert.equal(otpAttempt.statusCode, 401, otpAttempt.body)
   assert.equal(await prisma.driver.count({ where: { userId: primary.id } }), 0)
 
-  const adminToken = (await issueTokens(primary.id, primary.role)).accessToken
-  const secondaryToken = (await issueTokens(secondary.id, secondary.role)).accessToken
-  const financeToken = (await issueTokens(finance.id, finance.role)).accessToken
-  const supportToken = (await issueTokens(support.id, support.role)).accessToken
+  const adminToken = (await issueTokens(primary.id, primary.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
+  const secondaryToken = (await issueTokens(secondary.id, secondary.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
+  const financeToken = (await issueTokens(finance.id, finance.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
+  const supportToken = (await issueTokens(support.id, support.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
   const auth = (token: string) => ({ authorization: `Bearer ${token}` })
   const listUrl = '/api/admin/users'
   assert.equal((await app.inject({ method: 'GET', url: listUrl })).statusCode, 401)

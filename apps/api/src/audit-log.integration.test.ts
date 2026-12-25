@@ -13,7 +13,7 @@ test('audit summaries support validated category, date, actor and target filters
   const suffix = randomUUID()
   const admin = await prisma.user.create({ data: { phone: `audit-filter-${suffix}`, role: 'ADMIN', accountStatus: 'ACTIVE' } })
   const otherActor = await prisma.user.create({ data: { phone: `audit-filter-other-${suffix}`, role: 'OPERATIONS', accountStatus: 'ACTIVE' } })
-  const adminToken = (await issueTokens(admin.id, admin.role)).accessToken
+  const adminToken = (await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
   const adminHeaders = { authorization: `Bearer ${adminToken}` }
   const targetId = randomUUID()
   const from = new Date(Date.now() - 60_000)
@@ -78,7 +78,7 @@ test('audit summaries support validated category, date, actor and target filters
 
     const finance = await prisma.user.create({ data: { phone: `audit-filter-finance-${suffix}`, role: 'FINANCE', accountStatus: 'ACTIVE' } })
     financeId = finance.id
-    const financeToken = (await issueTokens(finance.id, finance.role)).accessToken
+    const financeToken = (await issueTokens(finance.id, finance.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
     assert.equal((await call(`/api/admin/audit-log?category=HIRING&actorId=${admin.id}`, { authorization: `Bearer ${financeToken}` })).statusCode, 403)
     const unauthenticated = await call(`/api/admin/audit-log?category=HIRING&actorId=${admin.id}`, {})
     assert.equal(unauthenticated.statusCode, 401)

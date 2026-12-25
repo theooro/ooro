@@ -5,6 +5,15 @@ import { app } from './server.js'
 import { prisma } from './prisma.js'
 import { createPasswordToken, hashPassword, passwordTokenHash } from './domain/admin-password-auth.js'
 import { hashSecret, issueTokens } from './http.js'
+import { totpCode } from './domain/totp.js'
+
+/** Password sign-in followed by first-time enrolment; returns the response that carries the session. */
+async function signIn(email: string | null, password: string) {
+  const first = await app.inject({ method: 'POST', url: '/api/auth/admin/login', payload: { email, password } })
+  if (first.statusCode !== 200) return first
+  const { challengeToken, secret } = first.json().data
+  return app.inject({ method: 'POST', url: '/api/auth/admin/mfa/verify', payload: { challengeToken, code: totpCode(secret, Math.floor(Date.now() / 30_000)) } })
+}
 
 const databaseUrl = process.env.DATABASE_URL ?? ''
 const enabled = process.env.OORO_ADMIN_AUTH_INTEGRATION_TESTS === 'true' && /ooro_test/.test(databaseUrl)
@@ -14,7 +23,7 @@ test('admin email/password workflow, generic failures, session revocation, and s
   const admin = await prisma.user.create({ data: { phone: `admin-auth-${suffix}`, email: `admin-${suffix}@example.test`, passwordHash: await hashPassword('correct horse battery staple'), role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const customer = await prisma.user.create({ data: { phone: `customer-auth-${suffix}`, email: `customer-${suffix}@example.test`, passwordHash: await hashPassword('correct horse battery staple'), role: 'DRIVER', accountStatus: 'ACTIVE' } })
   const roleUsers = await Promise.all((['ADMIN', 'SUPER_ADMIN', 'OPERATIONS', 'FINANCE', 'SUPPORT'] as const).map(async (role) => prisma.user.create({ data: { phone: `role-${role.toLowerCase()}-${suffix}`, email: `role-${role.toLowerCase()}-${suffix}@example.test`, passwordHash: await hashPassword('role test password 123'), role, accountStatus: 'ACTIVE' } })))
-  const login = await app.inject({ method: 'POST', url: '/api/auth/admin/login', payload: { email: admin.email, password: 'correct horse battery staple' } })
+  const login = await signIn(admin.email, 'correct horse battery staple')
   assert.equal(login.statusCode, 200, login.body)
   const tokens = login.json().data
   assert.ok(tokens.accessToken && tokens.refreshToken)
@@ -33,7 +42,7 @@ test('admin email/password workflow, generic failures, session revocation, and s
   assert.equal(suspendedLogin.json().error.message, wrongPassword.json().error.message)
   assert.equal((await prisma.user.findUnique({ where: { id: suspended.id }, select: { accountStatus: true } }))?.accountStatus, 'SUSPENDED')
 
-  const concurrentTokens = await issueTokens(admin.id, admin.role)
+  const concurrentTokens = await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })
   const concurrentRefresh = await Promise.all([1, 2].map(() => app.inject({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: concurrentTokens.refreshToken } })))
   assert.deepEqual(concurrentRefresh.map(result => result.statusCode).sort(), [200, 401])
   assert.equal((await app.inject({ method: 'GET', url: '/api/auth/session', headers: { authorization: `Bearer ${concurrentTokens.accessToken}` } })).statusCode, 401)
@@ -44,7 +53,7 @@ test('admin email/password workflow, generic failures, session revocation, and s
   assert.equal((await app.inject({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: tokens.refreshToken } })).statusCode, 401)
   assert.equal((await app.inject({ method: 'GET', url: '/api/auth/session', headers: { authorization: `Bearer ${rotatedTokens.accessToken}` } })).statusCode, 200)
 
-  const expiredTokens = await issueTokens(admin.id, admin.role)
+  const expiredTokens = await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })
   const expiredSession = await prisma.session.findUniqueOrThrow({ where: { refreshTokenHash: hashSecret(expiredTokens.refreshToken) } })
   await prisma.session.update({ where: { id: expiredSession.id }, data: { expiresAt: new Date(Date.now() - 1_000) } })
   assert.equal((await app.inject({ method: 'GET', url: '/api/auth/session', headers: { authorization: `Bearer ${expiredTokens.accessToken}` } })).statusCode, 401)
@@ -54,7 +63,7 @@ test('admin email/password workflow, generic failures, session revocation, and s
   await prisma.adminLoginAttempt.deleteMany({ where: { key: 'ip:127.0.0.1' } })
   const roleTokens = new Map<string, string>()
   for (const roleUser of roleUsers) {
-    const roleLogin = await app.inject({ method: 'POST', url: '/api/auth/admin/login', payload: { email: roleUser.email, password: 'role test password 123' } })
+    const roleLogin = await signIn(roleUser.email, 'role test password 123')
     assert.equal(roleLogin.statusCode, 200, `${roleUser.role}: ${roleLogin.body}`)
     roleTokens.set(roleUser.role, roleLogin.json().data.accessToken)
     assert.equal((await app.inject({ method: 'GET', url: '/api/admin/overview', headers: { authorization: `Bearer ${roleLogin.json().data.accessToken}` } })).statusCode, 200, roleUser.role)

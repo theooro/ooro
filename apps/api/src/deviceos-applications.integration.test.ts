@@ -12,7 +12,7 @@ const enabled = process.env.OORO_DEVICEOS_APPLICATIONS_INTEGRATION_TESTS === 'tr
 test('DeviceOS applications GET is authorized and returns an empty registry', { skip: !enabled }, async () => {
   const superAdmin = await prisma.user.create({ data: { phone: `apps-super-${randomUUID()}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const driver = await prisma.user.create({ data: { phone: `apps-driver-${randomUUID()}`, role: 'DRIVER', accountStatus: 'ACTIVE' } })
-  const { accessToken: superAdminToken } = await issueTokens(superAdmin.id, superAdmin.role)
+  const { accessToken: superAdminToken } = await issueTokens(superAdmin.id, superAdmin.role, undefined, { mfaVerifiedAt: new Date() })
   const { accessToken: driverToken } = await issueTokens(driver.id, driver.role)
 
   try {

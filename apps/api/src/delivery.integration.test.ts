@@ -51,7 +51,7 @@ test(
     const admin = await db.user.create({
       data: { role: 'ADMIN', accountStatus: 'ACTIVE' },
     })
-    const ops = (await issueTokens(admin.id, 'ADMIN')).accessToken
+    const ops = (await issueTokens(admin.id, 'ADMIN', undefined, { mfaVerifiedAt: new Date() })).accessToken
     async function makeDriver() {
       const d = await db.driver.create({
         data: {
@@ -142,7 +142,7 @@ test(
     const root = await db.user.create({
       data: { role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' },
     })
-    const superToken = (await issueTokens(root.id, 'SUPER_ADMIN')).accessToken
+    const superToken = (await issueTokens(root.id, 'SUPER_ADMIN', undefined, { mfaVerifiedAt: new Date() })).accessToken
     const grant = await call(superToken, adminGrant, permission)
     await db.displayLocationEvent.create({
       data: {

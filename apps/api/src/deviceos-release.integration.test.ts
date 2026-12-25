@@ -19,7 +19,7 @@ test('DeviceOS release integration: inspect, upload, approve, and deduplicate a 
   const content = await readFile(apkPath!)
   const metadata = await inspectApk(content)
   const admin = await prisma.user.create({ data: { phone: `deviceos-release-${randomUUID()}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
-  const { accessToken } = await issueTokens(admin.id, admin.role)
+  const { accessToken } = await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })
   const headers = { authorization: `Bearer ${accessToken}` }
   let applicationId: string | undefined
   let mismatchApplicationId: string | undefined

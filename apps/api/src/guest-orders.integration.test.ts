@@ -58,7 +58,7 @@ test('commercial requests are visible to finance staff and cannot convert before
   const suffix = randomUUID()
   const order = await prisma.guestCampaignOrder.create({ data: { publicOrderNumber: `OORO-ADMIN-${suffix}`, customerName: 'Admin Guest', customerEmail: `admin-guest-${suffix}@example.test`, customerPhone: '+919876543210', businessName: 'Admin Business', campaignNotes: 'Synthetic requirements', websiteOrInstagram: 'https://example.test', packageId: input.packageId, city: 'Tirupati', autos: 5, hoursPerDay: 4, campaignDurationDays: 30, subtotal: new Prisma.Decimal('499.99'), total: new Prisma.Decimal('499.99'), currency: 'INR', status: 'CREATED' } })
   const users = await Promise.all(['FINANCE', 'OPERATIONS', 'SUPPORT'].map((role) => prisma.user.create({ data: { email: `${role.toLowerCase()}-${suffix}@example.test`, role, accountStatus: 'ACTIVE' } })))
-  const tokens = await Promise.all(users.map((user) => issueTokens(user.id, user.role)))
+  const tokens = await Promise.all(users.map((user) => issueTokens(user.id, user.role, undefined, { mfaVerifiedAt: new Date() })))
   const headers = tokens.map((token) => ({ authorization: `Bearer ${token.accessToken}` }))
   assert.equal((await app.inject({ method: 'GET', url: '/api/admin/orders' })).statusCode, 401)
   assert.equal((await app.inject({ method: 'GET', url: `/api/admin/orders?search=${encodeURIComponent(order.publicOrderNumber)}`, headers: headers[2] })).statusCode, 403)
