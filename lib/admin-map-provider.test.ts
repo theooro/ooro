@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adminMapProviderAuthHeaders, adminMapProviderEnvironment as envNames, escapeMapAttribution, isBlockedAdminMapTile, publicAdminMapProvider, readAdminMapProvider, resolveAdminMapTileUrl } from "./admin-map-provider";
+import { adminMapProviderAuthHeaders, adminMapProviderEnvironment as envNames, adminMapProviderProblems, escapeMapAttribution, isBlockedAdminMapTile, publicAdminMapProvider, readAdminMapProvider, resolveAdminMapTileUrl } from "./admin-map-provider";
 
 const validEnv = {
   [envNames.approved]: "true",
@@ -101,4 +101,21 @@ test("tile errors, non-image blocked responses, and x-blocked policy responses a
   assert.equal(isBlockedAdminMapTile(200, "image/png", "policy"), true);
   assert.equal(isBlockedAdminMapTile(200, "image/webp", null), false);
   assert.equal(escapeMapAttribution("<img src=x onerror=alert(1)> & map"), "&lt;img src=x onerror=alert(1)&gt; &amp; map");
+});
+
+test("configuration gaps are reported as variable names and never as values", () => {
+  assert.deepEqual(adminMapProviderProblems({}), { missing: [envNames.approved, envNames.providerType, envNames.googleBrowserKey], invalid: [] });
+  assert.deepEqual(adminMapProviderProblems({ [envNames.providerType]: "google-maps-js", [envNames.googleBrowserKey]: "synthetic-browser-key" }), { missing: [envNames.approved], invalid: [] });
+  assert.deepEqual(adminMapProviderProblems({ [envNames.approved]: "yes", [envNames.providerType]: "google-maps-js", [envNames.googleBrowserKey]: "has space", [envNames.googleMapId]: "bad/id" }),
+    { missing: [], invalid: [envNames.approved, envNames.googleBrowserKey, envNames.googleMapId] });
+  assert.deepEqual(adminMapProviderProblems({ [envNames.approved]: "true", [envNames.urlTemplate]: validEnv[envNames.urlTemplate] }), { missing: [envNames.attribution, envNames.license, envNames.apiKey], invalid: [] });
+  assert.deepEqual(adminMapProviderProblems({ [envNames.approved]: "true", [envNames.providerType]: "other" }), { missing: [], invalid: [envNames.providerType] });
+  assert.deepEqual(adminMapProviderProblems({ ...validEnv, [envNames.apiKey]: undefined }), { missing: [envNames.apiKey], invalid: [] });
+  assert.deepEqual(adminMapProviderProblems(validEnv), { missing: [], invalid: [] });
+
+  const env = { [envNames.approved]: "true", [envNames.providerType]: "google-maps-js", [envNames.googleBrowserKey]: "secret value" };
+  const published = publicAdminMapProvider(readAdminMapProvider(env), env);
+  assert.equal(published.configured, false);
+  assert.deepEqual(published.invalid, [envNames.googleBrowserKey]);
+  assert.equal(JSON.stringify(published).includes("secret value"), false);
 });
