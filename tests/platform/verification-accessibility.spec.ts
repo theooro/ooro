@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { applications, id, loginStaff, origin, registerAccount } from "./fixtures";
 
-test("real verification queue, detail and reason dialogs work across all target widths", async ({ page, browser, context }) => {
+test("real verification queue, detail and reason dialogs work across all target widths", async ({ page, browser, context }, testInfo) => {
   const applicant = await browser.newContext();
   await registerAccount(applicant, "BRAND");
   const name = "Synthetic visual review " + id().slice(0, 8);
@@ -16,7 +16,7 @@ test("real verification queue, detail and reason dialogs work across all target 
     await expect(card).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);
-    await page.screenshot({ path: `/home/varneeth/Documents/ooro-platform-evidence-20261224/screenshots/verification-${width}.png`, fullPage: true });
+    await page.screenshot({ path: testInfo.outputPath(`verification-${width}.png`), fullPage: true });
     const detail = card.getByRole("button", { name: /details/i });
     await detail.click();
     await expect(page.getByRole("dialog")).toBeVisible();
