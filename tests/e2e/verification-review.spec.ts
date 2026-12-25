@@ -164,3 +164,14 @@ test("information requests and rejections retain the existing required reason", 
   await expect(page.locator(".vq-status").filter({ hasText: /^Needs information$/ })).toBeVisible();
   expect(writes).toEqual([{ id: "review-fixture", status: "NEEDS_INFORMATION", notes: "Please provide the missing document." }]);
 });
+
+test("closing verification details with Escape restores focus to its opener", async ({ page }) => {
+  await page.route(`${origin}/api/admin/verifications`, route => route.fulfill({ json: { data: [record("PENDING_REVIEW")] } }));
+  await page.goto(origin);
+  const opener = page.getByRole("button", { name: "Application details", exact: true });
+  await opener.click();
+  await expect(page.getByRole("dialog", { name: "Application details" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(opener).toBeFocused();
+});

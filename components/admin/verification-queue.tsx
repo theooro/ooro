@@ -44,12 +44,13 @@ export function VerificationQueue({ canReview = false, initialType = "ALL" }: { 
     finally { if (!controller.signal.aborted) setLoading(false); }
   }, []);
   useEffect(() => { void load(); return () => loadController.current?.abort(); }, [load]);
+  const prepareClose = () => {
+    restoreTarget.current = opener.current?.isConnected && !opener.current.matches(":disabled") ? opener.current : openerFallback.current;
+    setAction(null);
+  };
   useEffect(() => {
     if (action && !dialog.current?.open) dialog.current?.showModal();
-    if (!action && dialog.current?.open) {
-      restoreTarget.current = opener.current?.isConnected && !opener.current.matches(":disabled") ? opener.current : openerFallback.current;
-      dialog.current.close();
-    }
+    if (!action && dialog.current?.open) dialog.current.close();
   }, [action]);
   const restoreFocus = () => {
     const target = restoreTarget.current;
@@ -102,8 +103,8 @@ export function VerificationQueue({ canReview = false, initialType = "ALL" }: { 
       </>}</div>
     </article>)}</div>
     {!filtered.length && loaded && !loading && !error && <p className="vq-empty">{items.length ? "No applications match these filters." : "No verification requests."}</p>}
-    <dialog ref={dialog} aria-labelledby="verification-dialog-title" className="vq-dialog" onCancel={() => setAction(null)} onClose={restoreFocus} onClick={event => { if (event.target === dialog.current) setAction(null); }}>
-      {selected && <><header><h2 id="verification-dialog-title">{action?.status ? action.status === "REJECTED" ? "Reject application" : "Request information" : "Application details"}</h2><button type="button" aria-label="Close application" onClick={() => setAction(null)}>Close ×</button></header><h3>{selected.organization.name}</h3><p>{label(selected.status)} · {selected.organization.type === "FLEET" ? "Fleet access review, separate from network approval" : selected.organization.type}</p>
+    <dialog ref={dialog} aria-labelledby="verification-dialog-title" className="vq-dialog" onCancel={event => { event.preventDefault(); prepareClose(); }} onClose={restoreFocus} onClick={event => { if (event.target === dialog.current) prepareClose(); }}>
+      {selected && <><header><h2 id="verification-dialog-title">{action?.status ? action.status === "REJECTED" ? "Reject application" : "Request information" : "Application details"}</h2><button type="button" aria-label="Close application" onClick={prepareClose}>Close ×</button></header><h3>{selected.organization.name}</h3><p>{label(selected.status)} · {selected.organization.type === "FLEET" ? "Fleet access review, separate from network approval" : selected.organization.type}</p>
         {action?.status ? <form onSubmit={event => { event.preventDefault(); void update(selected.id, action.status!, reason); }}><label>Reason or requested information<textarea required maxLength={4000} value={reason} onChange={event => setReason(event.target.value)} autoFocus/></label>{error && <p role="alert" className="vq-error">{error}</p>}<button type="submit" className="vq-primary" disabled={Boolean(pending[selected.id]) || !reason.trim()}>{pending[selected.id] ? "Saving review…" : action.status === "REJECTED" ? "Confirm rejection" : "Send information request"}</button></form> : <>
           <dl className="vq-details">{Object.entries(metadataLabels).filter(([key]) => selected.metadata?.[key] !== undefined && selected.metadata[key] !== "").map(([key, title]) => <div key={key}><dt>{title}</dt><dd>{display(selected.metadata?.[key])}</dd></div>)}</dl>
           <h3>Review history</h3>{selected.history?.length ? <ol className="vq-history">{selected.history.map(event => <li key={event.id}><strong>{label(event.toStatus)}</strong><time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString()}</time><p>{event.notes || "No review note"}</p><small>{event.reviewerId ? "Reviewer " + event.reviewerId : "Application submission"}</small></li>)}</ol> : <p>No review events were returned.</p>}
