@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { prisma } from './prisma.js'
 import { app } from './server.js'
 import { hashSecret } from './http.js'
@@ -39,4 +39,20 @@ test('receipt access requires the token hash and preserves the PDF contract', { 
   assert.equal(allowed.statusCode, 200)
   assert.match(allowed.headers['content-type'] ?? '', /application\/pdf/)
   await prisma.guestCampaignOrder.delete({ where: { id: row.id } })
+})
+
+test('signed Razorpay capture webhook reconciles payment and deduplicates delivery', { skip: !enabled || !process.env.RAZORPAY_WEBHOOK_SECRET }, async () => {
+  const suffix = randomUUID()
+  const order = await prisma.guestCampaignOrder.create({ data: { publicOrderNumber: `OORO-WEBHOOK-${suffix}`, customerName: 'Webhook Guest', customerEmail: 'webhook-test@example.test', customerPhone: '+919876543210', businessName: 'Webhook Business', packageId: input.packageId, city: 'Tirupati', autos: 5, hoursPerDay: 4, campaignDurationDays: 30, subtotal: 3000, total: 3000, currency: 'INR', status: 'PAYMENT_PENDING', razorpayOrderId: `order_${suffix}` } })
+  const raw = JSON.stringify({ event: 'payment.captured', payload: { payment: { entity: { id: `pay_${suffix}`, order_id: order.razorpayOrderId } } } })
+  const signature = createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET!).update(raw).digest('hex')
+  const headers = { 'content-type': 'application/json', 'x-razorpay-signature': signature, 'x-razorpay-event-id': `event_${suffix}` }
+  const first = await app.inject({ method: 'POST', url: '/api/webhooks/razorpay', headers, payload: raw })
+  assert.equal(first.statusCode, 200, first.body)
+  assert.equal((await prisma.guestCampaignOrder.findUniqueOrThrow({ where: { id: order.id } })).status, 'PAID')
+  const retry = await app.inject({ method: 'POST', url: '/api/webhooks/razorpay', headers, payload: raw })
+  assert.equal(retry.statusCode, 200, retry.body)
+  assert.equal(retry.json().data.duplicate, true)
+  await prisma.guestCampaignOrder.delete({ where: { id: order.id } })
+  await prisma.razorpayWebhookEvent.delete({ where: { eventId: `event_${suffix}` } })
 })
