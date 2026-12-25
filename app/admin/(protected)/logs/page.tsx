@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { canAdmin } from "@/apps/api/src/domain/admin-auth";
 import { AdminAuthError, getAuthenticatedAdmin } from "@/lib/auth/backend-session";
-import { AuditReport } from "@/components/admin/operations-reports";
+import { AuditReport } from "@/components/admin/audit-report";
 
 export const dynamic = "force-dynamic";
 
