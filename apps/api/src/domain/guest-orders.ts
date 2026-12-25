@@ -21,7 +21,6 @@ export const createRazorpayOrder = async (receipt: string, amount: number, notes
   if (!response.ok) throw new ApiError('PAYMENT_PROVIDER_UNAVAILABLE', 'Payment provider is temporarily unavailable', 503)
   return await response.json() as { id: string; amount: number; currency: string }
 }
-export const verifyCheckoutSignature = (orderId: string, paymentId: string, signature: string) => Boolean(config.razorpayKeySecret && createHmac('sha256', config.razorpayKeySecret).update(`${orderId}|${paymentId}`).digest('hex') === signature)
 export const verifyWebhookSignature = (raw: string, signature: string) => Boolean(config.razorpayWebhookSecret && createHmac('sha256', config.razorpayWebhookSecret).update(raw).digest('hex') === signature)
 
 type GuestOrderRecord = Awaited<ReturnType<typeof prisma.guestCampaignOrder.findUnique>>
@@ -35,9 +34,7 @@ export async function createGuestOrder(data: { orderNumber: string; idempotencyK
   if (data.idempotencyKey && (row.customerEmail !== values.customerEmail || row.customerPhone !== values.customerPhone || row.businessName !== values.businessName || row.packageId !== values.packageId || row.total !== values.total)) throw new ApiError('IDEMPOTENCY_KEY_REUSED', 'This request key was already used for a different campaign request', 409)
   return legacyShape(row)
 }
-export async function attachRazorpayOrder(orderNumber: string, razorpayOrderId: string) { const row = await prisma.guestCampaignOrder.update({ where: { publicOrderNumber: orderNumber }, data: { razorpayOrderId, status: 'PAYMENT_PENDING' } }); return legacyShape(row) }
 export async function findGuestOrder(orderNumber: string) { const row = await prisma.guestCampaignOrder.findUnique({ where: { publicOrderNumber: orderNumber } }); return row ? legacyShape(row) : null }
-export async function findGuestOrderByRazorpayOrder(razorpayOrderId: string) { const row = await prisma.guestCampaignOrder.findUnique({ where: { razorpayOrderId } }); return row ? legacyShape(row) : null }
 export async function listGuestOrders(query: { status?: string; search?: string; skip: number; take: number }) {
   const where: Prisma.GuestCampaignOrderWhereInput = {}
   if (query.status === 'UNPAID') where.status = { in: ['CREATED', 'PAYMENT_PENDING'] }
