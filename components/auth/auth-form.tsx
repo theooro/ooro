@@ -1,23 +1,115 @@
 "use client";
 import Link from "next/link";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { safeWebReturnPath } from "@/lib/auth/safe-web-return";
-import { Eye, EyeOff, LoaderCircle } from "lucide-react";
-import { FormEvent, useState } from "react";
+import { draftIsCurrent, draftStrings } from "@/lib/onboarding/drafts";
+import { normalizeIndianPhone } from "@/apps/api/src/domain/phone";
+import { OfflineRegistration } from "./offline-registration";
+import { RouteProgress } from "./route-progress";
+import "./account-flow.css";
 
-type Mode = "login" | "signup";
-const accountTypes = [["BRAND", "Run campaigns and advertise."], ["AGENCY", "Manage campaigns for multiple clients."], ["BUSINESS", "Advertise your local business."], ["NETWORK", "Join the OORO vehicle network."], ["EXPLORER", "Stay updated with OORO."]];
-
-export function AuthForm({ mode }: { mode: Mode }) {
-  const signup = mode === "signup"; const [show, setShow] = useState(false); const [loading, setLoading] = useState(false); const [error, setError] = useState(""); const [accountType, setAccountType] = useState("");
-  async function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); setError(""); const form = new FormData(event.currentTarget); const email = String(form.get("email") || "").trim(); const phone = String(form.get("phone") || ""); const password = String(form.get("password") || ""); const name = String(form.get("name") || "").trim(); if (signup && !accountType) return setError("Choose how you want to use OORO."); if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setError("Enter a valid email address."); if (signup && !/^(?:\+91\s?)?(?:0)?[6-9]\d{9}$/.test(phone.replace(/[()\-\s]/g, ""))) return setError("Enter a valid phone number."); if (password.length < 8) return setError("Password must be at least 8 characters."); if (signup && password !== form.get("confirmPassword")) return setError("Passwords do not match."); setLoading(true);
-  try {
-    const response = await fetch("/api/auth", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password, name, phone, accountType: signup ? accountType : "" }) });
-    if (!response.ok) { const payload = await response.json().catch(() => null); setError(typeof payload?.error === "string" ? payload.error : payload?.error?.message || (signup ? "Unable to create your account. Please try again." : "Invalid email or password.")); return; }
-    const requested = new URLSearchParams(window.location.search).get("next");
-    const next = safeWebReturnPath(requested);
-    window.location.assign(`/welcome${requested && next !== "/dashboard" ? `?next=${encodeURIComponent(next)}` : ""}`);
-  } catch {
-    setError("Unable to connect to OORO. Please check your connection and retry.");
-  } finally { setLoading(false); } }
-  return <div><div className="mb-10"><div className="eyebrow text-neutral-500">{signup ? "Join the network" : "Welcome back"}</div><h1 className="display mt-4 text-5xl font-medium">{signup ? "Start with a better way to buy." : "Log in to OORO."}</h1><p className="mt-5 text-sm leading-6 text-neutral-500">{signup ? "Create your account and find your place in the OORO network." : "Your offline campaigns, all in one place."}</p></div><form onSubmit={submit} noValidate className="space-y-5">{signup && <fieldset><legend className="text-sm font-medium">I want to:</legend><div className="mt-3 grid gap-2 sm:grid-cols-2">{accountTypes.map(([title, copy]) => <button type="button" key={title} onClick={() => setAccountType(title)} className={`rounded-[9px] border p-3 text-left transition ${accountType === title ? "border-black bg-[#f0f0eb]" : "border-neutral-300 bg-white hover:border-black"}`}><span className="block text-xs font-medium">{title}</span><span className="mt-1 block text-[11px] leading-4 text-neutral-500">{copy}</span></button>)}</div></fieldset>}{signup && <label className="block text-sm font-medium">Full name<input required name="name" autoComplete="name" className="focus-ring mt-2 block w-full rounded-[9px] border border-neutral-300 bg-white px-4 py-3 text-sm outline-none focus:border-black"/></label>}<label className="block text-sm font-medium">Email<input required type="email" name="email" autoComplete="email" className="focus-ring mt-2 block w-full rounded-[9px] border border-neutral-300 bg-white px-4 py-3 text-sm outline-none focus:border-black"/></label>{signup && <label className="block text-sm font-medium">Phone<input required name="phone" type="tel" inputMode="tel" autoComplete="tel" placeholder="+91 98765 43210" className="focus-ring mt-2 block w-full rounded-[9px] border border-neutral-300 bg-white px-4 py-3 text-sm outline-none focus:border-black"/></label>}<label className="block text-sm font-medium">Password<div className="relative mt-2"><input required minLength={8} type={show ? "text" : "password"} name="password" autoComplete={signup ? "new-password" : "current-password"} className="focus-ring block w-full rounded-[9px] border border-neutral-300 bg-white px-4 py-3 pr-11 text-sm outline-none focus:border-black"/><button type="button" aria-label={show ? "Hide password" : "Show password"} onClick={() => setShow(!show)} className="focus-ring absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500">{show ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div></label>{signup && <label className="block text-sm font-medium">Confirm password<input required minLength={8} type={show ? "text" : "password"} name="confirmPassword" autoComplete="new-password" className="focus-ring mt-2 block w-full rounded-[9px] border border-neutral-300 bg-white px-4 py-3 text-sm outline-none focus:border-black"/></label>}{!signup && <p className="-mt-1 text-right text-xs text-neutral-500">Password reset requires an administrator.</p>}{error && <p role="alert" className="text-sm text-red-700">{error}</p>}<button disabled={loading} className="focus-ring flex w-full items-center justify-center rounded-[9px] bg-[#0a0a0a] px-4 py-3.5 text-sm font-medium text-white transition-opacity hover:opacity-85 disabled:cursor-wait disabled:opacity-60">{loading ? <><LoaderCircle className="mr-2 animate-spin" size={16}/>Signing you in…</> : signup ? "Create account" : "Log in"}</button></form><p className="mt-8 text-center text-sm text-neutral-500">{signup ? "Already have an account?" : "Don't have an account?"} <Link className="font-medium text-black underline underline-offset-4" href={signup ? "/login" : "/signup"}>{signup ? "Log in" : "Sign up"}</Link></p></div>;
+const choices = [
+  ["BUSINESS", "I run a local business", "Shop, café or salon"],
+  ["BRAND", "I work for a brand", "A marketing team"],
+  ["AGENCY", "I manage ads for clients", "An advertising agency"],
+  ["NETWORK", "I own vehicles", "Apply for a fleet partnership"],
+  ["EXPLORER", "I am here to explore", "Discover OORO"],
+];
+const empty = { accountType: "", name: "", email: "", phone: "", password: "" };
+const publicFields = ["accountType", "name", "email", "phone"];
+const emailValid = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+export function AuthForm({ mode }: { mode: "login" | "signup" }) {
+  const signup = mode === "signup";
+  const [values, setValues] = useState(empty);
+  const [step, setStep] = useState(0);
+  const [show, setShow] = useState(false);
+  const [help, setHelp] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState("");
+  const [ready, setReady] = useState(false);
+  const [online, setOnline] = useState(true);
+  const pending = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    const sync = () => setOnline(navigator.onLine);
+    sync(); window.addEventListener("online", sync); window.addEventListener("offline", sync);
+    if (signup) {
+      try {
+        const raw = sessionStorage.getItem("ooro.signup");
+        if (raw) {
+          const cached = JSON.parse(raw);
+          if (draftIsCurrent(cached.at)) setValues({ ...empty, ...draftStrings(cached, publicFields) });
+          else sessionStorage.removeItem("ooro.signup");
+        }
+      } catch { setSaved("This browser could not restore your answers."); }
+      const requestedType = new URLSearchParams(location.search).get("type")?.toUpperCase();
+      if (choices.some(([type]) => type === requestedType)) setValues(current => ({ ...current, accountType: requestedType! }));
+    }
+    setReady(true);
+    return () => { window.removeEventListener("online", sync); window.removeEventListener("offline", sync); };
+  }, [signup]);
+  const { accountType, name, email, phone } = values;
+  useEffect(() => {
+    if (!ready || !signup) return;
+    try {
+      sessionStorage.setItem("ooro.signup", JSON.stringify({ at: Date.now(), accountType, name, email, phone }));
+      setSaved("Saved in this browser session. Password is not saved.");
+    } catch { setSaved("This browser could not save your answers. Keep this page open."); }
+  }, [accountType, name, email, phone, ready, signup]);
+  const update = (key: keyof typeof empty, value: string) => setValues(current => ({ ...current, [key]: value }));
+  function move(next: number) { setError(""); setStep(next); requestAnimationFrame(() => heading.current?.focus()); }
+  function fail(message: string) { setError(message); requestAnimationFrame(() => form.current?.querySelector<HTMLInputElement>("input")?.focus()); }
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending.current) return;
+    if (signup && step === 0) { if (!choices.some(([type]) => type === values.accountType)) return fail("Choose how you want to use OORO."); return move(1); }
+    if (signup && step === 1) { if (!values.name.trim()) return fail("Enter your name."); return move(2); }
+    if (signup && step === 2) {
+      if (!emailValid(values.email)) return fail("Enter an email like name@example.com.");
+      if (!normalizeIndianPhone(values.phone)) return fail("Enter a valid Indian phone number.");
+      return move(3);
+    }
+    if (!emailValid(values.email)) return fail("Enter an email like name@example.com.");
+    if (values.password.length < 8) return fail("Use a password with at least 8 characters.");
+    if (!navigator.onLine) return fail("You are offline. Your answers remain here. Reconnect, then submit manually.");
+    pending.current = true; setBusy(true); setError("");
+    const timeout = setTimeout(() => setError("Still connecting to OORO. Keep this page open."), 10000);
+    try {
+      const response = await fetch("/api/auth", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...values, email: values.email.trim(), accountType: signup ? values.accountType : "" }), signal: AbortSignal.timeout(20000) });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        fail(response.status === 503 ? "OORO is unavailable right now. Your answers are still here." : response.status === 409 ? "An account uses this email. Log in or contact OORO for help." : typeof payload?.error === "string" ? payload.error : payload?.error?.message || "Check your details and try again.");
+        return;
+      }
+      if (signup) try { sessionStorage.removeItem("ooro.signup"); } catch { /* Account creation is authoritative. */ }
+      const requested = new URLSearchParams(location.search).get("next");
+      const next = safeWebReturnPath(requested);
+      location.assign("/welcome" + (requested ? "?next=" + encodeURIComponent(next) : ""));
+    } catch { fail(signup ? "We could not confirm whether your account was created. Try logging in before creating it again." : "We could not connect. Keep your details here and tap Log in to retry."); }
+    finally { clearTimeout(timeout); pending.current = false; setBusy(false); }
+  }
+  const field = (key: "name" | "email" | "phone" | "password", label: string) => <label key={key}>{label}<div className="account-input-wrap"><input aria-label={label} name={key} value={values[key]} onChange={event => update(key, event.target.value)} type={key === "password" ? show ? "text" : "password" : key === "email" ? "email" : key === "phone" ? "tel" : "text"} autoComplete={key === "password" ? signup ? "new-password" : "current-password" : key === "phone" ? "tel" : key} aria-describedby={error ? "auth-error" : undefined}/>{key === "password" && <button type="button" onClick={() => setShow(!show)} aria-pressed={show}>{show ? "Hide" : "Show"}</button>}</div></label>;
+  return <div className="account-flow">
+    {signup && <OfflineRegistration/>}<RouteProgress step={step}/>
+    <p className="account-stage">{signup ? "Your account → Your details" : "Welcome back"}{signup && <span className="account-step">Step {step + 1} of 4</span>}</p>
+    <h1 ref={heading} tabIndex={-1}>{!signup ? "Log in to OORO." : ["Who are you?", "What is your name?", "How can we reach you?", "Create a password."][step]}</h1>
+    <p>{!signup ? "Open your workspace and follow your application." : step === 0 ? "Choose what sounds like you. You can change it before creating your account." : step === 1 ? "Use your name. We ask for your organisation name later." : step === 2 ? "Use an email you can access and a phone number for application follow-up." : "Use at least 8 characters. Password managers and paste are welcome."}</p>
+    {!online && <p role="status" className="account-error">You are offline. Reconnect and submit manually; nothing will be sent automatically.</p>}
+    <form ref={form} onSubmit={submit} noValidate aria-busy={busy}>
+      {signup && step === 0 && <><fieldset><legend className="sr-only">How you want to use OORO</legend>{choices.map(([type, title, example]) => <button key={type} type="button" className="account-choice" aria-pressed={values.accountType === type} onClick={() => update("accountType", type)}><strong>{title}</strong><span>{example}</span>{values.accountType === type && <span>✓ Selected</span>}</button>)}</fieldset><button type="button" className="account-help" aria-expanded={help} onClick={() => setHelp(!help)}>Help me choose</button>{help && <p>Choose local business for your own shop, brand for your organisation, agency for client work, or vehicles for a fleet you own. Choose Explorer to learn about OORO.</p>}</>}
+      {signup && step === 1 && field("name", "Your name")}
+      {((signup && step === 2) || !signup) && field("email", "Email")}
+      {signup && step === 2 && field("phone", "Phone")}
+      {((signup && step === 3) || !signup) && field("password", "Password")}
+      {error && <p id="auth-error" role="alert" className="account-error">{error}</p>}
+      <button type="submit" className="account-primary" disabled={busy}>{busy ? signup ? "Creating your account…" : "Signing you in…" : signup ? step === 3 ? "Create account" : "Continue" : "Log in"}</button>
+      {signup && step > 0 && <button type="button" className="account-back" disabled={busy} onClick={() => move(step - 1)}>← Back</button>}
+    </form>
+    {signup && <p role="status" className="account-save">{saved}</p>}
+    {!signup && <p><Link href="/contact">Get password help</Link>. Ask OORO to reset your account password. Share your email, never your password.</p>}
+    {!signup && <p>Staff access: <Link href="/admin/login">Admin sign in</Link> · <Link href="/hr/login">Hiring sign in</Link></p>}
+    <p>{signup ? "Already have an account?" : "New to OORO?"} <Link href={signup ? "/login" : "/signup"}>{signup ? "Log in" : "Create account"}</Link></p>
+  </div>;
 }

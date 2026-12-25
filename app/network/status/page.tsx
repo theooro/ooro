@@ -10,6 +10,7 @@ import {
 import { webContext } from "@/lib/web-owner";
 import { ensureNetworkReview } from "@/lib/ensure-network-review";
 import { resolveFleetAccess } from "@/lib/fleet/access";
+import { webPrisma } from "@/lib/web-prisma";
 
 export const metadata: Metadata = { robots: { index: false, follow: false } };
 const humanize = (value: string) =>
@@ -27,6 +28,18 @@ export default async function NetworkStatusPage() {
   const organization =
     context.organization ?? (await ensureNetworkReview(context.account));
   const access = await resolveFleetAccess();
+  const membership = await webPrisma.fleetMembership.findUnique({
+    where: { accountId: context.account.id },
+    include: { organization: true },
+  });
+  const reviews = await webPrisma.verificationRequest.findMany({
+    where: { organizationId: { in: [organization.id, ...(membership ? [membership.organizationId] : [])] } },
+    orderBy: { requestedAt: "desc" },
+    select: { id: true, organizationId: true, status: true, notes: true },
+  });
+  const followUps = reviews.filter((review, index) =>
+    reviews.findIndex((item) => item.organizationId === review.organizationId) === index &&
+    ["NEEDS_INFORMATION", "REJECTED"].includes(review.status));
   const saved = context.account.onboardingData;
   const application =
     saved && typeof saved === "object" && !Array.isArray(saved)
@@ -83,6 +96,12 @@ export default async function NetworkStatusPage() {
                       </WorkspaceBadge>
                     </dd>
                   </div>
+                  {membership && <div>
+                    <dt>Fleet review</dt>
+                    <dd><WorkspaceBadge tone={membership.organization.verificationStatus === "VERIFIED" ? "good" : membership.organization.verificationStatus === "REJECTED" ? "bad" : "warning"}>
+                      {humanize(membership.organization.verificationStatus)}
+                    </WorkspaceBadge></dd>
+                  </div>}
                   <div>
                     <dt>Fleet workspace</dt>
                     <dd>
@@ -92,6 +111,12 @@ export default async function NetworkStatusPage() {
                     </dd>
                   </div>
                 </dl>
+                {followUps.map((review) => <div key={review.id} className="ws-policy">
+                  <div><h3>{review.organizationId === organization.id ? "Network" : "Fleet"} review feedback</h3>
+                    <p>{review.notes || "Contact OORO for the information needed to continue your review."}</p>
+                  </div>
+                </div>)}
+                {followUps.length > 0 && !legacy && <WorkspaceButton href="/onboarding/network">Update application</WorkspaceButton>}
                 <p className="ws-form-help">
                   {access.ok
                     ? "Your fleet organisation and owner or manager membership meet the current access requirements."

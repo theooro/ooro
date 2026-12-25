@@ -1,3 +1,4 @@
+export const fleetRequestTypes = ["SCREEN_INSTALLATION", "DRIVER_ONBOARDING", "VEHICLE_ONBOARDING", "DEVICE_ISSUE", "SCREEN_REPAIR", "VEHICLE_ISSUE", "GENERAL_REQUEST"] as const;
 export const fleetRequestStatuses = ["SUBMITTED", "UNDER_REVIEW", "APPROVED", "REJECTED", "SCHEDULED", "COMPLETED"] as const;
 export type FleetRequestStatus = typeof fleetRequestStatuses[number];
 

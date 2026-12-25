@@ -14,6 +14,8 @@ import "leaflet/dist/leaflet.css";
 type Marker = { id: string; name: string; vehicle?: { registrationNumber?: string; city?: string; type?: string; routeId?: string; depotId?: string } | null; lastLatitude: number; lastLongitude: number; lastLocationAccuracy?: number; lastLocationAt?: string; lastHeartbeatAt?: string; connectivity?: "ONLINE" | "STALE" | "OFFLINE" | "NEVER_CONNECTED"; currentCampaignId?: string; currentCreativeId?: string; currentPlaybackState?: string; currentPlaybackStartedAt?: string; manifestVersion?: number };
 const escapeAttribution = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
 
+const filterLabels: Record<string, string> = { city: "City", status: "Connection status", vehicleType: "Vehicle type", campaign: "Campaign", route: "Route", depot: "Depot" };
+
 export function LiveMapPage() {
   const [markers, setMarkers] = useState<Marker[]>([]);
   const [selected, setSelected] = useState<Marker | null>(null);
@@ -71,7 +73,7 @@ export function LiveMapPage() {
     <PageHeader eyebrow="Admin / Network" title="Live map" description="Current screen locations reported by authenticated devices." />
     <HealthBanner mock={isMockDeviceData} />
     <AdminSubnav />
-    <div className="grid gap-3 sm:grid-cols-3">{["city", "status", "vehicleType", "campaign", "route", "depot"].map(key => <label key={key} className="text-xs">{key}<input aria-label={key} value={filters[key] ?? ""} onChange={event => setFilters({ ...filters, [key]: event.target.value })} className="mt-1 block w-full border p-2 text-sm" placeholder={key === "status" ? "ONLINE / OFFLINE" : key} /></label>)}</div>
+    <div className="grid gap-3 sm:grid-cols-3">{["city", "status", "vehicleType", "campaign", "route", "depot"].map(key => <label key={key} className="text-xs">{filterLabels[key] ?? key}<input aria-label={filterLabels[key] ?? key} value={filters[key] ?? ""} onChange={event => setFilters({ ...filters, [key]: event.target.value })} className="mt-1 block w-full border p-2 text-sm" placeholder={key === "status" ? "ONLINE / OFFLINE" : key} /></label>)}</div>
     <div className="grid gap-6 xl:grid-cols-[1fr_340px]">
       <SectionCard title="Screen locations" description="Only screens with a valid recent GPS point appear here.">
         {error ? <p role="alert" className="py-12 text-sm text-red-700">{error} <button onClick={() => void load()} className="underline">Retry</button></p>

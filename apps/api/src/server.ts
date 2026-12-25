@@ -678,8 +678,12 @@ app.post('/api/auth/refresh', async (request, reply) => {
   const { refreshToken } = bodyOf(request, z.object({ refreshToken: z.string().min(20) }))
   const session = await prisma.session.findUnique({ where: { refreshTokenHash: hashSecret(refreshToken) }, include: { user: { include: { driver: true } } } })
   if (!session || session.revokedAt || session.expiresAt <= new Date() || session.user.accountStatus !== 'ACTIVE') throw new ApiError('INVALID_SESSION', 'Refresh session is invalid', 401)
-  await prisma.session.update({ where: { id: session.id }, data: { revokedAt: new Date() } })
-  return ok(request, await issueTokens(session.userId, session.user.role, session.user.driver?.id), reply)
+  const tokens = await prisma.$transaction(async tx => {
+    const claimed = await tx.session.updateMany({ where: { id: session.id, revokedAt: null, expiresAt: { gt: new Date() } }, data: { revokedAt: new Date() } })
+    if (claimed.count !== 1) throw new ApiError('INVALID_SESSION', 'Refresh session is invalid', 401)
+    return issueTokens(session.userId, session.user.role, session.user.driver?.id, undefined, tx)
+  })
+  return ok(request, tokens, reply)
 })
 app.post('/api/auth/logout', async (request, reply) => {
   const { refreshToken } = bodyOf(request, z.object({ refreshToken: z.string().min(20) }))

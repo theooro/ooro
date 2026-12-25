@@ -45,6 +45,9 @@ export type FleetData = {
   locationPolicy: { coordinatesAvailable: false; message: string };
 };
 export const requestTypes = {
+  SCREEN_REPAIR: "Screen repair",
+  VEHICLE_ISSUE: "Vehicle issue",
+  GENERAL_REQUEST: "General operational request",
   VEHICLE_ONBOARDING: "Add a vehicle",
   SCREEN_INSTALLATION: "Install a screen",
   DEVICE_ISSUE: "Report a screen issue",

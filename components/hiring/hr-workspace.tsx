@@ -31,8 +31,7 @@ export function HrWorkspace() {
     await load();
   }
   async function signOut() {
-    await fetch("/api/auth/admin/logout", { method: "POST" });
-    window.location.assign("/hr/login");
+    try { const response=await fetch("/api/auth/admin/logout", { method: "POST" }); if(!response.ok)throw new Error(); window.location.assign("/hr/login"); } catch { setMessage("Sign out could not be confirmed. Please retry."); }
   }
 
   return <section aria-labelledby="applications-heading" className="mt-10">

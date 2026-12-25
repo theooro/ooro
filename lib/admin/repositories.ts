@@ -2,7 +2,7 @@ import { parsePairingResponse } from "./pairing-response";
 import { deriveHealth, fleetHealth } from "./health";
 import type { CreateScreenInput, DeviceActivity, DeviceCommand, DeviceHeartbeat, DeviceHealth, PairingCode, Screen, ScreenFilters } from "./types";
 
-export interface ScreenRepository { listScreens(filters?: ScreenFilters): Promise<Screen[]>; getScreen(id: string): Promise<Screen | null>; createScreen(input: CreateScreenInput): Promise<Screen> }
+export interface ScreenRepository { listScreens(filters?: ScreenFilters, signal?: AbortSignal): Promise<Screen[]>; getScreen(id: string): Promise<Screen | null>; createScreen(input: CreateScreenInput): Promise<Screen> }
 export interface DeviceHealthRepository { getLatestHealth(screenId: string): Promise<DeviceHealth | null>; getFleetHealth(): Promise<{ screens: DeviceHealth[]; summary: ReturnType<typeof fleetHealth> }>; getHeartbeatHistory(screenId: string, limit?: number): Promise<DeviceHeartbeat[]>; getActivity(screenId: string, limit?: number): Promise<DeviceActivity[]> }
 export interface PairingRepository { getActiveCode(screenId: string): Promise<PairingCode | null>; createCode(screenId: string): Promise<PairingCode>; revokeCode(code: string): Promise<void> }
 export interface DeviceCommandRepository { createCommand(screenId: string, type: DeviceCommand["type"]): Promise<DeviceCommand>; getLatestCommand(screenId: string): Promise<DeviceCommand | null> }
@@ -44,7 +44,7 @@ class MockScreenRepository implements ScreenRepository {
   async createScreen(input: CreateScreenInput) { const screen: Screen = { ...input, screenId: `screen-${String(mockScreens.length + 14).padStart(3, "0")}`, deviceId: `pending-${Date.now()}`, createdAt: new Date().toISOString(), pairingStatus: "PAIRING_CODE_ACTIVE" }; mockScreens.push(screen); return screen; }
 }
 class LiveScreenRepository implements ScreenRepository {
-  async listScreens() { const response = await fetch("/api/admin/screens", { cache: "no-store" }); const payload = await response.json(); if (!response.ok) throw new Error(`${payload.error?.message ?? "Unable to load screens"}${payload.requestId ? ` Request ID: ${payload.requestId}` : ""}`); if (!Array.isArray(payload.data)) throw new Error("Invalid screen fleet response"); return payload.data as Screen[]; }
+  async listScreens(_filters?: ScreenFilters, signal?: AbortSignal) { const response = await fetch("/api/admin/screens", { cache: "no-store", signal }); const payload = await response.json(); if (!response.ok) throw Object.assign(new Error(`${payload.error?.message ?? "Unable to load screens"}${payload.requestId ? ` Request ID: ${payload.requestId}` : ""}`), { status: response.status }); if (!Array.isArray(payload.data)) throw new Error("Invalid screen fleet response"); return payload.data as Screen[]; }
   async getScreen(id: string) { const screens = await this.listScreens(); return screens.find(screen => screen.screenId === id) ?? null; }
   async createScreen(input: CreateScreenInput): Promise<Screen> { void input; throw new Error("Use the admin screen creation route"); }
 }

@@ -208,6 +208,7 @@ test("real account sessions, dashboard routes and tenant boundaries", async ({
         const addClient = await context.request.post(
           origin + "/api/agency/clients",
           {
+            headers: { origin },
             data: { clientName: "New local client", industry: "Retail" },
           },
         );
@@ -246,6 +247,7 @@ test("real account sessions, dashboard routes and tenant boundaries", async ({
         const reply = await context.request.post(
           origin + "/api/fleet/requests",
           {
+            headers: { origin },
             data: {
               requestType: "DEVICE_ISSUE",
               idempotencyKey: randomUUID(),
@@ -267,13 +269,13 @@ test("real account sessions, dashboard routes and tenant boundaries", async ({
         };
         const created = await context.request.post(
           origin + "/api/fleet/requests",
-          { data },
+          { headers: { origin }, data },
         );
         expect(created.status()).toBe(201);
         const receipt = (await created.json()).data;
         const duplicate = await context.request.post(
           origin + "/api/fleet/requests",
-          { data },
+          { headers: { origin }, data },
         );
         expect(duplicate.status()).toBe(200);
         expect((await duplicate.json()).data).toMatchObject({
@@ -346,17 +348,19 @@ test("real account sessions, dashboard routes and tenant boundaries", async ({
 
     const login = await browser.newContext();
     const invalid = await login.request.post(origin + "/api/auth", {
+      headers: { origin },
       data: { email: seeded[0].email, password: "incorrect-password" },
     });
     expect(invalid.status()).toBe(401);
     const signedIn = await login.request.post(origin + "/api/auth", {
+      headers: { origin },
       data: { email: seeded[0].email, password },
     });
     expect(signedIn.status()).toBe(200);
     expect((await login.request.get(origin + "/api/account")).status()).toBe(
       200,
     );
-    expect((await login.request.delete(origin + "/api/auth")).status()).toBe(
+    expect((await login.request.delete(origin + "/api/auth", { headers: { origin } })).status()).toBe(
       200,
     );
     expect((await login.request.get(origin + "/api/account")).status()).toBe(

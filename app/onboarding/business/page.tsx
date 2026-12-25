@@ -1,5 +1,10 @@
-import { SelfServeOnboardingForm } from "@/components/onboarding/self-serve-onboarding-form";
+import Link from "next/link";
+import { redirect } from "next/navigation";
 import { webContext } from "@/lib/web-owner";
-import { BackButton } from "@/components/app/back-button";
-
-export default async function BusinessOnboardingPage() { const context = await webContext(); const initialStep = context?.account.onboardingStatus === "IN_PROGRESS" ? Math.min(3, Math.max(1, context.account.onboardingStep + 1)) : 1; const value = context?.account.onboardingData; const initialDraft = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, FormDataEntryValue> : {}; return <main className="min-h-screen bg-[#f7f7f5] px-5 py-12 sm:px-8"><div className="mx-auto max-w-xl"><BackButton fallbackHref="/signup"/><p className="app-eyebrow mt-6">OORO / BUSINESS ONBOARDING</p><h1 className="mt-4 text-4xl font-medium">Build your local campaign.</h1><p className="mt-4 text-sm leading-6 text-neutral-500">A few details help us shape your first advertising plan.</p><div className="mt-8 border border-neutral-200 bg-white p-5 sm:p-8"><SelfServeOnboardingForm kind="business" initialStep={initialStep} initialDraft={initialDraft}/></div></div></main>; }
+import { CustomerFlow } from "@/components/onboarding/customer-flow";
+export default async function Page(){
+ const context=await webContext();if(!context)redirect("/login");
+ if(context.account.accountType!=="business".toUpperCase())redirect("/welcome");
+ const saved=context.account.onboardingData;const data:Record<string,string>={};if(saved&&typeof saved==="object"&&!Array.isArray(saved))for(const [key,value] of Object.entries(saved))if(typeof value==="string")data[key]=value;else if(key==="screenInstallation"&&typeof value==="boolean")data[key]=value?"yes":"no";
+ return <main className="account-page"><Link href="/">← OORO</Link><CustomerFlow kind="business" accountId={context.account.id} initialSelection={saved&&typeof saved==="object"&&!Array.isArray(saved)&&Array.isArray(saved.goals)?(saved.goals).map(String):[]} initial={{...data,phone:context.account.phone||"",workEmail:context.email,companyEmail:context.email}}/></main>;
+}

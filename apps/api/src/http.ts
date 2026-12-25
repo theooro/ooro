@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client"
 import type { FastifyRequest } from 'fastify'
 import { jwtVerify, SignJWT } from 'jose'
 import { createHash, randomBytes } from 'node:crypto'
@@ -12,9 +13,9 @@ export type AuthContext = { userId: string; role: string; driverId?: string; dis
 export const hashSecret = (value: string) => createHash('sha256').update(value).digest('hex')
 export const randomSecret = (bytes = 32) => randomBytes(bytes).toString('hex')
 
-export async function issueTokens(userId: string, role: string, driverId?: string, sessionMeta?: { userAgent?: string; ipAddress?: string }) {
+export async function issueTokens(userId: string, role: string, driverId?: string, sessionMeta?: { userAgent?: string; ipAddress?: string }, database: Pick<Prisma.TransactionClient, "session"> = prisma) {
   const refreshToken = randomSecret()
-  const session = await prisma.session.create({ data: { userId, refreshTokenHash: hashSecret(refreshToken), expiresAt: new Date(Date.now() + config.refreshTtlSeconds * 1000), userAgent: sessionMeta?.userAgent?.slice(0, 512), ipAddress: sessionMeta?.ipAddress?.slice(0, 64) } })
+  const session = await database.session.create({ data: { userId, refreshTokenHash: hashSecret(refreshToken), expiresAt: new Date(Date.now() + config.refreshTtlSeconds * 1000), userAgent: sessionMeta?.userAgent?.slice(0, 512), ipAddress: sessionMeta?.ipAddress?.slice(0, 64) } })
   const accessToken = await new SignJWT({ role, ...(driverId ? { driverId } : {}), sid: session.id })
     .setProtectedHeader({ alg: 'HS256' }).setSubject(userId).setIssuedAt()
     .setExpirationTime(`${config.accessTtlSeconds}s`).sign(secret)

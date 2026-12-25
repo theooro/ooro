@@ -1,3 +1,4 @@
+import { singleFlightRefresh } from "./session-refresh";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { backendApiUrl } from "@/lib/backend-url";
@@ -45,8 +46,9 @@ export async function clearBackendSession() {
   const tokens = value ? unseal(value) : null;
   if (tokens) {
     try {
-      await fetch(backendUrl("/api/auth/logout"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ refreshToken: tokens.refreshToken }), cache: "no-store" });
-    } catch { /* Local cookie removal must still complete when the API is unavailable. */ }
+      const response = await fetch(backendUrl("/api/auth/logout"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ refreshToken: tokens.refreshToken }), cache: "no-store", signal: AbortSignal.timeout(15000) });
+      if (!response.ok) throw new AdminAuthError("ADMIN_BACKEND_UNAVAILABLE", 502);
+    } catch { throw new AdminAuthError("ADMIN_BACKEND_UNAVAILABLE", 502); }
   }
   cookieStore.set(SESSION_COOKIE, "", { httpOnly: true, expires: new Date(0), path: "/" });
 }
@@ -59,19 +61,27 @@ const backendUrl = (path: string) => {
 };
 
 async function backendAuth(path: string, token: string) {
-  const response = await fetch(backendUrl(path), { headers: { authorization: `Bearer ${token}` }, cache: "no-store" });
+  const response = await fetch(backendUrl(path), { headers: { authorization: `Bearer ${token}` }, cache: "no-store", signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new AdminAuthError(response.status === 403 ? "ADMIN_ACCESS_DENIED" : response.status === 401 ? "SESSION_EXPIRED" : "ADMIN_BACKEND_UNAVAILABLE", response.status === 403 ? 403 : response.status === 401 ? 401 : 502);
   const payload = await response.json() as { data?: BackendAuth };
   return payload.data ?? payload as unknown as BackendAuth;
 }
 
 async function refresh(tokens: TokenSet) {
-  const response = await fetch(backendUrl("/api/auth/refresh"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ refreshToken: tokens.refreshToken }), cache: "no-store" });
-  if (!response.ok) throw new AdminAuthError("SESSION_EXPIRED", 401);
-  const payload = await response.json() as { data?: TokenSet };
-  const next = payload.data ?? payload as unknown as TokenSet;
-  if (!next.accessToken || !next.refreshToken) throw new AdminAuthError("SESSION_EXPIRED", 401);
-  await saveBackendSession(next); return next;
+  const key = createHash("sha256").update(tokens.refreshToken).digest("hex");
+  const next = await singleFlightRefresh(key, async () => {
+    let response: Response;
+    try { response = await fetch(backendUrl("/api/auth/refresh"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ refreshToken: tokens.refreshToken }), cache: "no-store", signal: AbortSignal.timeout(15000) }); }
+    catch { throw new AdminAuthError("ADMIN_BACKEND_UNAVAILABLE", 502); }
+    if (!response.ok) throw new AdminAuthError(response.status >= 500 || response.status === 429 ? "ADMIN_BACKEND_UNAVAILABLE" : "SESSION_EXPIRED", response.status >= 500 || response.status === 429 ? 502 : 401);
+    const payload = await response.json().catch(() => null);
+    const rotated = payload?.data ?? payload;
+    if (!rotated?.accessToken || !rotated.refreshToken) throw new AdminAuthError("ADMIN_BACKEND_UNAVAILABLE", 502);
+    return rotated as TokenSet;
+  });
+  // Each waiting route handler must set its own response cookie.
+  await saveBackendSession(next);
+  return next;
 }
 
 export async function getAuthenticatedAdmin({ refreshSession = true } = {}) {
@@ -121,7 +131,7 @@ export async function proxyAdminRequest(path: string, init: RequestInit = {}) {
   const admin = await getAuthenticatedAdmin();
   const headers = new Headers(init.headers); headers.set("authorization", `Bearer ${admin.accessToken}`);
   let response = await fetch(backendUrl(path), { ...init, headers, cache: "no-store" });
-  if (response.status === 401 || response.status === 403) {
+  if (response.status === 401) {
     const value = (await cookies()).get(SESSION_COOKIE)?.value; const tokens = value ? unseal(value) : null;
     if (!tokens) throw new AdminAuthError("SESSION_EXPIRED", 401);
     const next = await refresh(tokens); headers.set("authorization", `Bearer ${next.accessToken}`);
