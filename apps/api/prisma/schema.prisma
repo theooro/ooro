@@ -1359,6 +1359,11 @@ model AuditLog {
   actor      User?    @relation(fields: [actorId], references: [id])
 
   @@index([entityType, entityId, createdAt])
+  // Newest-first listing and its single-column filters; (createdAt, id) is the pagination order.
+  @@index([createdAt, id])
+  @@index([actorId, createdAt, id])
+  @@index([action, createdAt, id])
+  @@index([entityId, createdAt, id])
 }
 
 model IdempotencyKey {
