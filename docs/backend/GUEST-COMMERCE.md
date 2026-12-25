@@ -1,15 +1,22 @@
-# Historical guest campaign records
+# Guest campaign requests and historical orders
 
-PostgreSQL/Prisma is authoritative for users, admins, campaigns, creatives, assets, assignments, proof-of-play and device commands. MongoDB may retain historical guest campaign orders, provider references, receipts and audit state for reporting.
+Guest campaign requests are stored in the existing PostgreSQL
+`GuestCampaignOrder` model. `POST /api/public/campaign-orders` validates and
+records a request without creating a Razorpay order. Clients may send an
+`Idempotency-Key` header to safely retry the same request. Checkout
+verification at `POST /api/public/campaign-orders/verify` returns HTTP 410.
 
-MongoDB is optional historical-record access only. OORO no longer creates orders, calls a payment provider, verifies signatures, captures payments, processes webhooks or activates campaigns from payment events. Existing financial records and references are retained read-only.
+Historical paid records remain visible to authorized admins. A customer can
+read an order or PDF receipt only with its existing receipt access token.
+Receipt access remains limited to paid or fulfilled records.
 
-```env
-MONGODB_URI=mongodb://localhost:27017/ooro
-```
+The signed `POST /api/webhooks/razorpay` endpoint remains active for outstanding
+payment reconciliation and uses PostgreSQL for event deduplication and order
+updates. Keep its secret and delivery configured until Finance verifies that
+there are no pending payment, refund, dispute, or delivery obligations. This
+endpoint does not make guest campaign checkout available again.
 
-The legacy endpoint remains addressable for clients that have not migrated, but returns HTTP 410 without acknowledging or mutating events:
-
-```text
-POST /api/webhooks/razorpay
-```
+Historical MongoDB data has not been asserted migrated. Export availability,
+backup evidence and production reconciliation must be verified with the
+utility and runbook in `docs/architecture/POSTGRESQL_CONSOLIDATION.md` before
+removing the historical source.

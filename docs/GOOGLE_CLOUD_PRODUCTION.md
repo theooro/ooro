@@ -49,8 +49,9 @@ not made public by deployment.
 
 ## Remaining production blockers
 
-- Legacy guest-order persistence still requires a separately provisioned
-  `MONGODB_URI`; this deployment intentionally does not add MongoDB.
+- Historical MongoDB guest-order export availability and production
+  reconciliation remain prerequisites before declaring historical cutover
+  complete. The runtime API itself no longer requires MongoDB.
 - Razorpay is deliberately left in test mode and unconfigured when test
   credentials are absent.
 - The deployer must have permission to build, deploy Cloud Run services/jobs,
