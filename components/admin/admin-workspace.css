@@ -79,10 +79,6 @@ html[data-theme] .ooro-app-shell.ooro-admin {
 .ooro-app-shell.ooro-admin .admin-topbar > div.absolute { max-height: calc(100dvh - 88px); overflow-y: auto; border-radius: 12px; color: #090b0a; background: #fff !important; border-color: #dfe3d9 !important; }
 .ooro-app-shell.ooro-admin .admin-topbar .bg-white { background: #fff !important; }
 .ooro-app-shell.ooro-admin .admin-topbar input { color: #090b0a; background: #fff; border-color: #dfe3d9; }
-.ooro-app-shell.ooro-admin .admin-subnav { flex-wrap: nowrap; gap: 8px; overflow-x: auto; padding: 0 0 8px; margin-bottom: 0; scrollbar-width: thin; }
-.ooro-app-shell.ooro-admin .admin-subnav a { display: inline-flex; align-items: center; min-height: 44px; flex-shrink: 0; white-space: nowrap; padding: 8px 12px; font-size: 12px; border-bottom: 0; border-radius: 8px; }
-.ooro-app-shell.ooro-admin .admin-subnav a[aria-current] { color: #090b0a !important; background: #eaf0d3; box-shadow: inset 0 -2px #899b21; font-weight: 650; }
-.ooro-app-shell.ooro-admin .admin-subnav a:hover { background: #eef0e8; }
 
 /* Controls: preserve native validation, handlers, values and disabled states. */
 .ooro-app-shell.ooro-admin :is(button,a,input,textarea,select,summary):focus-visible { outline: 2px solid #52631b; outline-offset: 3px; }
@@ -165,4 +161,9 @@ html[data-theme] .ooro-app-shell.ooro-admin {
 }
 @media (prefers-reduced-motion: reduce) {
   .ooro-app-shell.ooro-admin *, .ooro-app-shell.ooro-admin *::before, .ooro-app-shell.ooro-admin *::after { scroll-behavior: auto; animation: none !important; transition: none !important; }
+}
+
+/* Narrow phones: the workspace label collides with the icon buttons. */
+@media (max-width: 420px) {
+  .ooro-app-shell.ooro-admin .admin-topbar .font-medium.sm\:hidden { display: none; }
 }

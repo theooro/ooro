@@ -1,7 +1,4 @@
 "use client";
-import Link from "next/link";
-import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
 import { AlertTriangle, Check, Circle, ImageIcon, Info, Play, Radio, WifiOff } from "lucide-react";
 import type { ConnectivityStatus, DeviceHealth, HealthSeverity, PairingStatus, PlayerStatus } from "@/lib/admin/types";
 import { exactTime, formatBytes, percent, relativeTime } from "@/lib/admin/format";
@@ -32,23 +29,4 @@ export function LiveCreativePreview({ creative, state, verified, compact = false
     {!image && !video && <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-neutral-400"><ImageIcon size={compact ? 18 : 28}/>{!compact && <span className="text-xs">Preview unavailable</span>}</div>}
     <div className={`pointer-events-none absolute flex items-center gap-1.5 rounded-full px-2 py-1 text-[9px] font-semibold uppercase tracking-[.1em] ${verified && playing ? "bg-[#dfff00] text-black" : "bg-black/80 text-white"} ${compact ? "bottom-1.5 left-1.5" : "left-3 top-3"}`}><Radio size={9}/>{offlinePlayback ? "Cached playback" : verified && playing ? "Reported live" : playing ? "Last reported" : "Not playing"}</div>
   </div>;
-}
-export function AdminSubnav({ children }: { children?: ReactNode }) {
-  const pathname = usePathname();
-  const links = [
-    ["Schedule Ads", "/admin/campaigns"],
-    ["Upload Ads", "/admin/creatives"],
-    ["Content & Zones", "/admin/content"],
-    ["Screens", "/admin/screens"],
-    ["Live map", "/admin/map"],
-    ["Device Health", "/admin/device-health"],
-    ["Drivers", "/admin/drivers"],
-    ["Orders", "/admin/orders"],
-    ["Operations", "/admin/operations"],
-  ] as const;
-
-  return <nav aria-label="Admin workspace" className="admin-subnav mb-6 flex max-w-full items-center gap-x-5 overflow-x-auto whitespace-nowrap border-b border-neutral-200 text-sm">{links.map(([label, href]) => {
-    const active = pathname === href || pathname.startsWith(`${href}/`);
-    return <Link key={href} href={href} aria-current={active ? "page" : undefined} className={active ? "border-b-2 border-[#dfff00] pb-3 font-medium text-neutral-900" : "pb-3 text-neutral-500 hover:text-neutral-900"}>{label}</Link>;
-  })}{children}</nav>;
 }

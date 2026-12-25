@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Plus, Search, Unplug } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { ConfirmDialog, PageHeader, PrimaryButton, SectionCard } from "@/components/app/app-ui";
-import { AdminSubnav, ConnectivityStatus, HealthBanner, LiveCreativePreview, RelativeTime } from "./admin-ui";
+import { ConnectivityStatus, HealthBanner, LiveCreativePreview, RelativeTime } from "./admin-ui";
 import { deviceCommandRepository, isMockDeviceData, screenRepository } from "@/lib/admin/repositories";
 import type { ConnectivityStatus as Connectivity, Screen } from "@/lib/admin/types";
 
@@ -77,7 +77,6 @@ export function ScreensPage({ canManage = false }: { canManage?: boolean }) {
   return <div className="space-y-7">
     <PageHeader title="Screen fleet" description="Check connectivity and playback, or open a screen to manage its settings." action={<PrimaryButton href="/admin/screens/new"><Plus size={15} className="mr-2"/>Add screen</PrimaryButton>}/>
     <HealthBanner mock={isMockDeviceData}/>
-    <AdminSubnav/>
     <section aria-label="Fleet overview" className="flex flex-col gap-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4">
       <div className="flex flex-wrap gap-2" role="group" aria-label="Quick fleet filters">
         {([["ALL", "All screens", screens.length], ["ATTENTION", "Needs attention", attentionCount], ["PLAYING", "Verified playing", live.length]] as const).map(([value, label, count]) => <button key={value} type="button" aria-pressed={fleetView === value} onClick={() => setFleetView(value)} className={`min-h-10 rounded-lg border px-3 py-2 text-sm transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black ${fleetView === value ? "border-[var(--brand-yellow)] bg-[var(--brand-yellow)] font-medium text-black" : "border-neutral-200 bg-white text-neutral-700 hover:border-neutral-400"}`}>
