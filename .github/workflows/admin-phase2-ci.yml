@@ -13,6 +13,7 @@ on:
       - "lib/**"
       - "public/**"
       - "apps/api/**"
+      - "apps/deviceos-api/**"
       - "app/admin/**"
       - "app/api/admin/users/**"
       - "app/api/auth/admin/accept-invitation/**"
@@ -79,6 +80,8 @@ jobs:
         run: pnpm --filter @ooro/api exec node --test --import tsx ../../lib/auth/request-origin.test.ts
       - name: API integration and unit tests
         run: pnpm --filter @ooro/api test
+      - name: DeviceOS service tests
+        run: pnpm --filter @ooro/deviceos-api test
       - name: DeviceOS deployment form validation tests
         run: pnpm --filter @ooro/api exec node --test --import tsx ../../lib/admin/deviceos-deployment-form.test.ts
       - name: Unpair status

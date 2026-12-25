@@ -2260,6 +2260,15 @@ model AdminRecoveryCode {
   @@index([userId])
 }
 
+/// Permission to set up an authenticator, handed over outside the sign-in flow.
+model AdminMfaEnrollment {
+  userId        String   @id @db.Uuid
+  codeHash      String
+  challengeHash String?
+  expiresAt     DateTime
+  createdAt     DateTime @default(now())
+}
+
 model AdminMfaChallenge {
   id         String    @id @default(uuid()) @db.Uuid
   userId     String    @db.Uuid

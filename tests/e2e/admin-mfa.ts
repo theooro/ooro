@@ -1,4 +1,6 @@
 import { expect, type Page } from "@playwright/test";
+import { createHash, randomBytes } from "node:crypto";
+import { PrismaClient } from "@prisma/client";
 import { totpCode } from "../../apps/api/src/domain/totp";
 
 const accounts = new Map<string, { secret: string; step: number }>();
@@ -12,9 +14,28 @@ export function nextAdminCode(email: string, secret?: string) {
   return totpCode(value, step);
 }
 
-/** Second sign-in step on /admin/login, enrolling the account the first time. */
+/** Stands in for a Super Admin or operator issuing an enrolment code. */
+export async function approveEnrollment(email: string) {
+  const url = process.env.OORO_PLATFORM_TEST_DATABASE ?? process.env.DATABASE_URL;
+  const prisma = new PrismaClient({ datasources: { db: { url } } });
+  try {
+    const { id } = await prisma.user.findUniqueOrThrow({ where: { email }, select: { id: true } });
+    const code = randomBytes(8).toString("hex").toUpperCase();
+    const data = { codeHash: createHash("sha256").update(code).digest("hex"), challengeHash: null, expiresAt: new Date(Date.now() + 60_000) };
+    await prisma.adminMfaEnrollment.upsert({ where: { userId: id }, create: { userId: id, ...data }, update: data });
+    return code;
+  } finally { await prisma.$disconnect(); }
+}
+
+/** Second sign-in step on a staff login page, enrolling the account the first time. */
 export async function completeAdminMfa(page: Page, email: string) {
+  const approval = page.getByLabel("Enrolment code");
   const field = page.getByLabel(/Six-digit code/);
+  await expect(approval.or(field)).toBeVisible();
+  if (await approval.isVisible()) {
+    await approval.fill(await approveEnrollment(email));
+    await page.getByRole("button", { name: "Continue" }).click();
+  }
   await expect(field).toBeVisible();
   const enrolling = await page.getByAltText("Authenticator setup QR code").isVisible();
   const secret = enrolling ? (await page.locator("form p.font-mono").innerText()).trim() : undefined;

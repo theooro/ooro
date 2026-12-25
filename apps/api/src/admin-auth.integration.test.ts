@@ -5,15 +5,7 @@ import { app } from './server.js'
 import { prisma } from './prisma.js'
 import { createPasswordToken, hashPassword, passwordTokenHash } from './domain/admin-password-auth.js'
 import { hashSecret, issueTokens } from './http.js'
-import { totpCode } from './domain/totp.js'
-
-/** Password sign-in followed by first-time enrolment; returns the response that carries the session. */
-async function signIn(email: string | null, password: string) {
-  const first = await app.inject({ method: 'POST', url: '/api/auth/admin/login', payload: { email, password } })
-  if (first.statusCode !== 200) return first
-  const { challengeToken, secret } = first.json().data
-  return app.inject({ method: 'POST', url: '/api/auth/admin/mfa/verify', payload: { challengeToken, code: totpCode(secret, Math.floor(Date.now() / 30_000)) } })
-}
+import { signInWithEnrollment as signIn } from './test-support/mfa.js'
 
 const databaseUrl = process.env.DATABASE_URL ?? ''
 const enabled = process.env.OORO_ADMIN_AUTH_INTEGRATION_TESTS === 'true' && /ooro_test/.test(databaseUrl)
