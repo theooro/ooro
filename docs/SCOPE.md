@@ -98,13 +98,13 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 | English | Implemented, not verified | |
 | Kannada, Telugu, Hindi | Not implemented | Five-string resource files exist, but no screen reads them |
 | Onboarding and KYC | Partially implemented | Typical driving days and hours are not collected |
-| Vehicle association | Partially implemented | Pairing sends a placeholder vehicle ID, which the API rejects |
-| Rental-driver switching | Partially implemented | API supports it; the app has no switch or shift-start screen |
+| Vehicle association | Implemented, not verified on a device | Needs an administrator-issued driver code to pair a screen |
+| Rental-driver switching | Implemented, not verified on a device | An administrator grants relief drivers access on the screen page |
 | Duty sessions and duty location | Implemented, not verified | |
 | Ride detection | Partially implemented | Opt-in notification reading only; needs privacy review. No manual start, stop or platform choice |
 | Trip capture | Partially implemented | Per-ride capture API is not used by the app |
 | Earnings and payouts | Partially implemented | Balances and history shown; no payout request or dispute screen |
-| Brightness request | Partially implemented | Needs an active shift, which the app cannot start |
+| Brightness request | Implemented, not verified on a device or panel | Needs a screen shift and a calibrated `dim-floor-N` tag |
 | Emergency assistance | Not implemented | No SOS or direct emergency call |
 | Road-rage and accident assistance | Not implemented | |
 | Breakdown and screen repair | Partially implemented | General support categories only |

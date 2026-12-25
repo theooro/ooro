@@ -257,6 +257,17 @@ export function registerAssignments(app: FastifyInstance) {
     })
     return response(r, { requests, commands })
   })
+  app.get('/api/admin/v1/access', async (r) => {
+    await requirePermission(r, 'operations:write')
+    const { displayId } = z.object({ displayId: uuid }).parse(r.query)
+    const rows = await prisma.driverAccess.findMany({ where: { displayId, revokedAt: null }, orderBy: { grantedAt: 'asc' } })
+    const drivers = await prisma.driver.findMany({ where: { id: { in: rows.map((row) => row.driverId) } }, select: { id: true, user: { select: { name: true, phone: true } } } })
+    const screen = await prisma.display.findUnique({ where: { id: displayId }, select: { vehicleId: true } })
+    return response(r, { vehicleId: screen?.vehicleId ?? null, grants: rows.map((row) => {
+      const user = drivers.find((candidate) => candidate.id === row.driverId)?.user
+      return { id: row.id, driverId: row.driverId, vehicleId: row.vehicleId, name: user?.name ?? user?.phone ?? row.driverId }
+    }) })
+  })
   app.post('/api/admin/v1/access', async (r) => {
     const a = await requirePermission(r, 'operations:write')
     const { grant, ...p } = z
