@@ -3,7 +3,7 @@ import { jwtVerify, SignJWT } from 'jose'
 import { createHash, randomBytes } from 'node:crypto'
 import { config } from './config.js'
 import { prisma } from './prisma.js'
-import { forbidden, unauthorized } from './errors.js'
+import { ApiError, forbidden, unauthorized } from './errors.js'
 
 const secret = new TextEncoder().encode(config.jwtSecret)
 export type AuthContext = { userId: string; role: string; driverId?: string; displayId?: string }
@@ -11,38 +11,43 @@ export type AuthContext = { userId: string; role: string; driverId?: string; dis
 export const hashSecret = (value: string) => createHash('sha256').update(value).digest('hex')
 export const randomSecret = (bytes = 32) => randomBytes(bytes).toString('hex')
 
-export async function issueTokens(userId: string, role: string, driverId?: string, sessionMeta?: { userAgent?: string; ipAddress?: string }) {
-  const accessToken = await new SignJWT({ role, ...(driverId ? { driverId } : {}) })
-    .setProtectedHeader({ alg: 'HS256' }).setSubject(userId).setIssuedAt()
-    .setExpirationTime(`${config.accessTtlSeconds}s`).sign(secret)
-  const refreshToken = randomSecret()
-  await prisma.session.create({ data: { userId, refreshTokenHash: hashSecret(refreshToken), expiresAt: new Date(Date.now() + config.refreshTtlSeconds * 1000), userAgent: sessionMeta?.userAgent?.slice(0, 512), ipAddress: sessionMeta?.ipAddress?.slice(0, 64) } })
-  return { accessToken, refreshToken }
-}
+const adminRoles = ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS', 'SUPPORT', 'FINANCE']
+const mfaFreshMillis = 10 * 60_000
 
-export async function authenticate(request: FastifyRequest): Promise<AuthContext> {
+/** Administrator tokens come from the main API and are honoured only while their MFA session lives. */
+export async function authenticate(request: FastifyRequest): Promise<AuthContext & { mfaVerifiedAt?: Date }> {
   const token = request.headers.authorization?.replace(/^Bearer\s+/i, '')
   if (!token) throw unauthorized()
   try {
-    const verified = await jwtVerify(token, secret, { algorithms: ['HS256'] })
-    if (!verified.payload.sub) throw unauthorized()
-    return { userId: String(verified.payload.sub), role: String(verified.payload.role ?? 'DRIVER'), driverId: verified.payload.driverId ? String(verified.payload.driverId) : undefined }
+    const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] })
+    if (!payload.sub) throw unauthorized()
+    const auth = { userId: String(payload.sub), role: String(payload.role ?? 'DRIVER'), driverId: payload.driverId ? String(payload.driverId) : undefined }
+    if (!adminRoles.includes(auth.role)) return auth
+    const session = typeof payload.sid === 'string'
+      ? await prisma.session.findFirst({ where: { id: payload.sid, userId: auth.userId, revokedAt: null, expiresAt: { gt: new Date() } }, select: { mfaVerifiedAt: true } })
+      : null
+    if (!session?.mfaVerifiedAt) throw unauthorized('Administrator session has expired')
+    return { ...auth, mfaVerifiedAt: session.mfaVerifiedAt }
   } catch { throw unauthorized('Invalid or expired access token') }
 }
 
-async function verifyCurrentUser(auth: AuthContext) {
+async function verifyCurrentUser(request: FastifyRequest, auth: AuthContext & { mfaVerifiedAt?: Date }) {
   const user = await prisma.user.findUnique({ where: { id: auth.userId }, select: { role: true, accountStatus: true } })
   if (!user || user.accountStatus !== 'ACTIVE' || user.role !== auth.role) throw forbidden('Account access has changed')
+  // Everything this service changes reaches physical screens, so writes need a recent code.
+  if (auth.mfaVerifiedAt && request.method !== 'GET' && request.method !== 'HEAD' && Date.now() - auth.mfaVerifiedAt.getTime() > mfaFreshMillis) {
+    throw new ApiError('MFA_REAUTH_REQUIRED', 'Enter your authentication code to continue', 403)
+  }
   return auth
 }
 export async function requireAuth(request: FastifyRequest) {
   const auth = await authenticate(request)
-  return ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS', 'SUPPORT', 'FINANCE'].includes(auth.role) ? verifyCurrentUser(auth) : auth
+  return adminRoles.includes(auth.role) ? verifyCurrentUser(request, auth) : auth
 }
 export async function requireRoles(request: FastifyRequest, roles: string[]) {
   const auth = await authenticate(request)
   if (!roles.includes(auth.role)) throw forbidden()
-  return verifyCurrentUser(auth)
+  return verifyCurrentUser(request, auth)
 }
 
 export async function authenticateDisplay(request: FastifyRequest) {
