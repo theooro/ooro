@@ -43,7 +43,13 @@ check_status "generic password reset request" 202 POST "$API_URL/api/auth/admin/
 
 if [[ -n "${ADMIN_EMAIL:-}" && -n "${ADMIN_PASSWORD:-}" ]]; then
   login_status="$(jq -cn '{email:env.ADMIN_EMAIL,password:env.ADMIN_PASSWORD}' | curl -sS --max-time 20 -H 'content-type: application/json' --data-binary @- -o "$TMP_DIR/login" -w '%{http_code}' "$API_URL/api/auth/admin/login")" || login_status="000"
-  if [[ "$login_status" != "200" ]]; then
+  # Sign-in needs a second factor: pass the current authenticator code of an
+  # already enrolled account in ADMIN_MFA_CODE. This script never enrols.
+  if [[ "$login_status" == "200" ]] && jq -e '.data.mfaRequired' "$TMP_DIR/login" >/dev/null && [[ -n "${ADMIN_MFA_CODE:-}" ]]; then
+    login_status="$(jq -c '{challengeToken:.data.challengeToken,code:env.ADMIN_MFA_CODE}' "$TMP_DIR/login" | curl -sS --max-time 20 -H 'content-type: application/json' --data-binary @- -o "$TMP_DIR/verified" -w '%{http_code}' "$API_URL/api/auth/admin/mfa/verify")" || login_status="000"
+    mv "$TMP_DIR/verified" "$TMP_DIR/login"
+  fi
+  if [[ "$login_status" != "200" ]] || ! jq -e '.data.accessToken' "$TMP_DIR/login" >/dev/null; then
     printf 'FAIL %-32s expected=200 actual=%s\n' "admin login" "$login_status"
     fail=$((fail + 1))
   else

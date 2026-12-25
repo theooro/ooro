@@ -12,7 +12,7 @@ test('partner OAuth and event routes enforce auth, scope, environment, consent, 
   const partnerA = await prisma.partnerOrganization.create({ data: { name: `synthetic-a-${randomUUID()}` } })
   const partnerB = await prisma.partnerOrganization.create({ data: { name: `synthetic-b-${randomUUID()}` } })
   const admin = await prisma.user.create({data:{phone:`partner-admin-${randomUUID()}`,role:'SUPER_ADMIN',accountStatus:'ACTIVE'}})
-  const adminToken=(await issueTokens(admin.id,admin.role)).accessToken
+  const adminToken=(await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
   const secretA = randomUUID() + randomUUID()
   const secretReadOnly = randomUUID() + randomUUID()
   const secretB = randomUUID() + randomUUID()

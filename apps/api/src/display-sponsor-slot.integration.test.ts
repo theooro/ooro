@@ -12,7 +12,7 @@ const enabled = process.env.OORO_DISPLAY_SPONSOR_INTEGRATION_TESTS === 'true'
 test('explicit sponsor placement stays eligible on repeated saves and cannot bypass creative approval', { skip: !enabled }, async () => {
   const suffix = randomUUID()
   const admin = await prisma.user.create({ data: { phone: `sponsor-admin-${suffix}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
-  const { accessToken } = await issueTokens(admin.id, admin.role)
+  const { accessToken } = await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })
   const headers = { authorization: `Bearer ${accessToken}` }
   const screen = await prisma.display.create({ data: { deviceId: `sponsor-screen-${suffix}`, name: 'Sponsor integration fixture', deviceTokenHash: hashSecret(suffix), state: 'READY', appVersion: '0.3.4-staging.layouts', supportsDeliveryQuota: true, supportsSponsoredSlot: true, zoneConfig: { create: { layoutType: 'V3_SPONSORED', layoutContractVersion: 3 } } } })
   const campaign = await prisma.campaign.create({ data: { name: `Sponsor fixture ${suffix}`, status: 'ACTIVE', commercialFundingStatus: 'PAID', startsAt: new Date(Date.now() - 60_000), endsAt: new Date(Date.now() + 3600_000), creatives: { create: { name: 'Approved image', type: 'IMAGE', status: 'APPROVED', durationSeconds: 10, asset: { create: { fileName: 'sponsor.png', storageKey: `sponsor-test/${suffix}`, url: 'https://assets.example.invalid/sponsor.png', checksum: 'a'.repeat(64), mimeType: 'image/png', active: true } } } } }, include: { creatives: true } })

@@ -11,8 +11,8 @@ test('published layout assignment, scoped acknowledgement, group targeting and r
   process.env.OORO_LIVE_LAYOUTS_ENABLED = 'true'
   const superAdmin = await db.user.create({ data: { role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const admin = await db.user.create({ data: { role: 'ADMIN', accountStatus: 'ACTIVE' } })
-  const auth = (await issueTokens(superAdmin.id, superAdmin.role)).accessToken
-  const restricted = (await issueTokens(admin.id, admin.role)).accessToken
+  const auth = (await issueTokens(superAdmin.id, superAdmin.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
+  const restricted = (await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
   const token = randomUUID()
   const screen = await db.display.create({ data: { deviceId: randomUUID(), name: 'Layout acceptance', tags: ['cap:live-layout-v1'], state: 'READY', pairingStatus: 'PAIRED', deviceTokenHash: hashSecret(token), supportsDeliveryQuota: true, supportsSponsoredSlot: true, appVersion: '0.3.5-rc.2', lastHeartbeatAt: new Date() } })
   async function call(url: string, payload?: object, bearer = auth, expected = 200) {

@@ -14,8 +14,8 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
   const admin = await prisma.user.create({ data: { phone: `deviceos-admin-${randomUUID()}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const regularAdmin = await prisma.user.create({ data: { phone: `deviceos-regular-admin-${randomUUID()}`, role: 'ADMIN', accountStatus: 'ACTIVE' } })
   const support = await prisma.user.create({ data: { phone: `deviceos-support-${randomUUID()}`, role: 'SUPPORT', accountStatus: 'ACTIVE' } })
-  const { accessToken: adminToken } = await issueTokens(admin.id, admin.role)
-  const { accessToken: supportToken } = await issueTokens(support.id, support.role)
+  const { accessToken: adminToken } = await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })
+  const { accessToken: supportToken } = await issueTokens(support.id, support.role, undefined, { mfaVerifiedAt: new Date() })
   const adminHeaders = { authorization: `Bearer ${adminToken}` }
   const displayOne = await prisma.display.create({ data: { deviceId: `deviceos-${randomUUID()}`, name: 'DeviceOS integration one', state: 'READY' } })
   const displayTwo = await prisma.display.create({ data: { deviceId: `deviceos-${randomUUID()}`, name: 'DeviceOS integration two', state: 'READY' } })
@@ -26,7 +26,7 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
   await prisma.displayPairingCode.create({ data: { displayId: displayTwo.id, codeHash: hashSecret(pairingTwo), codeLast4: pairingTwo.slice(-4), purpose: 'DEVICEOS', expiresAt: new Date(Date.now() + 60_000) } })
   const screenPlayerWrongPurpose = await app.inject({ method: 'POST', url: '/api/device/pair', payload: { pairingCode: pairingOne, deviceId: `player-${randomUUID()}` } })
   assert.equal(screenPlayerWrongPurpose.statusCode, 400, screenPlayerWrongPurpose.body)
-  const { accessToken: regularAdminToken } = await issueTokens(regularAdmin.id, regularAdmin.role)
+  const { accessToken: regularAdminToken } = await issueTokens(regularAdmin.id, regularAdmin.role, undefined, { mfaVerifiedAt: new Date() })
   const regularAdminHeaders = { authorization: `Bearer ${regularAdminToken}` }
   const supportHeaders = { authorization: `Bearer ${supportToken}` }
   const enrolledOne = await app.inject({ method: 'POST', url: '/api/deviceos/enroll', payload: { pairingCode: pairingOne, agentVersionName: 'test', agentVersionCode: 1 } })

@@ -17,8 +17,8 @@ test('Screen Player recovery reuses one screen code, retries credentials idempot
   const deletedOwnerId = randomUUID()
   const admin = await prisma.user.create({ data: { phone: `recovery-admin-${suffix}`, role: 'ADMIN', accountStatus: 'ACTIVE' } })
   const support = await prisma.user.create({ data: { phone: `recovery-support-${suffix}`, role: 'SUPPORT', accountStatus: 'ACTIVE' } })
-  const { accessToken: adminToken } = await issueTokens(admin.id, admin.role)
-  const { accessToken: supportToken } = await issueTokens(support.id, support.role)
+  const { accessToken: adminToken } = await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })
+  const { accessToken: supportToken } = await issueTokens(support.id, support.role, undefined, { mfaVerifiedAt: new Date() })
   const deviceIdOne = `recovery-device-one-${suffix}`
   const deviceIdTwo = `recovery-device-two-${suffix}`
   let campaignId: string | undefined

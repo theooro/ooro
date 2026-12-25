@@ -13,7 +13,7 @@ test('document pause rejects writes before storage or processing and keeps healt
   const { session, user } = prisma
   t.after(() => { Object.assign(prisma, { session, user }) })
   Object.assign(prisma, {
-    session: { findFirst: async () => ({ id: 'session' }) },
+    session: { findFirst: async () => ({ id: 'session', mfaVerifiedAt: new Date() }) },
     user: { findUnique: async () => ({ role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' }) },
   })
   const token = (role: string) => new SignJWT({ role, sid: 'session' }).setSubject('test')

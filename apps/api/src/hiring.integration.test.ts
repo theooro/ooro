@@ -12,7 +12,7 @@ const enabled = process.env.OORO_HIRING_INTEGRATION_TESTS === 'true'
 test('published job application stores a private resume and redacts audit payloads', { skip: !enabled }, async () => {
   const suffix = randomUUID()
   const user = await prisma.user.create({ data: { phone: `hiring-${suffix}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
-  const tokens = await issueTokens(user.id, user.role)
+  const tokens = await issueTokens(user.id, user.role, undefined, { mfaVerifiedAt: new Date() })
   const headers = { authorization: `Bearer ${tokens.accessToken}` }
   let jobId: string | undefined
   let applicationId: string | undefined
@@ -73,9 +73,9 @@ test('HR access is explicitly provisioned, isolated from Admin APIs, and revocab
   const superAdmin = await prisma.user.create({ data: { phone: `hiring-super-${suffix}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const admin = await prisma.user.create({ data: { phone: `hiring-admin-${suffix}`, role: 'ADMIN', accountStatus: 'ACTIVE' } })
   const hrCandidate = await prisma.user.create({ data: { phone: `hiring-hr-${suffix}`, email: `hr-${suffix}@example.test`, passwordHash: await hashPassword('synthetic test password 123'), role: 'ADMIN', accountStatus: 'ACTIVE' } })
-  const superTokens = await issueTokens(superAdmin.id, superAdmin.role)
-  const adminTokens = await issueTokens(admin.id, admin.role)
-  const hrTokens = await issueTokens(hrCandidate.id, hrCandidate.role)
+  const superTokens = await issueTokens(superAdmin.id, superAdmin.role, undefined, { mfaVerifiedAt: new Date() })
+  const adminTokens = await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })
+  const hrTokens = await issueTokens(hrCandidate.id, hrCandidate.role, undefined, { mfaVerifiedAt: new Date() })
   try {
     const anonymous = await app.inject({ method: 'GET', url: '/api/hr/applications' })
     assert.equal(anonymous.statusCode, 401)

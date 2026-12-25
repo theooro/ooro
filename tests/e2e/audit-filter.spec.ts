@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
+import { completeAdminMfa } from "./admin-mfa";
 import { hashPassword } from "../../apps/api/src/domain/admin-password-auth";
 
 const enabled = process.env.OORO_AUDIT_FILTER_BROWSER_TESTS === "true"
@@ -52,6 +53,7 @@ test("audit filters are keyboard accessible, responsive, redacted, and paginated
     page.getByRole("button", { name: "Sign in" }).click(),
   ]);
   expect(login.status()).toBe(200);
+  await completeAdminMfa(page, email);
   expect((await page.context().cookies()).some(cookie => cookie.name === "ooro_session" && cookie.httpOnly)).toBe(true);
   await expect(page).toHaveURL(/\/admin$/);
   await page.goto("/admin/logs");
