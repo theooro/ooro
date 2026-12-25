@@ -88,7 +88,7 @@ function Poster({ art, view, reducedMotion = false }: { art: Art; view: number; 
       {view === 0 && (
         // A native img keeps the same responsive request discoverable in streamed HTML.
                 <picture>
-        <source type="image/avif" srcSet="/showroom-640.avif 640w, /showroom-768.avif 768w, /showroom-960.avif 960w, /showroom-1280.avif 1280w" sizes="(max-width: 700px) calc(100vw - 40px), (max-width: 1050px) calc(100vw - 48px), 50vw" />
+        <source type="image/avif" srcSet="/showroom-480.avif 480w, /showroom-640.avif 640w, /showroom-672.avif 672w, /showroom-768.avif 768w, /showroom-960.avif 960w, /showroom-1280.avif 1280w" sizes="(max-width: 700px) calc(100vw - 40px), (max-width: 1050px) calc(100vw - 48px), 50vw" />
         <img
           className="product-still"
           src="/ride.webp"
