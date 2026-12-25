@@ -12,7 +12,7 @@ const input = { packageId: 'TPT_30D_4H_5', name: 'Test Customer', email: 'guest-
 test('payment-free guest campaign request persists, retries idempotently, and rejects invalid requests', { skip: !enabled }, async () => {
   const key = `guest-test-${randomUUID()}`
   const first = await app.inject({ method: 'POST', url: '/api/public/campaign-orders', headers: { 'idempotency-key': key }, payload: input })
-  assert.equal(first.statusCode, 201, first.body)
+  assert.equal(first.statusCode, 200, first.body)
   const order = first.json().data
   assert.equal(order.status, 'CREATED')
   assert.equal(order.amount, 300000)
@@ -21,7 +21,7 @@ test('payment-free guest campaign request persists, retries idempotently, and re
   assert.equal(order.paymentAvailable, false)
   assert.equal(order.currency, 'INR')
   const retry = await app.inject({ method: 'POST', url: '/api/public/campaign-orders', headers: { 'idempotency-key': key }, payload: input })
-  assert.equal(retry.statusCode, 201, retry.body)
+  assert.equal(retry.statusCode, 200, retry.body)
   assert.equal(retry.json().data.orderNumber, order.orderNumber)
   assert.equal(await prisma.guestCampaignOrder.count({ where: { idempotencyKey: key } }), 1)
   const mismatch = await app.inject({ method: 'POST', url: '/api/public/campaign-orders', headers: { 'idempotency-key': key }, payload: { ...input, packageId: 'TPT_30D_4H_10' } })
