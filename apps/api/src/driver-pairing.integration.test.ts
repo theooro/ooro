@@ -14,7 +14,7 @@ async function call(token: string | null, url: string, payload?: object, status 
 }
 async function makeAdmin() {
   const user = await db.user.create({ data: { role: 'ADMIN', accountStatus: 'ACTIVE' } })
-  return (await issueTokens(user.id, 'ADMIN')).accessToken
+  return (await issueTokens(user.id, 'ADMIN', undefined, { mfaVerifiedAt: new Date() })).accessToken
 }
 async function makeDriver() {
   const driver = await db.driver.create({ data: { onboardingStatus: 'APPROVED', user: { create: { accountStatus: 'ACTIVE' } } } })
