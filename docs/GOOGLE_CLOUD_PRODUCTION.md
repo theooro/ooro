@@ -14,9 +14,11 @@ and runs the production acceptance checks. It reads runtime secrets from
 Secret Manager and does not create production env files.
 
 Razorpay remains intentionally in test mode (`RAZORPAY_MODE=test`). Razorpay
-credentials are not required for deployment. The script does not configure
-MongoDB or `MONGODB_URI`; legacy guest-order persistence therefore remains a
-separately reported production blocker until that dependency is provisioned.
+credentials are not required for deployment. The API and guest campaign
+requests use PostgreSQL. Historical MongoDB order records still require an
+authorized export and reconciliation before cutover; see
+`docs/architecture/POSTGRESQL_CONSOLIDATION.md`. Do not infer migration
+completion from deployment success.
 
 ## First production admin
 
