@@ -94,10 +94,13 @@ registry advisory set changes. One audit run between updates reported a low
 Fastify advisory; Fastify was advanced to the current compatible patched 5.x
 release afterward.
 
-On 2026-12-25, `pnpm audit --prod` still reported zero advisories. The full
-workspace `pnpm audit` reported 13 development-tree advisories (4 high, 9
-moderate): transitive `brace-expansion`, `minimatch`, `semver`, and
-`postcss-selector-parser`, plus `csv-parse` used by the local India data import
-script. These do not occur in the production dependency graph, but remain
-unresolved development-tool exposure. Do not treat the full workspace audit as
-clean; update with compatible upstream versions and re-run both scopes.
+On 2026-12-25, `pnpm audit --prod` reported zero advisories. The full workspace
+audit initially reported 13 development-tree advisories (4 high, 9 moderate).
+Compatible overrides for `brace-expansion`, `semver` and
+`postcss-selector-parser` reduced that result to 3 moderate advisories. The
+remaining findings are `csv-parse` 5.x in the local India data import script,
+and two `minimatch` advisories affecting the ESLint TypeScript parser's 10.x
+dependency. Their patched releases require major dependency upgrades that are
+not covered by the current compatibility validation. These packages are absent
+from the production graph; the all-dependency audit is still not clean and
+must be revisited before changing the toolchain.
