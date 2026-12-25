@@ -191,6 +191,7 @@ Document malware scanning uses a private ClamAV (`ops/staging-clamav/docker-comp
 2. Review every pending migration, including `pnpm --filter @ooro/api exec prisma migrate status`.
 3. Run `pnpm --filter @ooro/api exec prisma migrate deploy` once, as a controlled release job, **before** the new API takes traffic. Never use `migrate reset` or `db push` on a shared database. The Docker images do not migrate on start.
 4. Deploy API, then web, from the same reviewed commit. Keep clients compatible: players update after the backend.
+0. To read the staging configuration, run `scripts/release/coolify-staging-check.sh <private coolify.env>`: it needs `COOLIFY_URL`, `COOLIFY_API_TOKEN`, `COOLIFY_APP_UUID` (and `COOLIFY_API_APP_UUID`, `COOLIFY_DEVICEOS_APP_UUID`, `COOLIFY_DB_UUID`), sends only GET requests and never prints values. Keep that file outside the repository.
 5. Smoke test: `BASE_URL=… API_URL=… scripts/release/staging-smoke.sh` (set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_MFA_CODE` and `SMOKE_REQUIRE_ADMIN=true` in a protected shell for admin checks).
 6. Production only after staging acceptance and explicit authorization.
 
