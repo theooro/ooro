@@ -396,7 +396,29 @@ app.post('/api/public/campaign-orders', async (request, reply) => { const input 
 app.post('/api/public/campaign-orders/verify', async () => { throw new ApiError('PAYMENT_PROCESSING_RETIRED', 'Online payment processing is no longer available.', 410) })
 app.get('/api/public/campaign-orders/:orderNumber', async (request, reply) => { const { orderNumber } = request.params as { orderNumber: string }; const accessToken = String((request.query as { accessToken?: string }).accessToken ?? request.headers['x-order-access-token'] ?? ''); const order = await findGuestOrder(orderNumber); if (!order || !accessToken || hashSecret(accessToken) !== order.receiptAccessTokenHash) throw unauthorized('Secure order access required'); return ok(request, { orderNumber: order.orderNumber, name: order.name, email: order.email, businessName: order.businessName, packageId: order.packageId, city: order.city, autos: order.autos, hoursPerDay: order.hoursPerDay, campaignDurationDays: order.campaignDurationDays, amount: order.amount, currency: order.currency, status: order.status, paymentCapturedAt: order.paymentCapturedAt, receiptNumber: order.receiptNumber, emailDeliveryStatus: order.emailDeliveryStatus }, reply) })
 app.get('/api/public/campaign-orders/:orderNumber/receipt', async (request, reply) => { const { orderNumber } = request.params as { orderNumber: string }; const accessToken = String((request.query as { accessToken?: string }).accessToken ?? request.headers['x-order-access-token'] ?? ''); const order = await findGuestOrder(orderNumber); if (!order || !accessToken || hashSecret(accessToken) !== order.receiptAccessTokenHash) throw unauthorized('Secure receipt access required'); if (order.status !== 'PAID' && order.status !== 'FULFILLED') throw new ApiError('RECEIPT_NOT_READY', 'Receipt is not available', 409); return reply.type('application/pdf').header('Content-Disposition', `attachment; filename="${order.receiptNumber ?? order.orderNumber}.pdf"`).send(receiptPdf(order)) })
-app.post('/api/webhooks/razorpay', async (request, reply) => { const signature = request.headers['x-razorpay-signature']; if (typeof signature !== 'string' || !verifyWebhookSignature(String((request as any).rawBody ?? ''), signature)) throw new ApiError('INVALID_WEBHOOK_SIGNATURE', 'Webhook signature could not be verified', 400); const payload = request.body as { event?: string; payload?: { payment?: { entity?: { id?: string; order_id?: string } }; order?: { entity?: { id?: string } } } }; const eventId = String(request.headers['x-razorpay-event-id'] ?? `${payload.event}-${payload.payload?.payment?.entity?.id ?? payload.payload?.order?.entity?.id ?? randomSecret(8)}`); const existing = await prisma.razorpayWebhookEvent.findUnique({ where: { eventId } }); if (existing) return ok(request, { received: true, duplicate: true }, reply); const event = await prisma.razorpayWebhookEvent.create({ data: { eventId, eventType: payload.event ?? 'unknown', payload: (request.body ?? {}) as Prisma.InputJsonValue, processedAt: new Date() } }); const payment = payload.payload?.payment?.entity; const orderId = payment?.order_id ?? payload.payload?.order?.entity?.id; if ((payload.event === 'payment.captured' || payload.event === 'order.paid') && orderId) { const paid = await markOrderPaid(orderId, payment?.id ?? ''); if (paid?.order && paid.order.emailDeliveryStatus === 'PENDING') { try { await updateGuestOrder(paid.order._id.toString(), { emailDeliveryStatus: await sendOrderConfirmation(paid.order) }) } catch (error) { await updateGuestOrder(paid.order._id.toString(), { emailDeliveryStatus: 'FAILED', emailLastError: error instanceof Error ? error.message : 'Email failed' }) } } } else if (payload.event === 'payment.failed' && orderId) await markOrderFailed(orderId); return ok(request, { received: true, eventId: event.eventId }, reply) })
+app.post('/api/webhooks/razorpay', async (request, reply) => {
+  const signature = request.headers['x-razorpay-signature']
+  if (typeof signature !== 'string' || !verifyWebhookSignature(String((request as any).rawBody ?? ''), signature)) throw new ApiError('INVALID_WEBHOOK_SIGNATURE', 'Webhook signature could not be verified', 400)
+  const payload = request.body as { event?: string; payload?: { payment?: { entity?: { id?: string; order_id?: string } }; order?: { entity?: { id?: string } } } }
+  const payment = payload.payload?.payment?.entity
+  const orderId = payment?.order_id ?? payload.payload?.order?.entity?.id
+  const eventId = String(request.headers['x-razorpay-event-id'] ?? `${payload.event}-${payment?.id ?? payload.payload?.order?.entity?.id ?? randomSecret(8)}`)
+  if (await prisma.razorpayWebhookEvent.findUnique({ where: { eventId } })) return ok(request, { received: true, duplicate: true }, reply)
+  if ((payload.event === 'payment.captured' || payload.event === 'order.paid') && orderId) {
+    const paid = await markOrderPaid(orderId, payment?.id ?? '')
+    if (paid?.order && paid.order.emailDeliveryStatus === 'PENDING') {
+      try { await updateGuestOrder(paid.order._id, { emailDeliveryStatus: await sendOrderConfirmation(paid.order) }) }
+      catch (error) { await updateGuestOrder(paid.order._id, { emailDeliveryStatus: 'FAILED', emailLastError: error instanceof Error ? error.message : 'Email failed' }) }
+    }
+  } else if (payload.event === 'payment.failed' && orderId) await markOrderFailed(orderId)
+  try {
+    await prisma.razorpayWebhookEvent.create({ data: { eventId, eventType: payload.event ?? 'unknown', payload: (request.body ?? {}) as Prisma.InputJsonValue, processedAt: new Date() } })
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return ok(request, { received: true, duplicate: true }, reply)
+    throw error
+  }
+  return ok(request, { received: true, eventId }, reply)
+})
 
 app.get('/api/driver/auth/config', async (request, reply) => {
   return ok(request, { emailEnabled: config.driverAuthEmailEnabled, googleEnabled: config.driverAuthGoogleEnabled, phoneEnabled: config.driverAuthPhoneEnabled, googleWebClientId: config.driverAuthGoogleEnabled ? config.googleWebClientId : undefined }, reply)
