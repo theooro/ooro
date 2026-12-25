@@ -169,6 +169,7 @@ test("Admin job manager requires a real session and supports job lifecycle on mo
   await expect(page).toHaveURL(/\/admin$/);
   await page.goto("/admin/hiring");
   await expect(page.getByRole("heading", { name: "Hiring" })).toBeVisible();
+  await page.getByRole("tab", { name: "Job openings" }).click();
   await expect(page.getByRole("heading", { name: "Roles" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
@@ -187,7 +188,7 @@ test("Admin job manager requires a real session and supports job lifecycle on mo
   await page.getByLabel("Title", { exact: true }).fill("Synthetic Admin-managed role");
   await page.getByRole("button", { name: "Save as draft" }).click();
   const managedCard = page.locator("article").filter({ has: page.getByRole("heading", { name: "Synthetic Admin-managed role" }) });
-  await expect(managedCard).toContainText("DRAFT");
+  await expect(managedCard).toContainText("Draft");
   const createdJob = await prisma.hiringJob.findUniqueOrThrow({ where: { slug: managedSlug } });
   managedJobId = createdJob.id;
   await expect.poll(() => jobCookieSent).toBe(true);
@@ -214,12 +215,12 @@ test("Admin job manager requires a real session and supports job lifecycle on mo
   expect(editedJob.requirements).toEqual(["Edited synthetic requirement"]);
 
   await managedCard.getByRole("button", { name: "Publish" }).click();
-  await expect(managedCard).toContainText("PUBLISHED");
+  await expect(managedCard).toContainText("Published");
   await managedCard.getByRole("button", { name: "Close" }).click();
-  await expect(managedCard).toContainText("CLOSED");
+  await expect(managedCard).toContainText("Closed");
   page.once("dialog", (dialog) => void dialog.accept());
   await managedCard.getByRole("button", { name: "Archive" }).click();
-  await expect(managedCard).toContainText("ARCHIVED");
+  await expect(managedCard).toContainText("Archived");
 
   await page.setViewportSize({ width: 1440, height: 900 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

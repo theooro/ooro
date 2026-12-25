@@ -180,6 +180,10 @@ Names are in `.env.example` and `apps/api/.env.example`. Secrets go in Coolify's
 | Private documents | `DOCUMENT_STORAGE_*`, `DOCUMENT_SCAN_MODE`, `DOCUMENT_SCANNER_HOST`, `DOCUMENT_SCANNER_PORT` |
 | DeviceOS | `DEVICEOS_STORAGE_MODE=s3`, `DEVICEOS_S3_*`, `DEVICEOS_DOWNLOAD_BASE_URL`, `DEVICEOS_AAPT2_PATH`, `DEVICEOS_APKSIGNER_PATH` |
 | Payments | `RAZORPAY_MODE`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` |
+| Live layout assignment (API) | `OORO_LIVE_LAYOUTS_ENABLED=true` |
+| Admin live map (web) | `OORO_ADMIN_MAP_PROVIDER_APPROVED=true`, `OORO_ADMIN_MAP_PROVIDER_TYPE=google-maps-js`, `OORO_ADMIN_MAP_GOOGLE_BROWSER_KEY`, optional `OORO_ADMIN_MAP_GOOGLE_MAP_ID`; or type `raster` with `OORO_ADMIN_MAP_TILE_*` |
+
+Live Standard V3 assignment needs a Super Admin, a published revision and a screen that is paired, on player 0.3.5 or newer and reporting live-layout, sponsored-slot and quota support. It has not been verified on hardware, and custom layouts cannot be published. The Google map key should be restricted to the Maps JavaScript API and the admin origin; without a provider the live map still lists screens.
 
 `DEV_MOCK_OTP_ENABLED` must be `false` in production. A staging-only OTP test path exists (`OORO_DEPLOYMENT_ENV=staging`, `OORO_STAGING_OTP_TEST_MODE`, `_PHONE`, `_CODE`); never enable it in production.
 
