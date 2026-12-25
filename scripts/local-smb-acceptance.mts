@@ -110,7 +110,7 @@ try {
   const token = randomUUID()
   const screen = await db.display.create({ data: { name: 'Fixture', deviceId: randomUUID(), vehicleId: vehicle.id,
     supportsDeliveryQuota: true, zoneConfig: { create: { layoutContractVersion: 1, layoutType: 'FULLSCREEN_AD' } },
-    deviceTokenHash: createHash('sha256').update(token).digest('hex'), state: 'READY', tags: ['radius-v1'], lastHeartbeatAt: new Date() } })
+    deviceTokenHash: createHash('sha256').update(token).digest('hex'), state: 'READY', tags: ['radius-v1', 'dim-floor-40', 'dim-max-85'], lastHeartbeatAt: new Date() } })
   const assignment = { driverId: driver.id, vehicleId: vehicle.id, displayId: screen.id }
   const access = await web('/api/admin/v1/access', { ...assignment, grant: true })
   await db.driverShift.create({ data: { ...assignment, accessId: access.id } })
@@ -172,6 +172,29 @@ try {
   await adminPage.goto('/admin/screens/' + screen.id)
   await adminPage.getByText('Vehicle shift history').waitFor()
   await adminPage.getByText('Driver phone · No authorized sample').waitFor()
+  await adminPage.getByLabel('day starts', { exact: true }).fill('06:00')
+  await adminPage.getByLabel('night starts', { exact: true }).fill('18:00')
+  await adminPage.getByLabel('day level (%)', { exact: true }).fill('70')
+  await adminPage.getByLabel('night level (%)', { exact: true }).fill('45')
+  await adminPage.getByRole('button', { name: 'Queue schedule' }).click()
+  await adminPage.getByText('Schedule submitted.', { exact: false }).waitFor()
+  await adminPage.getByText('Window schedule', { exact: false }).first().waitFor()
+  const shots = process.env.OORO_LOCAL_UI_EVIDENCE
+  for (const [route, heading] of [['/admin', 'Operations overview'], ['/admin/screens', 'Screen fleet']]) {
+    await adminPage.goto(route)
+    await adminPage.getByRole('heading', { name: heading, exact: true }).waitFor()
+    if (route === '/admin/screens') {
+      await adminPage.getByRole('button', { name: 'Detailed table' }).click()
+      await adminPage.getByRole('button', { name: 'Card view' }).click()
+    }
+    for (const width of [1440, 390]) {
+      await adminPage.setViewportSize({ width, height: 940 })
+      await adminPage.waitForLoadState('networkidle')
+      assert.ok(await adminPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), heading + ' overflow')
+      if (shots) await adminPage.screenshot({ path: join(shots, heading.replaceAll(' ', '-') + '-' + width + '.png') })
+    }
+    await adminPage.setViewportSize({ width: 1440, height: 940 })
+  }
   console.log('PASS local sign-in, SMB, capture, review, reservation, debit, reporting')
 } finally {
   await browser.close()

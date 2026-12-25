@@ -26,7 +26,7 @@ import kotlinx.coroutines.sync.withLock
 internal const val RESTART_RESUME_EXTRA = "com.ooro.screenplayer.command.RESUME_ID"
 private const val MAX_ERROR_LENGTH = 180
 private val allowedDeviceCommands = setOf(
-    "REFRESH_MANIFEST", "SYNC_MANIFEST", "HEALTH_CHECK", "RESTART_PLAYER", "RESTART_APP", "UNPAIR",
+    "TEMPORARY_DIM", "WINDOW_SCHEDULE", "REFRESH_MANIFEST", "SYNC_MANIFEST", "HEALTH_CHECK", "RESTART_PLAYER", "RESTART_APP", "UNPAIR",
 )
 
 internal fun commandIdIsValid(id: String): Boolean = runCatching { UUID.fromString(id); true }.getOrDefault(false)
@@ -166,7 +166,9 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
         val running = received.copy(phase = CommandReceiptPhase.RUNNING, updatedAt = System.currentTimeMillis())
         receipts.put(running)
         try {
-            execute(command.type, credentials)
+            if (command.type in setOf("TEMPORARY_DIM", "WINDOW_SCHEDULE")) {
+                com.ooro.screenplayer.PlayerBrightness.apply(credentials.screenId, command)
+            } else execute(command.type, credentials)
             val completedAt = Instant.now()
             val result = CommandResult(command.id, credentials.deviceId, "SUCCEEDED", receivedAt, running.updatedAt.toInstant(), completedAt)
             finish(credentials, running, result)

@@ -1,5 +1,5 @@
 import { getCity, getLocality } from "@/src/data/seo/locations-registry";
-import { verifyAdminEnvelope } from "@/lib/auth/admin-edge";
+import { verifyAdminEnvelope, verifyHiringEnvelope } from "@/lib/auth/admin-edge";
 import { sameOriginRedirect } from "@/lib/auth/same-origin-redirect";
 import { isAcceptedAdminRequestOrigin } from "@/lib/auth/request-origin";
 import { NextRequest, NextResponse } from "next/server";
@@ -16,8 +16,9 @@ export async function middleware(request: NextRequest) {
       return new NextResponse("Location not found", { status: 404, headers: { "X-Robots-Tag": "noindex" } });
     }
   }
+  const browserMutation = pathname === "/api/auth" || (pathname.startsWith("/api/") && (request.cookies.has(WEB_SESSION_COOKIE) || request.cookies.has(SESSION_COOKIE)));
   const adminApi = pathname.startsWith("/api/admin/") || pathname.startsWith("/api/auth/admin/");
-  if (adminApi && !["GET", "HEAD", "OPTIONS"].includes(request.method) && process.env.NODE_ENV === "production") {
+  if ((browserMutation || adminApi || pathname.startsWith("/api/auth/hr/")) && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
     const sameOrigin = isAcceptedAdminRequestOrigin({
       origin: request.headers.get("origin"),
       referer: request.headers.get("referer"),
@@ -26,6 +27,13 @@ export async function middleware(request: NextRequest) {
       requestOrigin: request.nextUrl.origin,
     });
     if (!sameOrigin) return NextResponse.json({ error: { code: "CSRF_REJECTED", message: "Request origin was not accepted" } }, { status: 403 });
+  }
+  if (pathname === "/hr") {
+    const access = await verifyHiringEnvelope(request.cookies.get(SESSION_COOKIE)?.value);
+    if (access === "allowed") return NextResponse.next();
+    if (access === "unavailable") return new NextResponse("Hiring authentication is unavailable. Please retry.", { status: 503, headers: { "cache-control": "no-store" } });
+    if (access === "anonymous" && request.cookies.has(SESSION_COOKIE)) return sameOriginRedirect("/api/auth/hr/resume", request);
+    return sameOriginRedirect(access === "forbidden" ? "/unauthorized" : "/hr/login", request);
   }
   if (pathname === "/admin/login" || pathname === "/admin/reset-password" || pathname === "/admin/setup-password" || pathname === "/admin/accept-invite") return NextResponse.next();
   if (pathname === "/admin" || pathname.startsWith("/admin/")) {
@@ -47,4 +55,4 @@ export async function middleware(request: NextRequest) {
   return sameOriginRedirect(`${loginPath}?${new URLSearchParams({ next: pathname + request.nextUrl.search })}`, request);
 }
 
-export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico|api).*)", "/api/admin/:path*", "/api/auth/admin/:path*"] };
+export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico|api).*)", "/api/:path*"] };

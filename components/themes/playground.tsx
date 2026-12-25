@@ -12,7 +12,23 @@ const label = "Sample campaign";
 export function Print({ art, idea = false }: { art: Art; idea?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
-    paint(ref.current!, art, 0, idea);
+    const canvas = ref.current;
+    if (!canvas) return;
+    if (!("IntersectionObserver" in window)) {
+      paint(canvas, art, 0, idea);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        const pixels = Math.min(1024, Math.max(1, Math.ceil(entry.boundingClientRect.width * Math.min(devicePixelRatio, 2))));
+        canvas.width = pixels;
+        canvas.height = Math.round(pixels * 576 / 1024);
+        paint(canvas, art, 0, idea);
+        observer.disconnect();
+      }
+    }, { rootMargin: "400px" });
+    observer.observe(canvas);
+    return () => observer.disconnect();
   }, [art, idea]);
   return (
     <canvas
@@ -65,11 +81,26 @@ function Installation({ art }: { art: Art }) {
   );
 }
 
-function Poster({ art, view }: { art: Art; view: number }) {
+function Poster({ art, view, reducedMotion = false }: { art: Art; view: number; reducedMotion?: boolean }) {
   return (
     <div className={"drawing-box angle" + view}>
       {view === 2 && <Auto view={view} />}
-      {view===0 && <div className="product-still" />}
+      {view === 0 && (
+        // A native img keeps the same responsive request discoverable in streamed HTML.
+                <picture>
+        <source type="image/avif" srcSet="/showroom-480.avif 480w, /showroom-640.avif 640w, /showroom-672.avif 672w, /showroom-768.avif 768w, /showroom-960.avif 960w, /showroom-1280.avif 1280w" sizes="(max-width: 700px) calc(100vw - 40px), (max-width: 1050px) calc(100vw - 48px), 50vw" />
+        <img
+          className="product-still"
+          src="/ride.webp"
+          srcSet="/showroom-480.webp 480w, /showroom-640.webp 640w, /showroom-768.webp 768w, /showroom-960.webp 960w, /ride.webp 1280w"
+          sizes="(max-width: 380px) calc(100vw - 32px), (max-width: 700px) calc(100vw - 40px), (max-width: 1050px) calc(100vw - 48px), (max-width: 1440px) 50vw, 730px"
+          width={1280}
+          height={853}
+          alt={reducedMotion ? "Illustrative OORO auto-rickshaw with a passenger-facing digital screen" : ""}
+          fetchPriority="high"
+        />
+        </picture>
+      )}
       {view===1 && <div className="passenger-still" style={{backgroundImage:'url('+cabin.src+')'}}><Print art={art}/></div>}
       {view===2 && <Print art={art} />}
     </div>
@@ -87,9 +118,9 @@ function Stage({ art, creative }: { art: Art; creative: boolean }) {
   const instance = useRef<Viewer | null>(null),
     angle = useRef(0);
   useEffect(() => {
-    paint(screen.current!, art);
+    if (creative) paint(screen.current!, art);
     instance.current?.refresh();
-  }, [art]);
+  }, [art, creative]);
   useEffect(() => {
     if (!creative) return;
     const reduce = matchMedia("(prefers-reduced-motion: reduce)");
@@ -177,7 +208,7 @@ function Stage({ art, creative }: { art: Art; creative: boolean }) {
       <div
         className={creative && live ? "vehicle-window live" : "vehicle-window"}
       >
-        {installing ? <Installation art={art} /> : <Poster art={art} view={view} />}
+        {installing ? <Installation art={art} /> : <Poster art={art} view={view} reducedMotion={still} />}
         {creative && !still && !installing && (
           <canvas
             className="showroom"

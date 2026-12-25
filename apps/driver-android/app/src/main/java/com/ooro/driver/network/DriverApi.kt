@@ -15,7 +15,10 @@ import java.time.Instant
 import java.security.MessageDigest
 import android.util.Base64
 
+data class DimRequest(val id: String, val status: String)
 interface DriverApi {
+    suspend fun requestDim(): DimRequest = throw UnsupportedOperationException()
+    suspend fun dimStatus(commandId: String): String = throw UnsupportedOperationException()
     suspend fun driverAuthConfig(): DriverAuthConfig
     suspend fun requestEmailOtp(email: String)
     suspend fun verifyEmailOtp(email: String, otp: String): SessionResponse
@@ -129,6 +132,22 @@ class HttpDriverApi(private val baseUrl: String, private val token: () -> String
     override suspend fun verifyOtp(phone: String, otp: String): SessionResponse { val response = data(request("/api/auth/verify-otp", "POST", JSONObject().put("phone", phone).put("code", otp).toString())); val driver = response.optJSONObject("driver") ?: JSONObject(); val user = response.optJSONObject("user") ?: JSONObject(); val id = driver.optString("id", user.optString("id")); return SessionResponse(response.getString("accessToken"), response.getString("refreshToken"), id, DriverProfile(id, user.optString("name", ""), phone, user.optString("email").takeIf { it.isNotBlank() })) }
     override suspend fun refreshSession(session: Session): Session { val response = data(request("/api/auth/refresh", "POST", JSONObject().put("refreshToken", session.refreshToken).toString())); return session.copy(accessToken = response.getString("accessToken"), refreshToken = response.getString("refreshToken")) }
     override suspend fun logout(refreshToken: String) { request("/api/auth/logout", "POST", JSONObject().put("refreshToken", refreshToken).toString()) }
+    override suspend fun requestDim(): DimRequest {
+        val access = JSONObject(request("/api/v1/driver/access", "GET")).getJSONArray("data")
+        val shift = (0 until access.length()).map { access.getJSONObject(it) }
+            .singleOrNull { it.optBoolean("mine") && !it.isNull("activeShiftId") }
+            ?: throw IllegalStateException("Active screen shift required")
+        val command = data(request("/api/v1/driver/dim", "POST",
+            JSONObject().put("shiftId", shift.getString("activeShiftId")).toString()))
+        return DimRequest(command.getString("id"), command.getString("status"))
+    }
+
+    override suspend fun dimStatus(commandId: String): String {
+        val commands = data(request("/api/v1/driver/requests", "GET")).getJSONArray("commands")
+        val row = (0 until commands.length()).map { commands.getJSONObject(it) }
+            .firstOrNull { it.getString("id") == commandId } ?: return "UNAVAILABLE"
+        return row.getString("status")
+    }
     override suspend fun pairDisplay(code: String, driverId: String, vehicleId: String): DisplayBinding { val result = data(request("/api/displays/pair", "POST", JSONObject().put("pairingCode", code.replace(" ", "")).put("vehicleId", vehicleId).toString())); return DisplayBinding(result.getString("displayId"), vehicleId, result.optString("displayName", "OORO Display"), DisplayState.IDLE_SLEEP) }
     override suspend fun sendRideEvents(events: List<NormalizedRideEvent>) { request("/api/mobility/events", "POST", JSONObject().put("events", events.map { JSONObject().put("eventId", it.eventId).put("provider", it.provider).put("eventType", it.eventType.name).put("timestamp", it.timestamp.toString()).put("confidence", it.confidence).put("source", "NOTIFICATION").put("sourcePackage", it.sourcePackage).put("evidenceClass", it.evidence.name).put("diagnosticCode", it.diagnosticCode) }).toString()) }
     override suspend fun sendLocations(samples: List<LocationSample>) { samples.groupBy { it.rideId }.forEach { (rideId, points) -> request("/api/rides/$rideId/locations", "POST", JSONObject().put("points", points.map { JSONObject().put("timestamp", it.timestamp.toString()).put("latitude", it.latitude).put("longitude", it.longitude).put("accuracy", it.accuracyMeters).put("speed", it.speedMps).put("bearing", it.bearing) }).toString()) } }

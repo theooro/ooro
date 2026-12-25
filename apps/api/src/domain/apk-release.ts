@@ -63,6 +63,13 @@ function outputValue(output: string, pattern: RegExp, field: string): string {
   return match[1]
 }
 
+export function parseApkSdkLevels(badging: string): { minSdk: number; targetSdk: number } {
+  return {
+    minSdk: Number(outputValue(badging, /^(?:sdkVersion|minSdkVersion):'(\d+)'/m, 'min SDK')),
+    targetSdk: Number(outputValue(badging, /^targetSdkVersion:'(\d+)'/m, 'target SDK')),
+  }
+}
+
 export async function inspectApk(content: Buffer): Promise<ApkMetadata> {
   if (!content.length || content.length > config.deviceOsMaxApkBytes) throw new ApiError('APK_SIZE_INVALID', 'APK is empty or exceeds the configured maximum size', 422)
   if (content.subarray(0, 2).toString() !== 'PK') throw new ApiError('INVALID_APK', 'Uploaded file is not a ZIP/APK', 422)
@@ -77,8 +84,7 @@ export async function inspectApk(content: Buffer): Promise<ApkMetadata> {
     const packageName = outputValue(badging, /package: name='([^']+)'/, 'package name')
     const versionCode = BigInt(outputValue(badging, /versionCode='(\d+)'/, 'version code'))
     const versionName = outputValue(badging, /versionName='([^']*)'/, 'version name')
-    const minSdk = Number(outputValue(badging, /sdkVersion:'(\d+)'/, 'min SDK'))
-    const targetSdk = Number(outputValue(badging, /targetSdkVersion:'(\d+)'/, 'target SDK'))
+    const { minSdk, targetSdk } = parseApkSdkLevels(badging)
     const certificateSha256 = outputValue(certs, /certificate SHA-256 digest:\s*([a-f0-9:]+)/i, 'signing certificate').replaceAll(':', '').toLowerCase()
     if (!/^([a-f0-9]{64})$/.test(certificateSha256)) throw new ApiError('APK_CERTIFICATE_INVALID', 'APK signing certificate digest is invalid', 422)
     const metadata = { packageName, versionCode, versionName, minSdk, targetSdk, certificateSha256, sha256: createHash('sha256').update(content).digest('hex'), sizeBytes: BigInt(content.length), label: badging.match(/application-label:'([^']*)'/)?.[1] }

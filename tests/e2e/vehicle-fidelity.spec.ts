@@ -53,37 +53,6 @@ test("asset discovery never invents model or poster files", () => {
   }
 });
 
-test("sticky hero owns 225vh of native scroll, reverses and releases into hardware", async ({ page }) => {
-  test.setTimeout(90000);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, "deviceMemory", { configurable: true, value: 8 });
-    Object.defineProperty(navigator, "hardwareConcurrency", { configurable: true, value: 8 });
-  });
-  await page.goto("/", { waitUntil: "networkidle" });
-  await expect(page.locator(".flagship-product")).toHaveAttribute("data-state", "ready", { timeout: 20000 });
-  const range = await page.locator(".orbit-hero-visual-chapter").evaluate(node => {
-    const stage = node.firstElementChild as HTMLElement;
-    return { start: node.getBoundingClientRect().top + scrollY - parseFloat(getComputedStyle(stage).top), distance: node.getBoundingClientRect().height - stage.getBoundingClientRect().height, viewport: innerHeight };
-  });
-  expect(range.distance / range.viewport).toBeCloseTo(2.25, 1);
-  for (const progress of [.2, .65, .95]) {
-    await page.evaluate(y => scrollTo(0, y), range.start + range.distance * progress);
-    await expect(page.locator(".flagship-product")).toHaveAttribute("data-camera-phase", progress < .45 ? "orbit" : progress < .85 ? "dolly" : "screen");
-    await expect(page.locator(".orbit-hero-visual")).toHaveCSS("position", "sticky");
-    const top = await page.locator(".orbit-hero-visual").evaluate(node => node.getBoundingClientRect().top); expect(top).toBeCloseTo(100, 0);
-  }
-  await expect(page.locator(".flagship-product canvas")).toHaveAttribute("data-camera-settled", "false");
-  await expect(page.locator(".flagship-product canvas")).toHaveAttribute("data-camera-settled", "true", { timeout: 30000 });
-  await page.screenshot({ path: "tmp/fidelity-checks/hero-screen-hold.png" });
-  await page.evaluate(y => scrollTo(0, y), range.start + range.distance * .1);
-  await expect(page.locator(".flagship-product")).toHaveAttribute("data-camera-phase", "orbit");
-  await page.locator("#hardware").scrollIntoViewIfNeeded();
-  await expect(page.getByRole("heading", { name: /Built for the ride/ })).toBeVisible();
-  await expect(page.locator(".pin-spacer")).toHaveCount(0);
-  expect(await page.evaluate(() => getComputedStyle(document.body).overflow)).not.toBe("hidden");
-});
-
 test("canonical GLB slots bind to existing controls with clearcoat, glass and HDR environment", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -114,7 +83,7 @@ test("brand-neutral production auto keeps every UV surface and camera preset wir
   for (const [preset, placement] of [["Overview", "screen"], ["Passenger screen", "screen"], ["Rear panel", "rear"], ["Roof branding", "roof"], ["Side panels", "side"]]) {
     await page.getByRole("button", { name: preset, exact: true }).click();
     await page.getByLabel("Ad surface", { exact: true }).selectOption(placement);
-    await expect(page.locator("canvas")).toBeVisible();
+    await expect(page.locator(".studio-viewport canvas")).toBeVisible();
   }
   expect(errors).toEqual([]);
 });
@@ -129,10 +98,10 @@ test("studio renderer retains its controls while resizing and caps mobile pixel 
   await page.getByText("Use a production vehicle model", { exact: true }).click();
   await page.getByLabel("Production vehicle GLB").setInputFiles({ name: "resize-auto.glb", mimeType: "model/gltf-binary", buffer: studioModelFixture(true, true) });
   await expect(page.locator(".studio-viewport")).toHaveAttribute("data-model-state", "ready", { timeout: 30000 });
-  const desktopRatio = await page.locator("canvas").evaluate(element => { const canvas = element as HTMLCanvasElement; return canvas.width / canvas.getBoundingClientRect().width; });
+  const desktopRatio = await page.locator(".studio-viewport canvas").evaluate(element => { const canvas = element as HTMLCanvasElement; return canvas.width / canvas.getBoundingClientRect().width; });
   expect(desktopRatio).toBeLessThanOrEqual(1.51);
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect.poll(() => page.locator("canvas").evaluate(element => { const canvas = element as HTMLCanvasElement; return canvas.width / canvas.getBoundingClientRect().width; })).toBeLessThanOrEqual(1.21);
+  await expect.poll(() => page.locator(".studio-viewport canvas").evaluate(element => { const canvas = element as HTMLCanvasElement; return canvas.width / canvas.getBoundingClientRect().width; })).toBeLessThanOrEqual(1.21);
   const passengerScreenView = page.locator(".studio-view-dock button[aria-pressed=true]");
   await page.getByRole("button", { name: "Passenger screen", exact: true }).click();
   await expect(passengerScreenView).toHaveAttribute("aria-label", "Passenger screen");
@@ -190,7 +159,7 @@ test("deferred poster follows vehicle and light without downloading a model", as
   await page.getByLabel("Lighting", { exact: true }).selectOption("day");
   await expect(page.locator(".studio-poster img")).toHaveAttribute("alt", "City cab day studio render");
   await expect.poll(() => page.locator(".studio-poster img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
-  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
   expect(modelRequests).toEqual([]);
 });
 
@@ -201,9 +170,10 @@ test("homepage semantic content and poster remain visible without JavaScript", a
   await page.goto(`${baseURL}/`);
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Passenger-screen advertising in Bengaluru.");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-  await expect(page.locator(".flagship-product-poster")).toBeVisible();
-  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(page.locator(".orbit-hero img.product-still")).toBeVisible();
+  await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
   await expect(page.getByRole("contentinfo")).toContainText("Advertise");
-  await expect(page.locator(".orbit-hero-visual-chapter")).toHaveCSS("min-height", "620px");
+  // The sticky, scroll-driven hero was removed; the poster itself must still render at a usable size.
+  expect((await page.locator(".orbit-hero img.product-still").boundingBox())!.height).toBeGreaterThan(200);
   await context.close();
 });

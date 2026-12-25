@@ -1,3 +1,4 @@
+import { registerLiveLayoutRoutes, liveLayoutEnabled, recordIssuedLayout } from './live-layout.js'
 import { requireDocumentUploads } from './document-uploads.js'
 import { driverBalance, requestPayout } from './domain/payout-balance.js'
 import {registerScreenEvents} from './screen-events.js'
@@ -29,9 +30,7 @@ import { mboxProfile, profileOptions, publicationIssueCodes } from './domain/lay
 import { buildDisplayManifest, hasVerifiedAssetMetadata, eligibleV3SponsorEditorOptions } from './domain/campaign-eligibility.js'
 
 import { campaignPackages } from './domain/campaign-packages.js'
-import { guestOrderInput, normalizePhone, createRazorpayOrder, verifyCheckoutSignature, verifyWebhookSignature, markOrderPaid, packageFor, createGuestOrder, attachRazorpayOrder, findGuestOrder, findGuestOrderByRazorpayOrder, listGuestOrders, markOrderFailed, updateGuestOrder, isMongoError } from './domain/guest-orders.js'
-import { RazorpayWebhookEventModel } from './models/razorpay-webhook-event.js'
-import { connectMongo } from './lib/mongodb.js'
+import { guestOrderInput, normalizePhone, verifyWebhookSignature, markOrderPaid, packageFor, createGuestOrder, findGuestOrder, listGuestOrders, markOrderFailed, updateGuestOrder } from './domain/guest-orders.js'
 import { sendOrderConfirmation } from './domain/transactional-email.js'
 import { receiptPdf } from './domain/receipt.js'
 import { boundedLocationLimit, shouldRecordDisplayLocation, validDisplayLocation } from './domain/display-location.js'
@@ -57,6 +56,8 @@ import { sendDriverEmailOtp } from './domain/transactional-email.js'
 import { normalizeIndianPhone } from './domain/phone.js'
 import { layoutDraftSchema, standardV3Draft, validateLayoutDraft, type LayoutDraft } from './domain/layout-studio.js'
 import { readTrustedDatabaseTime, trustedServerInstanceId } from './domain/trusted-server-time.js'
+import { databaseReady } from './domain/readiness.js'
+import { toMinorUnits } from './domain/money.js'
 
 const app = Fastify({ logger: true })
 const deviceOsUploadBodyLimit = Math.ceil(config.deviceOsMaxApkBytes * 4 / 3) + 1024 * 1024
@@ -67,7 +68,7 @@ app.addHook('onRequest', async (request) => {
 })
 app.removeContentTypeParser('application/json')
 app.addContentTypeParser('application/json', { parseAs: 'string' }, (request, body, done) => { try { (request as any).rawBody = body; done(null, JSON.parse(body as string)) } catch (error) { done(error as Error, undefined) } })
-const retiredPaymentRoutes = new Set(['/api/public/campaign-orders', '/api/public/campaign-orders/verify', '/api/webhooks/razorpay'])
+const retiredPaymentRoutes = new Set(['/api/public/campaign-orders/verify'])
 app.addHook('preHandler', async (request, reply) => {
   const path = request.url.split('?')[0]
   if (request.method === 'POST' && retiredPaymentRoutes.has(path)) return reply.code(410).send({ data: null, error: { code: 'PAYMENT_PROCESSING_RETIRED', message: 'Online payment processing is no longer available.' }, requestId: request.id })
@@ -91,7 +92,7 @@ app.addHook('preHandler', async (request) => {
   else if (path === '/api/admin/verifications') await requirePermission(request, 'verification:read')
   else if (path === '/api/admin/fraud') await requirePermission(request, 'fraud:read')
 })
-app.addHook('preHandler', async (request) => { if (request.url.split('?')[0].startsWith('/api/admin/')) await requireRoles(request, adminRoles); if (request.url.split('?')[0] === '/api/webhooks/razorpay') await connectMongo() })
+app.addHook('preHandler', async (request) => { if (request.url.split('?')[0].startsWith('/api/admin/')) await requireRoles(request, adminRoles) })
 
 const ok = (request: any, data: unknown, reply: any) => reply.send(response(request, data))
 const sendDeviceOsApk = (request: any, reply: any, content: Buffer, filename?: string) => {
@@ -179,15 +180,16 @@ const consumeDeviceRequest = async (tx: Prisma.TransactionClient, managedDeviceI
   }
 }
 
-app.get('/health', async (request, reply) => ok(request, { status: 'ok', service: 'ooro-api' }, reply))
-app.get('/api/health', async (request, reply) => ok(request, { status: 'ok', service: 'ooro-api' }, reply))
+app.get('/health', async (request, reply) => ok(request, { status: 'ok', service: 'ooro-api', liveness: 'ok' }, reply))
+app.get('/health/live', async (request, reply) => ok(request, { status: 'ok', service: 'ooro-api', liveness: 'ok' }, reply))
+app.get('/api/health', async (request, reply) => ok(request, { status: 'ok', service: 'ooro-api', liveness: 'ok' }, reply))
+app.get('/health/ready', async (request, reply) => {
+  if (!await databaseReady()) return reply.code(503).send({ data: null, error: { code: 'DATABASE_UNAVAILABLE', message: 'Database dependency unavailable' } })
+  return ok(request, { status: 'ok', service: 'ooro-api', readiness: 'ready' }, reply)
+})
 app.get('/api/health/db', async (request, reply) => {
-  try {
-    await prisma.$queryRaw`SELECT 1`
-    return ok(request, { status: 'ok', service: 'ooro-api', database: 'ok' }, reply)
-  } catch {
-    return reply.code(503).send({ data: null, error: { code: 'DATABASE_UNAVAILABLE', message: 'Database dependency unavailable' } })
-  }
+  if (!await databaseReady()) return reply.code(503).send({ data: null, error: { code: 'DATABASE_UNAVAILABLE', message: 'Database dependency unavailable' } })
+  return ok(request, { status: 'ok', service: 'ooro-api', database: 'ok' }, reply)
 })
 
 // Layout Studio V1 persists presentation contracts independently of campaign
@@ -195,7 +197,7 @@ app.get('/api/health/db', async (request, reply) => {
 app.get('/api/admin/layout-studio', async (request, reply) => {
   await requirePermission(request, 'device:read')
   const layouts = await prisma.layoutTemplate.findMany({ orderBy: { updatedAt: 'desc' }, include: { revisions: { orderBy: { revision: 'desc' }, take: 1, select: { id: true, revision: true, contractHash: true, publishedAt: true } } } })
-  return ok(request, { templates: [{ key: 'OORO_STANDARD_V3', name: 'OORO Standard V3', mode: 'STANDARD', locked: true, contract: standardV3Draft() }], layouts: asJson(layouts), liveAssignmentEnabled: false, profiles: profileOptions, mboxProfile }, reply)
+  return ok(request, { templates: [{ key: 'OORO_STANDARD_V3', name: 'OORO Standard V3', mode: 'STANDARD', locked: true, contract: standardV3Draft() }], layouts: asJson(layouts), liveAssignmentEnabled: liveLayoutEnabled(), profiles: profileOptions, mboxProfile }, reply)
 })
 app.get('/api/admin/layout-studio/content', async (request, reply) => {
   await requirePermission(request, 'campaign:read')
@@ -284,10 +286,7 @@ app.post('/api/admin/layout-studio/:layoutId/publish', async (request, reply) =>
   }, { isolationLevel: 'Serializable' })
   return reply.code(201).send(response(request, asJson(published)))
 })
-app.post('/api/admin/layout-studio/:layoutId/assign', async (request) => {
-  await requireRoles(request, ['SUPER_ADMIN'])
-  throw new ApiError('LAYOUT_ASSIGNMENT_DISABLED', 'Live layout assignments are disabled pending native renderer, compatibility validation and rollout approval.', 409)
-})
+registerLiveLayoutRoutes(app)
 app.post('/api/admin/layout-studio/:layoutId/rollback', async (request, reply) => {
   const auth = await requireRoles(request, ['SUPER_ADMIN'])
   const { layoutId } = request.params as { layoutId: string }
@@ -394,11 +393,50 @@ app.get('/api/admin/campaigns/:campaignId/qr-analytics', async (request, reply) 
   return ok(request, { completedPlays, qrScans, scanRate: completedPlays === 0 ? null : (qrScans / completedPlays) * 100 }, reply)
 })
 app.get('/api/public/campaign-packages', async (request, reply) => ok(request, campaignPackages.filter((item) => item.active), reply))
-app.post('/api/public/campaign-orders', async (request, reply) => { const input = bodyOf(request, guestOrderInput); const selected = packageFor(input.packageId); if (!selected) throw new ApiError('INVALID_PACKAGE', 'This campaign package is unavailable', 422); const phone = normalizePhone(input.phone); const orderNumber = `OORO-${Date.now().toString(36).toUpperCase()}-${randomSecret(3).toUpperCase()}`; request.log.info({ route: request.url, orderNumber, stage: 'MONGO_INSERT' }, 'creating guest campaign order'); let order; try { order = await createGuestOrder({ orderNumber, name: input.name, email: input.email.toLowerCase(), phone, businessName: input.businessName, gstin: input.gstin, campaignNotes: input.campaignNotes, websiteOrInstagram: input.websiteOrInstagram, packageId: selected.id, city: selected.city, autos: selected.autos, hoursPerDay: selected.hoursPerDay, campaignDurationDays: selected.durationDays, amount: selected.amount, currency: selected.currency }); } catch (error) { request.log.error({ route: request.url, orderNumber, stage: 'MONGO_INSERT', errorType: error instanceof Error ? error.name : 'unknown' }, 'guest order persistence failed'); if (isMongoError(error)) throw new ApiError('GUEST_STORE_UNAVAILABLE', 'Guest checkout storage is temporarily unavailable', 503); throw error } try { request.log.info({ route: request.url, orderNumber, stage: 'RAZORPAY_ORDER_CREATE' }, 'creating Razorpay order'); const razorpay = await createRazorpayOrder(orderNumber, selected.amount, { ooroOrder: order.id.toString(), packageId: selected.id }); await attachRazorpayOrder(orderNumber, razorpay.id); return ok(request, { orderNumber, razorpayOrderId: razorpay.id, keyId: config.razorpayKeyId, amount: razorpay.amount, currency: razorpay.currency, name: input.name, email: input.email.toLowerCase(), phone }, reply) } catch (error) { request.log.warn({ route: request.url, orderNumber, stage: 'RAZORPAY_ORDER_CREATE', errorType: error instanceof Error ? error.name : 'unknown' }, 'Razorpay order creation failed'); await updateGuestOrder(order.id.toString(), { status: error instanceof ApiError && error.code === 'PAYMENT_PROVIDER_NOT_CONFIGURED' ? 'CREATED' : 'PAYMENT_FAILED', emailLastError: error instanceof Error ? error.message : 'Razorpay order failed' }); throw error } })
-app.post('/api/public/campaign-orders/verify', async (request, reply) => { const input = bodyOf(request, z.object({ orderNumber: z.string(), razorpayOrderId: z.string(), razorpayPaymentId: z.string(), razorpaySignature: z.string() })); if (!verifyCheckoutSignature(input.razorpayOrderId, input.razorpayPaymentId, input.razorpaySignature)) throw new ApiError('INVALID_PAYMENT_SIGNATURE', 'Payment could not be verified', 400); const order = await findGuestOrderByRazorpayOrder(input.razorpayOrderId); if (!order || order.orderNumber !== input.orderNumber) throw notFound('Order not found'); const paid = await markOrderPaid(input.razorpayOrderId, input.razorpayPaymentId); if (paid?.order && paid.order.emailDeliveryStatus === 'PENDING') { try { const delivery = await sendOrderConfirmation(paid.order); await updateGuestOrder(paid.order._id.toString(), { emailDeliveryStatus: delivery }) } catch (error) { await updateGuestOrder(paid.order._id.toString(), { emailDeliveryStatus: 'FAILED', emailLastError: error instanceof Error ? error.message : 'Email failed' }) } } return ok(request, { orderNumber: paid?.order.orderNumber, status: paid?.order.status, accessToken: paid?.accessToken }, reply) })
+app.post('/api/public/campaign-orders', async (request, reply) => { const input = bodyOf(request, guestOrderInput); const selected = packageFor(input.packageId); if (!selected) throw new ApiError('INVALID_PACKAGE', 'This campaign package is unavailable', 422); const phone = normalizePhone(input.phone); const idempotencyKey = request.headers['idempotency-key']; if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || idempotencyKey.length < 8 || idempotencyKey.length > 128)) throw new ApiError('VALIDATION_ERROR', 'Idempotency-Key must contain 8 to 128 characters', 422); const orderNumber = `OORO-${Date.now().toString(36).toUpperCase()}-${randomSecret(3).toUpperCase()}`; const order = await createGuestOrder({ orderNumber, idempotencyKey: typeof idempotencyKey === 'string' ? idempotencyKey : undefined, name: input.name, email: input.email.toLowerCase(), phone, businessName: input.businessName, gstin: input.gstin, campaignNotes: input.campaignNotes, websiteOrInstagram: input.websiteOrInstagram, packageId: selected.id, city: selected.city, autos: selected.autos, hoursPerDay: selected.hoursPerDay, campaignDurationDays: selected.durationDays, amount: selected.amount, currency: selected.currency }); const amountPaise = BigInt(order.amountMinor); if (amountPaise > BigInt(Number.MAX_SAFE_INTEGER)) throw new ApiError('AMOUNT_OUT_OF_RANGE', 'Campaign amount cannot be represented by the existing API contract', 422); return reply.send(response(request, { orderNumber: order.orderNumber, status: order.status, razorpayOrderId: null, keyId: null, amount: Number(amountPaise), currency: order.currency, name: order.name, email: order.email, phone: order.phone, paymentAvailable: false, message: 'Campaign request received. Our team will contact you to arrange next steps.' })) })
+app.post('/api/public/campaign-orders/verify', async () => { throw new ApiError('PAYMENT_PROCESSING_RETIRED', 'Online payment processing is no longer available.', 410) })
 app.get('/api/public/campaign-orders/:orderNumber', async (request, reply) => { const { orderNumber } = request.params as { orderNumber: string }; const accessToken = String((request.query as { accessToken?: string }).accessToken ?? request.headers['x-order-access-token'] ?? ''); const order = await findGuestOrder(orderNumber); if (!order || !accessToken || hashSecret(accessToken) !== order.receiptAccessTokenHash) throw unauthorized('Secure order access required'); return ok(request, { orderNumber: order.orderNumber, name: order.name, email: order.email, businessName: order.businessName, packageId: order.packageId, city: order.city, autos: order.autos, hoursPerDay: order.hoursPerDay, campaignDurationDays: order.campaignDurationDays, amount: order.amount, currency: order.currency, status: order.status, paymentCapturedAt: order.paymentCapturedAt, receiptNumber: order.receiptNumber, emailDeliveryStatus: order.emailDeliveryStatus }, reply) })
 app.get('/api/public/campaign-orders/:orderNumber/receipt', async (request, reply) => { const { orderNumber } = request.params as { orderNumber: string }; const accessToken = String((request.query as { accessToken?: string }).accessToken ?? request.headers['x-order-access-token'] ?? ''); const order = await findGuestOrder(orderNumber); if (!order || !accessToken || hashSecret(accessToken) !== order.receiptAccessTokenHash) throw unauthorized('Secure receipt access required'); if (order.status !== 'PAID' && order.status !== 'FULFILLED') throw new ApiError('RECEIPT_NOT_READY', 'Receipt is not available', 409); return reply.type('application/pdf').header('Content-Disposition', `attachment; filename="${order.receiptNumber ?? order.orderNumber}.pdf"`).send(receiptPdf(order)) })
-app.post('/api/webhooks/razorpay', async (request, reply) => { const signature = request.headers['x-razorpay-signature']; if (typeof signature !== 'string' || !verifyWebhookSignature(String((request as any).rawBody ?? ''), signature)) throw new ApiError('INVALID_WEBHOOK_SIGNATURE', 'Webhook signature could not be verified', 400); const payload = request.body as { event?: string; payload?: { payment?: { entity?: { id?: string; order_id?: string } }; order?: { entity?: { id?: string } } } }; const eventId = String(request.headers['x-razorpay-event-id'] ?? `${payload.event}-${payload.payload?.payment?.entity?.id ?? payload.payload?.order?.entity?.id ?? randomSecret(8)}`); const existing = await RazorpayWebhookEventModel.findOne({ eventId }); if (existing) return ok(request, { received: true, duplicate: true }, reply); const event = await RazorpayWebhookEventModel.create({ eventId, eventType: payload.event ?? 'unknown', status: 'PROCESSED', processedAt: new Date() }); const payment = payload.payload?.payment?.entity; const orderId = payment?.order_id ?? payload.payload?.order?.entity?.id; if ((payload.event === 'payment.captured' || payload.event === 'order.paid') && orderId) { const paid = await markOrderPaid(orderId, payment?.id ?? ''); if (paid?.order && paid.order.emailDeliveryStatus === 'PENDING') { try { await updateGuestOrder(paid.order._id.toString(), { emailDeliveryStatus: await sendOrderConfirmation(paid.order) }) } catch (error) { await updateGuestOrder(paid.order._id.toString(), { emailDeliveryStatus: 'FAILED', emailLastError: error instanceof Error ? error.message : 'Email failed' }) } } } else if (payload.event === 'payment.failed' && orderId) await markOrderFailed(orderId); return ok(request, { received: true, eventId: event.eventId }, reply) })
+app.post('/api/webhooks/razorpay', async (request, reply) => {
+  const signature = request.headers['x-razorpay-signature']
+  if (typeof signature !== 'string' || !verifyWebhookSignature(String((request as any).rawBody ?? ''), signature)) throw new ApiError('INVALID_WEBHOOK_SIGNATURE', 'Webhook signature could not be verified', 400)
+  const payload = request.body as { event?: string; payload?: { payment?: { entity?: { id?: string; order_id?: string; amount?: number; currency?: string } }; order?: { entity?: { id?: string; amount?: number; currency?: string } } } }
+  const payment = payload.payload?.payment?.entity
+  const providerOrder = payload.payload?.order?.entity
+  const orderId = payment?.order_id ?? providerOrder?.id
+  const eventId = String(request.headers['x-razorpay-event-id'] ?? `${payload.event}-${payment?.id ?? providerOrder?.id ?? randomSecret(8)}`)
+  if (await prisma.razorpayWebhookEvent.findUnique({ where: { eventId } })) return ok(request, { received: true, duplicate: true }, reply)
+  let eventType = payload.event ?? 'unknown'
+  if ((payload.event === 'payment.captured' || payload.event === 'order.paid') && orderId) {
+    const order = await prisma.guestCampaignOrder.findUnique({ where: { razorpayOrderId: orderId } })
+    if (order) {
+      const paidAmount = payment?.amount ?? providerOrder?.amount
+      const paidCurrency = payment?.currency ?? providerOrder?.currency
+      let mismatch = !Number.isSafeInteger(paidAmount) || typeof paidCurrency !== 'string'
+      if (!mismatch) {
+        try { mismatch = BigInt(paidAmount!) !== toMinorUnits(order.total.toString(), order.currency) || paidCurrency!.toUpperCase() !== order.currency.toUpperCase() }
+        catch { mismatch = true }
+      }
+      if (mismatch) {
+        eventType = 'PAYMENT_STATUS_MISMATCH'
+        await prisma.guestCampaignOrder.updateMany({ where: { id: order.id, status: { notIn: ['PAID', 'FULFILLED'] } }, data: { status: 'PAYMENT_STATUS_MISMATCH', failureReason: 'RAZORPAY_AMOUNT_OR_CURRENCY_MISMATCH', resolutionStatus: 'OPEN' } })
+      } else {
+        const paid = await markOrderPaid(orderId, payment?.id ?? '')
+        if (paid?.order && paid.order.emailDeliveryStatus === 'PENDING') {
+          try { await updateGuestOrder(paid.order._id, { emailDeliveryStatus: await sendOrderConfirmation(paid.order) }) }
+          catch (error) { await updateGuestOrder(paid.order._id, { emailDeliveryStatus: 'FAILED', emailLastError: error instanceof Error ? error.message : 'Email failed' }) }
+        }
+      }
+    }
+  } else if (payload.event === 'payment.failed' && orderId) await markOrderFailed(orderId)
+  try {
+    await prisma.razorpayWebhookEvent.create({ data: { eventId, eventType, payload: (request.body ?? {}) as Prisma.InputJsonValue, processedAt: new Date() } })
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return ok(request, { received: true, duplicate: true }, reply)
+    throw error
+  }
+  return ok(request, { received: true, eventId, ...(eventType === 'PAYMENT_STATUS_MISMATCH' ? { reviewRequired: true } : {}) }, reply)
+})
 
 app.get('/api/driver/auth/config', async (request, reply) => {
   return ok(request, { emailEnabled: config.driverAuthEmailEnabled, googleEnabled: config.driverAuthGoogleEnabled, phoneEnabled: config.driverAuthPhoneEnabled, googleWebClientId: config.driverAuthGoogleEnabled ? config.googleWebClientId : undefined }, reply)
@@ -678,8 +716,12 @@ app.post('/api/auth/refresh', async (request, reply) => {
   const { refreshToken } = bodyOf(request, z.object({ refreshToken: z.string().min(20) }))
   const session = await prisma.session.findUnique({ where: { refreshTokenHash: hashSecret(refreshToken) }, include: { user: { include: { driver: true } } } })
   if (!session || session.revokedAt || session.expiresAt <= new Date() || session.user.accountStatus !== 'ACTIVE') throw new ApiError('INVALID_SESSION', 'Refresh session is invalid', 401)
-  await prisma.session.update({ where: { id: session.id }, data: { revokedAt: new Date() } })
-  return ok(request, await issueTokens(session.userId, session.user.role, session.user.driver?.id), reply)
+  const tokens = await prisma.$transaction(async tx => {
+    const claimed = await tx.session.updateMany({ where: { id: session.id, revokedAt: null, expiresAt: { gt: new Date() } }, data: { revokedAt: new Date() } })
+    if (claimed.count !== 1) throw new ApiError('INVALID_SESSION', 'Refresh session is invalid', 401)
+    return issueTokens(session.userId, session.user.role, session.user.driver?.id, undefined, tx)
+  })
+  return ok(request, tokens, reply)
 })
 app.post('/api/auth/logout', async (request, reply) => {
   const { refreshToken } = bodyOf(request, z.object({ refreshToken: z.string().min(20) }))
@@ -1414,14 +1456,14 @@ app.post('/api/admin/deviceos/deployments/:campaignId/resume', async (request, r
 app.post('/api/device/heartbeat', async (request, reply) => {
   const display = await authenticateDisplay(request)
   const coordinate = (value: number | undefined, min: number, max: number) => value === undefined ? undefined : Number.isFinite(value) && value >= min && value <= max ? value : undefined
-  const input = bodyOf(request, z.object({ timestamp: z.coerce.date().optional(), appVersion: z.string().optional(), deviceVersion: z.string().optional(), androidVersion: z.string().optional(), manufacturer: z.string().optional(), model: z.string().optional(), storageFree: z.coerce.bigint().optional(), storageTotal: z.coerce.bigint().optional(), networkType: z.string().optional(), networkConnected: z.boolean().optional(), supportsSponsoredSlot: z.boolean().optional(), supportsDeliveryQuota: z.boolean().optional(), manifestVersion: z.number().int().optional(), activeLayout: z.enum(['FULLSCREEN_AD', 'FOUR_ZONE', 'AD_NAV_OFFER', 'SPLIT_50_25_25', 'THREE_ZONE_AD_SPONSOR_QR_V1', 'FULLSCREEN_SERVICE', 'SPECIAL_CAMPAIGN']).optional(), layoutContractVersion: z.number().int().positive().max(100).optional(), currentCampaignId: z.string().optional(), currentCreativeId: z.string().optional(), currentAssetId: z.string().optional(), playbackState: z.enum(['IDLE', 'LOADING', 'PLAYING', 'PAUSED', 'FAILED', 'READY', 'DEGRADED', 'OFFLINE_PLAYBACK']).optional(), screenState: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackPositionMs: z.number().finite().int().nonnegative().optional(), expectedDurationMs: z.number().finite().int().nonnegative().optional(), latitude: z.number().finite().optional(), longitude: z.number().finite().optional(), accuracyMeters: z.number().finite().nonnegative().optional(), speedMps: z.number().finite().nonnegative().optional(), headingDegrees: z.number().finite().optional(), locationOccurredAt: z.coerce.date().optional(), batteryLevel: z.number().int().min(0).max(100).optional(), chargingState: z.string().optional(), temperature: z.number().finite().optional() }))
+  const input = bodyOf(request, z.object({ timestamp: z.coerce.date().optional(), appVersion: z.string().optional(), deviceVersion: z.string().optional(), androidVersion: z.string().optional(), manufacturer: z.string().optional(), model: z.string().optional(), storageFree: z.coerce.bigint().optional(), storageTotal: z.coerce.bigint().optional(), networkType: z.string().optional(), networkConnected: z.boolean().optional(), supportsLiveLayout: z.boolean().optional(), supportsSponsoredSlot: z.boolean().optional(), supportsDeliveryQuota: z.boolean().optional(), manifestVersion: z.number().int().optional(), activeLayout: z.enum(['FULLSCREEN_AD', 'FOUR_ZONE', 'AD_NAV_OFFER', 'SPLIT_50_25_25', 'THREE_ZONE_AD_SPONSOR_QR_V1', 'FULLSCREEN_SERVICE', 'SPECIAL_CAMPAIGN']).optional(), layoutContractVersion: z.number().int().positive().max(100).optional(), currentCampaignId: z.string().optional(), currentCreativeId: z.string().optional(), currentAssetId: z.string().optional(), playbackState: z.enum(['IDLE', 'LOADING', 'PLAYING', 'PAUSED', 'FAILED', 'READY', 'DEGRADED', 'OFFLINE_PLAYBACK']).optional(), screenState: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackPositionMs: z.number().finite().int().nonnegative().optional(), expectedDurationMs: z.number().finite().int().nonnegative().optional(), latitude: z.number().finite().optional(), longitude: z.number().finite().optional(), accuracyMeters: z.number().finite().nonnegative().optional(), speedMps: z.number().finite().nonnegative().optional(), headingDegrees: z.number().finite().optional(), locationOccurredAt: z.coerce.date().optional(), batteryLevel: z.number().int().min(0).max(100).optional(), chargingState: z.string().optional(), temperature: z.number().finite().optional() }))
   const latitude = coordinate(input.latitude, -90, 90); const longitude = coordinate(input.longitude, -180, 180)
   const locationCandidate = { latitude, longitude, accuracyMeters: input.accuracyMeters, occurredAt: input.locationOccurredAt ?? input.timestamp ?? new Date() }
   const hasLocation = latitude !== undefined && longitude !== undefined && validDisplayLocation(locationCandidate)
   const occurredAt = input.timestamp ?? new Date(); const locationOccurredAt = hasLocation ? (input.locationOccurredAt ?? occurredAt) : undefined
   const previousLocation = await prisma.displayLocationEvent.findFirst({ where: { displayId: display.id }, orderBy: { occurredAt: 'desc' } })
   const movedEnough = hasLocation && shouldRecordDisplayLocation(previousLocation ? { latitude: previousLocation.latitude, longitude: previousLocation.longitude, accuracyMeters: previousLocation.accuracyMeters, occurredAt: previousLocation.occurredAt } : null, { latitude: latitude!, longitude: longitude!, accuracyMeters: input.accuracyMeters!, occurredAt: locationOccurredAt! })
-  const { timestamp: _timestamp, latitude: _lat, longitude: _lng, accuracyMeters: _accuracy, speedMps: _speed, headingDegrees: _heading, locationOccurredAt: _locationAt, supportsSponsoredSlot, supportsDeliveryQuota, ...heartbeat } = input
+  const { timestamp: _timestamp, latitude: _lat, longitude: _lng, accuracyMeters: _accuracy, speedMps: _speed, headingDegrees: _heading, locationOccurredAt: _locationAt, supportsLiveLayout, supportsSponsoredSlot, supportsDeliveryQuota, ...heartbeat } = input
   const authenticatedHeartbeatAt = new Date()
   const nextPairingStatus = pairingStateAfterAuthenticatedHeartbeat(display.pairingStatus, display.state)
   const hb = await prisma.$transaction(async (tx) => {
@@ -1431,7 +1473,7 @@ app.post('/api/device/heartbeat', async (request, reply) => {
       const playbackLocation = hasLocation ? { latitude, longitude, locationAccuracy: input.accuracyMeters, locationOccurredAt } : previousLocation ? { latitude: previousLocation.latitude, longitude: previousLocation.longitude, locationAccuracy: previousLocation.accuracyMeters, locationOccurredAt: previousLocation.occurredAt } : {}
       await tx.playbackEvent.create({ data: { eventId: randomSecret(16), displayId: display.id, campaignId: input.currentCampaignId, creativeId: input.currentCreativeId, assetId: input.currentAssetId, eventType: input.playbackState === 'PLAYING' ? 'PLAY_STARTED' : 'PLAY_FAILED', occurredAt: input.playbackStartedAt ?? occurredAt, position: input.playbackPositionMs, duration: input.expectedDurationMs, manifestVersion: input.manifestVersion, playerVersion: input.appVersion, errorCode: input.playbackState === 'FAILED' ? 'DEVICE_PLAYBACK_FAILED' : undefined, ...playbackLocation } as any })
     }
-      await tx.display.update({ where: { id: display.id }, data: { appVersion: input.appVersion, manifestVersion: input.manifestVersion, ...(supportsSponsoredSlot !== undefined ? { supportsSponsoredSlot } : {}), ...(supportsDeliveryQuota === true ? { supportsDeliveryQuota: true } : {}), state: ['DISABLED','BLOCKED','MAINTENANCE','UNPAIRED'].includes(display.state) ? display.state : input.screenState ?? input.playbackState ?? 'READY', pairingStatus: nextPairingStatus, pairedAt: nextPairingStatus === 'PAIRED' ? (display.pairedAt ?? authenticatedHeartbeatAt) : null, lastHeartbeatAt: authenticatedHeartbeatAt, ...(hasLocation ? { lastLatitude: latitude, lastLongitude: longitude, lastLocationAccuracy: input.accuracyMeters, lastLocationAt: locationOccurredAt } : {}), currentCampaignId: input.currentCampaignId, currentCreativeId: input.currentCreativeId, currentAssetId: input.currentAssetId, currentPlaybackState: input.playbackState, currentPlaybackStartedAt: input.playbackStartedAt, currentPlaybackPositionMs: input.playbackPositionMs, currentExpectedDurationMs: input.expectedDurationMs, manufacturer: input.manufacturer, model: input.model, androidVersion: input.androidVersion ?? input.deviceVersion, batteryLevel: input.batteryLevel, chargingState: input.chargingState, lastNetworkType: input.networkType } })
+      await tx.display.update({ where: { id: display.id }, data: { tags: [...display.tags.filter(tag => tag !== 'cap:live-layout-v1'), ...(supportsLiveLayout === true ? ['cap:live-layout-v1'] : [])], appVersion: input.appVersion, manifestVersion: input.manifestVersion, ...(supportsSponsoredSlot !== undefined ? { supportsSponsoredSlot } : {}), ...(supportsDeliveryQuota === true ? { supportsDeliveryQuota: true } : {}), state: ['DISABLED','BLOCKED','MAINTENANCE','UNPAIRED'].includes(display.state) ? display.state : input.screenState ?? input.playbackState ?? 'READY', pairingStatus: nextPairingStatus, pairedAt: nextPairingStatus === 'PAIRED' ? (display.pairedAt ?? authenticatedHeartbeatAt) : null, lastHeartbeatAt: authenticatedHeartbeatAt, ...(hasLocation ? { lastLatitude: latitude, lastLongitude: longitude, lastLocationAccuracy: input.accuracyMeters, lastLocationAt: locationOccurredAt } : {}), currentCampaignId: input.currentCampaignId, currentCreativeId: input.currentCreativeId, currentAssetId: input.currentAssetId, currentPlaybackState: input.playbackState, currentPlaybackStartedAt: input.playbackStartedAt, currentPlaybackPositionMs: input.playbackPositionMs, currentExpectedDurationMs: input.expectedDurationMs, manufacturer: input.manufacturer, model: input.model, androidVersion: input.androidVersion ?? input.deviceVersion, batteryLevel: input.batteryLevel, chargingState: input.chargingState, lastNetworkType: input.networkType } })
     return row
   })
   const latest = await buildDisplayManifest(display.id); if (!['UNPAIRED','DISABLED'].includes(display.state) && latest.manifest.version !== (input.manifestVersion ?? -1)) { try { await prisma.$transaction(async (tx) => { const pending = await tx.displayCommand.findFirst({ where: { displayId: display.id, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: ['QUEUED', 'DELIVERED'] } }, select: { id: true } }); if (!pending) await tx.displayCommand.create({ data: { displayId: display.id, commandType: 'REFRESH_MANIFEST', payload: { manifestVersion: latest.manifest.version }, expiresAt: null } }); }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }); } catch (error) { if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2034') throw error } }
@@ -1449,9 +1491,10 @@ app.get('/api/device/manifest', async (request, reply) => {
   })
   const serverInstanceId = trustedServerInstanceId()
   const { manifest, reasons } = await buildDisplayManifest(display.id, authenticatedServerTime)
+  if (manifest.layoutDelivery) await recordIssuedLayout(display.id, manifest.layoutDelivery.assignmentId, manifest.version)
   reply.header('x-server-instance-id', serverInstanceId).header('cache-control', 'private, no-store')
   request.log.info({ requestId: request.id, displayId: display.id, serverInstanceId, authenticatedServerTime: authenticatedServerTime.toISOString(), generatedAt: manifest.generatedAt, reasons, itemCount: manifest.items.length, hasSponsoredItem: Boolean(manifest.sponsoredItem), hasCustomLayout: Boolean(manifest.layoutStudioContract) }, 'display manifest evaluated')
-  return ok(request, { ...radiusManifest(display.tags, manifest), version: manifest.version, manifestId: manifest.manifestId, screenId: display.id, generatedAt: manifest.generatedAt, authenticatedServerTime: authenticatedServerTime.toISOString(), serverInstanceId, validUntil: manifest.expiresAt, deliveryReasons: reasons, layoutVersion: manifest.layoutVersion, sponsorSlot: manifest.sponsorSlot, timezone: 'Asia/Kolkata', layout: manifest.layout, ...(manifest.layoutStudioContract ? { layoutStudioContract: manifest.layoutStudioContract } : {}), news: manifest.news, items: manifest.items, ...(manifest.sponsoredItem ? { sponsoredItem: manifest.sponsoredItem } : {}), sponsoredSlotDiagnostic: manifest.sponsoredSlotDiagnostic }, reply)
+  return ok(request, { ...radiusManifest(display.tags, manifest), version: manifest.version, manifestId: manifest.manifestId, screenId: display.id, generatedAt: manifest.generatedAt, authenticatedServerTime: authenticatedServerTime.toISOString(), serverInstanceId, validUntil: manifest.expiresAt, deliveryReasons: reasons, layoutVersion: manifest.layoutVersion, sponsorSlot: manifest.sponsorSlot, timezone: 'Asia/Kolkata', layout: manifest.layout, ...(manifest.layoutDelivery ? { layoutDelivery: manifest.layoutDelivery } : {}), ...(manifest.layoutStudioContract ? { layoutStudioContract: manifest.layoutStudioContract } : {}), news: manifest.news, items: manifest.items, ...(manifest.sponsoredItem ? { sponsoredItem: manifest.sponsoredItem } : {}), sponsoredSlotDiagnostic: manifest.sponsoredSlotDiagnostic }, reply)
 })
 
 app.get('/api/admin/displays/:displayId/manifest-debug', async (request, reply) => { await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS']); const { displayId } = request.params as { displayId: string }; const { manifest, reasons } = await buildDisplayManifest(displayId); return ok(request, { displayId, reasons, selected: manifest.items, manifestVersion: manifest.version }, reply) })
@@ -1505,6 +1548,9 @@ app.post('/api/device/commands/:commandId/ack', async (request, reply) => {
     const [acknowledged] = await tx.displayCommand.updateManyAndReturn({ where: { id: commandId, displayId: display.id, status: command.status,
       OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, data: { status: nextStatus, acknowledgedAt: new Date(), failedAt: nextStatus === 'FAILED' ? new Date() : undefined, error: safeCommandError(input.errorMessage) } })
     if (!acknowledged) throw new ApiError('COMMAND_STATE_CONFLICT', 'Command changed before acknowledgement', 409)
+    if (['TEMPORARY_DIM', 'WINDOW_SCHEDULE'].includes(command.commandType) && ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus)) {
+      await tx.auditLog.create({ data: { actorId: null, actorRole: 'DEVICE', action: `BRIGHTNESS_${nextStatus}`, entityType: 'Display', entityId: display.id, after: { commandId, commandType: command.commandType }, requestId: request.id } })
+    }
     if (command.commandType === 'UNPAIR' && input.status === 'SUCCEEDED') {
       const deleteAfterUnpair = Boolean(command.payload && typeof command.payload === 'object' && 'deleteAfterUnpair' in command.payload && command.payload.deleteAfterUnpair === true)
       await tx.display.update({ where: { id: display.id }, data: { deviceTokenHash: null, state: deleteAfterUnpair ? 'DELETED' : 'UNPAIRED', pairingStatus: 'UNPAIRED', pairedAt: null } })
@@ -1612,12 +1658,8 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, timingVerified: e.timingVerified, status: canonicalProofStatus(succeeded, actual, expected, e.timingVerified), invalidReason: e.timingVerified ? e.failureReason : 'OFFLINE_TIME_UNVERIFIED', slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any
     try {
       await prisma.$transaction(async (tx) => {
-        const existing = await tx.proofOfPlay.findUnique({ where: { proofId } })
-        if (existing) {
-          const sameIdentity = existing.displayId === display.id && existing.campaignId === proofData.campaignId && existing.creativeId === proofData.creativeId && existing.scheduleItemId === proofData.scheduleItemId && existing.assetId === proofData.assetId && existing.slot === slot && existing.playbackCompleted === proofData.playbackCompleted && existing.expectedDuration === proofData.expectedDuration && existing.actualDuration === proofData.actualDuration && existing.timingVerified === proofData.timingVerified
-          if (!sameIdentity) throw new ApiError('PROOF_IDEMPOTENCY_CONFLICT', 'Proof identity already exists with different playback data', 409)
-          return
-        }
+        // The unique proofId index arbitrates concurrent inserts. A serializable
+        // check for a missing key here causes unrelated inserts to abort under load.
         if (e.campaignId) {
           const grant = await tx.displayCampaignAssignment.findUnique({
             where: { displayId_campaignId: { displayId: display.id, campaignId: e.campaignId } },
@@ -1635,7 +1677,18 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     } catch (error: any) {
       if (error?.code !== 'P2002' && error?.code !== 'P2034') throw error
       const existing = await prisma.proofOfPlay.findUnique({ where: { proofId } })
-      const sameIdentity = existing && existing.displayId === display.id && existing.campaignId === proofData.campaignId && existing.creativeId === proofData.creativeId && existing.scheduleItemId === proofData.scheduleItemId && existing.assetId === proofData.assetId && existing.slot === slot && existing.playbackCompleted === proofData.playbackCompleted && existing.expectedDuration === proofData.expectedDuration && existing.actualDuration === proofData.actualDuration && existing.timingVerified === proofData.timingVerified
+      if (!existing && error.code === 'P2034')
+        throw new ApiError('PROOF_RETRY', 'Concurrent write. Retry the same proof.', 503)
+      const sameIdentity = existing && existing.displayId === display.id &&
+        existing.campaignId === (e.campaignId ?? null) && existing.creativeId === (e.creativeId ?? null) &&
+        existing.scheduleItemId === (e.scheduleItemId ?? null) && existing.assetId === (assetId ?? null) &&
+        existing.rideId === (e.rideId ?? null) && existing.campaignSessionId === (e.campaignSessionId ?? null) &&
+        existing.manifestVersion === (e.manifestVersion ?? null) &&
+        (!(e.startedAt || e.playbackStartedAt) || +existing.playbackStartedAt === +started) &&
+        existing.playbackEndedAt?.getTime() === ended?.getTime() &&
+        existing.slot === slot && existing.playbackCompleted === succeeded &&
+        existing.expectedDuration === expected && existing.actualDuration === (actual ?? null) &&
+        existing.timingVerified === e.timingVerified
       if (!sameIdentity) throw new ApiError('PROOF_IDEMPOTENCY_CONFLICT', 'Proof could not be accepted because its identity conflicts with another event', 409)
       request.log.info({ proofId }, 'proof duplicate acknowledged idempotently')
     }
@@ -2137,7 +2190,6 @@ registerScreenEvents(app)
 registerRadius(app)
 
 app.setErrorHandler((error, request, reply) => {
-  const mongoFailure = isMongoError(error)
   const prismaCode = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined
   const databaseUnavailable = error instanceof Prisma.PrismaClientInitializationError || ['P1001', 'P1002'].includes(prismaCode ?? '')
   const databaseSchemaDrift = ['P2021', 'P2022'].includes(prismaCode ?? '')
@@ -2147,14 +2199,12 @@ app.setErrorHandler((error, request, reply) => {
   const status = error instanceof ApiError ? error.statusCode
     : error instanceof z.ZodError ? 422
     : ['P2034', 'P2002'].includes(prismaCode ?? '') ? 409
-    : mongoFailure || databaseUnavailable || databaseSchemaDrift ? 503 : 500
+    : databaseUnavailable || databaseSchemaDrift ? 503 : 500
   const code = error instanceof ApiError ? error.code
-    : mongoFailure ? 'GUEST_STORE_UNAVAILABLE'
     : databaseUnavailable ? 'DATABASE_UNAVAILABLE'
     : databaseSchemaDrift ? 'DATABASE_SCHEMA_MISMATCH'
     : 'INTERNAL_ERROR'
   const message = error instanceof ApiError ? error.message
-    : mongoFailure ? 'Order database unavailable'
     : databaseUnavailable ? 'Database temporarily unavailable. Contact support with the request ID.'
     : databaseSchemaDrift ? 'Database schema requires operator attention. Contact support with the request ID.'
     : status === 500 ? 'Internal server error'

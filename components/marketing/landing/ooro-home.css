@@ -1,6 +1,7 @@
 /* Homepage-only faces. The shared font fallback in app/globals.css is unchanged. */
 @font-face{font-family:"Ooro Display";src:url("./fonts/space-grotesk-bold.ttf") format("truetype");font-weight:700;font-style:normal;font-display:swap}
-@font-face{font-family:"Ooro Telemetry";src:url("./fonts/jetbrains-mono.ttf") format("truetype");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"Ooro Telemetry";src:url("/fonts/jetbrains-mono-full.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"Ooro Telemetry";src:url("/fonts/jetbrains-mono.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap;unicode-range:U+0000-024F,U+2000-206F,U+20A0-20CF,U+2100-214F,U+2190-21FF,U+2212,U+FEFF,U+FFFD}
 /* Exact source palette: public/ooro-mark.svg. All chromatic effects derive from it. */
 .orbit-site {
   --font-journey:var(--font-sans); --font-orbit:"Ooro Display",var(--font-sans); --font-telemetry:"Ooro Telemetry",ui-monospace,monospace;
@@ -118,6 +119,13 @@
 .orbit-screen-creative>.orbit-mono { color:var(--brand-primary); font-size:7px; z-index:1; }
 .orbit-screen-creative h3 { font-family:var(--font-orbit),sans-serif; font-size:clamp(22px,2.8vw,43px); line-height:1.06; letter-spacing:-.05em; max-width:75%; margin-top:13px; z-index:1; }
 .orbit-screen-creative>p:last-child { font-size:8px; margin-top:18px; z-index:1; }
+.ride-mode { position:relative; display:flex; flex:1; min-height:0; flex-direction:column; justify-content:center; gap:8px; overflow:hidden; padding:10px 14px; background:radial-gradient(circle at 80% 65%,rgba(181,212,45,.13),transparent 70%); }
+.ride-mode h3 { position:relative; z-index:1; max-width:90%; font-family:var(--font-orbit),sans-serif; font-size:clamp(14px,1.8vw,26px); line-height:1.08; letter-spacing:-.04em; }
+.ride-mode>canvas { display:block; width:100%; max-height:65%; object-fit:contain; }
+.ride-mode>div { display:grid; gap:6px; }
+.ride-mode>div>svg { width:100%; height:auto; }
+.ride-mode small,.ride-mode span { color:var(--orbit-muted); font-size:clamp(8px,.7vw,11px); }
+.ride-mode strong { font-size:clamp(10px,1vw,15px); }
 .orbit-screen-orbits { position:absolute; right:-20px; top:45%; width:160px; height:110px; transform:rotate(-30deg); opacity:.6; }
 .orbit-screen-orbits i { position:absolute; width:110px; height:110px; border:18px solid var(--brand-primary); border-radius:50%; }
 .orbit-screen-orbits i:last-child { left:65px; }
@@ -195,6 +203,10 @@
 .orbit-journey-track { display:flex; gap:20px; overflow-x:auto; scroll-snap-type:x mandatory; scrollbar-width:none; cursor:grab; }
 .orbit-journey-track::-webkit-scrollbar { display:none; }
 .orbit-journey-track:active { cursor:grabbing; }
+.orbit-journey-progress { display:flex; gap:10px; margin-top:24px; }
+.orbit-journey-progress button { flex:1; min-height:44px; padding:12px 0; }
+.orbit-journey-progress button span { display:block; height:2px; background:#353a30; transition:background-color .2s; }
+.orbit-journey-progress button[aria-current=step] span { background:var(--brand-primary); }
 .orbit-journey-card { flex:0 0 64%; display:grid; grid-template-columns:1fr 1fr; min-width:0; border:1px solid var(--orbit-line); border-radius:27px; overflow:hidden; background:#151815; scroll-snap-align:start; user-select:none; }
 .orbit-journey-art { min-height:290px; position:relative; overflow:hidden; padding:28px; display:flex; align-items:center; justify-content:center; background:radial-gradient(circle at 50% 50%,rgba(181,212,45,.1),transparent 70%),#10140d; }
 .orbit-journey-art>svg { z-index:1; color:var(--brand-primary); width:65px; height:65px; }
@@ -406,7 +418,8 @@ html:has(.orbit-site) { scroll-behavior:auto; background:#08090c; }
 .orbit-passenger-view>figcaption { position:relative; display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; margin-top:20px; font-family:var(--font-telemetry); font-size:8px; color:var(--orbit-muted); }
 .orbit-device-wrap { padding:40px 24px 25px; }
 .orbit-cabin-demo { position:relative; width:100%; max-width:720px; border-radius:16px; overflow:hidden; border:1px solid var(--orbit-line); }
-.orbit-cabin-demo>img { width:100%; height:auto; display:block; }
+.orbit-cabin-demo>.orbit-passenger-photo { border:0; border-radius:0; box-shadow:none; }
+.orbit-cabin-demo>.orbit-passenger-photo>img { width:100%; height:auto; display:block; }
 .orbit-cabin-demo>.orbit-device { position:absolute; left:18%; top:28%; width:45.4%; height:48.2%; max-width:none; padding:0; border:0; border-radius:0; background:none; box-shadow:none; transform:rotate(1.5deg); }
 .orbit-cabin-demo .orbit-device-screen { height:100%; aspect-ratio:auto; border-radius:0; }
 .orbit-cabin-demo .orbit-screen-top { padding:3px 7px; font-size:4px; }
@@ -617,8 +630,6 @@ html:is([data-theme=light],[data-theme=sketch]) .orbit-site .orbit-hero-visual .
 .orbit-site .installation-proof{display:block;position:relative}
 .orbit-site .installation-proof figure{position:relative;inset:auto;width:100%;transform:none}
 .product-still,.passenger-still{position:absolute;inset:0;background:center/contain no-repeat}
-.product-still{background-image:url(/studio/posters/auto-day.png)}
-[data-theme=dark] .product-still{background-image:url(/studio/posters/auto-night.png)}
 .passenger-still{aspect-ratio:600/338;margin:auto;border-radius:14px;overflow:hidden;background-size:100% 100%}
 .orbit-site .drawing-box .passenger-still canvas,.orbit-site .orbit-cabin-demo>.orbit-device{position:absolute;left:18.3%;top:27%;width:44%;height:47%;transform:rotate(1.35deg);clip-path:polygon(0 0,100% 0,98% 100%,2% 100%);background:#090b0a;object-fit:contain}
 .orbit-site .orbit-cabin-demo .demo-screen,.demo-screen .watch-art,.demo-screen canvas{width:100%;height:100%;object-fit:contain}

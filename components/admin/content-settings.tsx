@@ -151,7 +151,7 @@ export function ContentSettings() {
 
   const currentAuthorizationIsEligible = sponsorAuthorization && sponsorOptions.some(option => option.campaignId === sponsorAuthorization.campaignId && option.creativeId === sponsorAuthorization.creativeId);
 
-  return <div className="space-y-7 sm:space-y-8">
+  return <div className="admin-content-settings space-y-7 sm:space-y-8">
     <PageHeader eyebrow="Admin / Display content" title="Display content" description="Manage the screen layout and the content that appears in each zone." />
     <AdminSubnav />
     <section className="rounded-2xl border border-white/10 bg-[#191f24] p-5 sm:p-6" aria-labelledby="sponsored-placement-title">

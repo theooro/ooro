@@ -86,7 +86,7 @@ test(
           pairingCodes: { create: { codeHash: hashSecret(pairingCode), codeLast4: pairingCode.slice(-4), expiresAt: new Date(Date.now()+60000) } },
           supportsDeliveryQuota: true,
           zoneConfig: { create: { layoutContractVersion: 1, layoutType: 'FULLSCREEN_AD' } },
-          tags: ['radius-v1', 'dim-floor-40'],
+          tags: ['radius-v1', 'dim-floor-40', 'dim-max-85'],
           lastHeartbeatAt: new Date(),
           vehicleId: vehicle.id,
         },
@@ -118,6 +118,18 @@ test(
     }
     const { device, pair, shift } = await enroll(first)
     const at = () => new Date().toISOString()
+    const standardProof = {
+      eventId: randomUUID(), startedAt: new Date(Date.now() - 2000).toISOString(), endedAt: at(),
+      expectedDuration: 6, actualDuration: 2, playbackCompleted: false, manifestVersion: 47,
+    }
+    const ingest = '/api/device/proof-of-play'
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const receipt = await call(device, ingest, { events: [standardProof] })
+      assert.deepEqual(receipt.acceptedEventIds, [standardProof.eventId])
+    }
+    await call(device, ingest, { events: [{ ...standardProof, manifestVersion: 48 }] }, 409)
+    await call(device, ingest, { events: [{ ...standardProof, startedAt: new Date(0).toISOString() }] }, 409)
+    assert.equal(await db.proofOfPlay.count({ where: { proofId: standardProof.eventId } }), 1)
     const adminGrant = '/api/admin/v1/location-grants'
     const permission = {
       action: 'ISSUE',
@@ -181,10 +193,30 @@ test(
         grantedAt: new Date(),
       })),
     })
+    const schedule = { displayId: pair.displayId, requestId: randomUUID(), day: 75, night: 45, start: 360, end: 1080 }
+    const brightness = '/api/admin/v1/brightness'
+    await call(ops, brightness, { ...schedule, night: 39 }, 409)
+    await call(ops, brightness, { ...schedule, day: 86 }, 409)
+    await call(ops, brightness, { ...schedule, end: 360 }, 409)
+    const queued = await call(ops, brightness, schedule)
+    assert.equal(queued.status, 'QUEUED')
+    assert.equal((await call(ops, brightness, schedule)).id, queued.id)
+    await call(ops, brightness, { ...schedule, day: 65 }, 409)
     const dimCommand = await call(first.token, '/api/v1/driver/dim', {
       shiftId: shift.id,
     })
     assert.equal(dimCommand.payload.minimumPercent, 40)
+    const dimAudit = await db.auditLog.findFirst({ where: { action: 'TEMPORARY_DIM_QUEUED', entityId: dimCommand.displayId } })
+    assert.equal(dimAudit?.actorRole, 'DRIVER')
+    assert.equal((dimAudit?.after as { commandId?: string } | null)?.commandId, dimCommand.id)
+    const dimDetail = dimAudit?.after as Record<string, unknown>
+    assert.equal(dimDetail.vehicleId, shift.vehicleId)
+    assert.equal(dimDetail.reductionPercent, 10)
+    assert.equal(dimDetail.minimumPercent, 40)
+    // Neither an unassigned driver nor a screen credential can dim this screen.
+    await call(second.token, '/api/v1/driver/dim', { shiftId: shift.id }, 409)
+    await call(device, '/api/v1/driver/dim', { shiftId: shift.id }, 401)
+    assert.equal(await db.displayCommand.count({ where: { displayId: dimCommand.displayId, commandType: 'TEMPORARY_DIM' } }), 1)
     await call(first.token, '/api/v1/driver/dim', { shiftId: shift.id }, 429)
     const ride = await call(first.token, '/api/v1/driver/rides', {
       shiftId: shift.id,
@@ -214,6 +246,11 @@ test(
     assert.ok(!JSON.stringify(summary).includes('driverId'))
     const polls = await Promise.all([1,2].map(() => call(device, '/api/device/commands')))
     assert.equal(polls.flat().filter(c => c.id === dimCommand.id).length, 1)
+    for (let n = 0; n < 2; n++)
+      await call(device, '/api/device/commands/' + queued.id + '/ack', { status: 'SUCCEEDED' })
+    const outcomes = await db.auditLog.findMany({ where: { action: 'BRIGHTNESS_ACKNOWLEDGED', entityId: dimCommand.displayId } })
+    assert.equal(outcomes.length, 1)
+    assert.deepEqual(outcomes[0]!.after, { commandId: queued.id, commandType: 'WINDOW_SCHEDULE' })
     await db.driverPermissionGrant.updateMany({
       where: { driverId: first.driverId },
       data: { revokedAt: new Date() },

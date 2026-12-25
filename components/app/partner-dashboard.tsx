@@ -1,14 +1,132 @@
-import Link from "next/link";
-import { ArrowRight, Compass, MonitorPlay, ShieldCheck } from "lucide-react";
-export function PartnerDashboard({accountType}:{accountType:"NETWORK"|"EXPLORER"}){
- const network=accountType==="NETWORK";
- return <div className="mx-auto max-w-5xl space-y-7 py-4">
-  <div className="rounded-xl border border-neutral-200 bg-white p-6 sm:p-9">
-   <p className="text-[11px] font-semibold uppercase tracking-widest text-neutral-500">{network?"OORO network partner":"OORO explorer"} workspace</p>
-   <h1 className="mt-3 text-3xl font-medium tracking-tight sm:text-4xl">{network?"Welcome to OORO's mobility network":"Discover OORO in Bengaluru"}</h1>
-   <p className="mt-4 max-w-xl text-sm leading-7 text-neutral-600">{network?"Your account is for vehicle, screen and mobility-network participation. Advertising campaigns belong to Business, Brand and Agency accounts.":"Explore OORO's Bengaluru launch, learn how mobility advertising works, and follow the network as it grows."}</p>
-   <div className="mt-6 flex flex-wrap gap-3"><Link href={network?"/onboarding/network":"/locations"} className="inline-flex items-center gap-2 rounded-lg bg-black px-5 py-3 text-sm font-medium text-white">{network?"Continue partner onboarding":"Explore Bengaluru"}<ArrowRight size={16}/></Link><Link href="/settings" className="rounded-lg border border-neutral-300 px-5 py-3 text-sm font-medium">Manage profile</Link></div>
-  </div>
-  <div className="grid gap-4 sm:grid-cols-2"><div className="rounded-xl border border-neutral-200 bg-white p-6"><MonitorPlay size={22}/><h2 className="mt-4 text-lg font-medium">{network?"Your participation":"Where OORO operates"}</h2><p className="mt-2 text-sm leading-6 text-neutral-500">{network?"Complete partner verification before any vehicle or screen is considered active. Hardware pairing and operational status are managed separately.":"Bengaluru is the initial OORO launch market. Specific placements and availability are reviewed for each request."}</p></div><div className="rounded-xl border border-neutral-200 bg-white p-6">{network?<ShieldCheck size={22}/>:<Compass size={22}/>}<h2 className="mt-4 text-lg font-medium">{network?"Partner verification":"Interested in advertising?"}</h2><p className="mt-2 text-sm leading-6 text-neutral-500">{network?"Your onboarding information is reviewed by OORO's operations team. A network account does not automatically grant advertiser access.":"Advertising bookings require a separate Business, Brand or Agency account and are subject to availability and approval."}</p></div></div>
- </div>;
+"use client";
+
+import { ArrowRight, Compass, FileText, MapPin } from "lucide-react";
+import { WorkspaceRouteArt } from "./workspace-route-art";
+import { WorkspaceButton, WorkspaceLink, WorkspacePanel } from "./workspace-ui";
+
+export function PartnerDashboard({
+  accountType,
+}: {
+  accountType: "NETWORK" | "EXPLORER";
+}) {
+  const network = accountType === "NETWORK";
+  return (
+    <div className="client-workspace">
+      <div className="ws-page-heading">
+        <div>
+          <p className="ws-eyebrow">
+            {network
+              ? "Your next step with OORO"
+              : "A little closer to your city"}
+          </p>
+          <h1>{network ? "Your network application" : "Discover OORO"}</h1>
+          <p>
+            {network
+              ? "Review and fleet access are separate. Check your saved application status."
+              : "Explore the network. Learn how advertising moves through Bengaluru."}
+          </p>
+        </div>
+      </div>
+      <section className="ws-hero" aria-labelledby="partner-welcome">
+        <div className="ws-hero-copy">
+          <p className="ws-eyebrow">
+            {network
+              ? "For people who own vehicles"
+              : "Explore at your own pace"}
+          </p>
+          <h2 id="partner-welcome">
+            {network
+              ? "A clear path to your fleet."
+              : "Your city. A new perspective."}
+          </h2>
+          <p>
+            {network
+              ? "Your application is the first step. Fleet access follows verified organisation and membership eligibility."
+              : "See how passenger-facing screens bring brands into everyday journeys. Start with the places you know."}
+          </p>
+          <WorkspaceButton href={network ? "/network/status" : "/locations"}>
+            {network ? "View application status" : "Explore Bengaluru"}
+            <ArrowRight size={16} aria-hidden="true" />
+          </WorkspaceButton>
+        </div>
+        <WorkspaceRouteArt />
+      </section>
+      <div className="ws-main-grid">
+        <WorkspacePanel
+          title={network ? "What happens next" : "Find your starting point"}
+        >
+          <ol className="ws-guide">
+            {(network
+              ? [
+                  [
+                    "Your application",
+                    "See the actual review status and any information requested by OORO.",
+                  ],
+                  [
+                    "Fleet eligibility",
+                    "A verified FLEET organisation and active owner or manager membership are needed.",
+                  ],
+                  [
+                    "Your workspace",
+                    "Eligible owners can manage their assigned vehicles and operations requests.",
+                  ],
+                ]
+              : [
+                  [
+                    "Explore coverage",
+                    "Learn about Bengaluru areas and how availability is confirmed.",
+                  ],
+                  [
+                    "Understand the experience",
+                    "See how OORO’s passenger-facing advertising works.",
+                  ],
+                  [
+                    "Ask a question",
+                    "Talk to OORO if you want to learn more or need help choosing your next step.",
+                  ],
+                ]
+            ).map(([title, detail], index) => (
+              <li key={title}>
+                <span className="ws-guide-number">0{index + 1}</span>
+                <div>
+                  <h3>{title}</h3>
+                  <p>{detail}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </WorkspacePanel>
+        <aside className="ws-column">
+          <WorkspacePanel
+            title={network ? "Keep your account in view" : "Keep exploring"}
+          >
+            <div className="ws-quick-actions">
+              <WorkspaceLink
+                href={network ? "/network/status" : "/how-it-works"}
+              >
+                {network ? (
+                  <FileText size={17} aria-hidden="true" />
+                ) : (
+                  <Compass size={17} aria-hidden="true" />
+                )}
+                {network ? "Application status" : "How it works"}
+              </WorkspaceLink>
+              {!network && (
+                <WorkspaceLink href="/coverage">
+                  <MapPin size={17} aria-hidden="true" />
+                  Bengaluru coverage
+                </WorkspaceLink>
+              )}
+              <WorkspaceLink href="/contact">Contact OORO</WorkspaceLink>
+            </div>
+            <div className="ws-policy">
+              {network
+                ? "Existing driver and vehicle-owner records keep their stored roles. Contact OORO if you need help with your application."
+                : "Explorer access does not include advertiser or fleet-owner permissions."}
+            </div>
+          </WorkspacePanel>
+        </aside>
+      </div>
+    </div>
+  );
 }

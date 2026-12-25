@@ -8,7 +8,7 @@ kapt { correctErrorTypes = true }
 
 android { namespace = "com.ooro.screenplayer"; compileSdk = 35
     sourceSets["test"].resources.srcDir("../../../packages/shared-types/fixtures")
-    defaultConfig { applicationId = "com.ooro.screenplayer"; minSdk = 26; targetSdk = 35; versionCode = 9; versionName = "0.3.4-staging.layouts"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "com.ooro.screenplayer"; minSdk = 26; targetSdk = 35; versionCode = 11; versionName = "0.3.5-rc.2"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
 
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
@@ -40,6 +40,12 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
             keyPassword = signingKeyPassword
         }
     }
+    val stagingTaskRequested = gradle.startParameter.taskNames.any { it.contains("Staging", ignoreCase = true) }
+    if (stagingTaskRequested) {
+        require(releaseApiUrl == "https://api-staging.theooro.com") {
+            "Staging requires the documented HTTPS staging API; production and emulator endpoints are forbidden"
+        }
+    }
     buildTypes {
         debug {
             val useMockBackend = (project.findProperty("useMockBackend")?.toString()
@@ -63,6 +69,15 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
         }
         release { if (signingStore.isNotBlank()) signingConfig = signingConfigs.getByName("ooroRelease"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")); manifestPlaceholders["allowCleartext"] = false; buildConfigField("String", "API_BASE_URL", "\"$releaseApiUrl\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "false"); buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "false"); buildConfigField("String", "REPAIR_ACCESS_CODE", "\"$configuredRepairAccessCode\""); buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\""); buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15"); buildConfigField("int", "SYNC_INTERVAL_SECONDS", "90"); buildConfigField("String", "MAP_STYLE_URL", "\"${mapStyleUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"") }
 
+        create("staging") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            isMinifyEnabled = false
+            isShrinkResources = false
+            // Without the existing authorized key this is explicitly a test artifact.
+            signingConfig = if (signingStore.isNotBlank()) signingConfigs.getByName("ooroRelease") else signingConfigs.getByName("debug")
+            manifestPlaceholders["allowCleartext"] = false
+        }
     }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }

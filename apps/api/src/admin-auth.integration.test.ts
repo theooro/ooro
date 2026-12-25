@@ -33,6 +33,10 @@ test('admin email/password workflow, generic failures, session revocation, and s
   assert.equal(suspendedLogin.json().error.message, wrongPassword.json().error.message)
   assert.equal((await prisma.user.findUnique({ where: { id: suspended.id }, select: { accountStatus: true } }))?.accountStatus, 'SUSPENDED')
 
+  const concurrentTokens = await issueTokens(admin.id, admin.role)
+  const concurrentRefresh = await Promise.all([1, 2].map(() => app.inject({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: concurrentTokens.refreshToken } })))
+  assert.deepEqual(concurrentRefresh.map(result => result.statusCode).sort(), [200, 401])
+  assert.equal((await app.inject({ method: 'GET', url: '/api/auth/session', headers: { authorization: `Bearer ${concurrentTokens.accessToken}` } })).statusCode, 401)
   const rotated = await app.inject({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: tokens.refreshToken } })
   assert.equal(rotated.statusCode, 200, rotated.body)
   const rotatedTokens = rotated.json().data

@@ -1,5 +1,8 @@
-import { PageHeader, SectionCard, StatusBadge } from "@/components/app/app-ui";
-import { AgencyOverview } from "@/components/agency/agency-workspace";
-import type { Metadata } from "next";
-export const metadata: Metadata = { robots: { index: false, follow: false } };
-export default function AgencyPage() { return <div className="space-y-8"><PageHeader eyebrow="Agency workspace" title="Your client media operating system" description="Manage approved client activity, delivery and reporting from one OORO workspace."/><AgencyOverview/><div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">{[["Media spend", "—"], ["Active campaigns", "—"], ["Clients", "—"], ["Verified plays", "—"]].map(([label, value]) => <div className="border border-neutral-200 bg-white p-5" key={label}><p className="text-xs text-neutral-500">{label}</p><p className="mt-5 text-3xl font-medium">{value}</p><p className="mt-2 text-xs text-neutral-400">No agency data recorded yet</p></div>)}</div><SectionCard title="Agency access"><StatusBadge>Application review</StatusBadge><p className="mt-4 text-sm leading-6 text-neutral-500">Agency pricing, client workspaces and inventory allocation become available after OORO approval. Use the application status page to track progress.</p></SectionCard></div>; }
+import { AgencyDashboard } from "@/components/agency/agency-dashboard";
+import { verifiedOrganization } from "@/lib/organization-access";
+
+export default async function AgencyPage() {
+  return (
+    <AgencyDashboard approved={Boolean(await verifiedOrganization("AGENCY"))} />
+  );
+}

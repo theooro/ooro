@@ -1,7 +1,16 @@
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { Brand } from "../brand";
+import "./auth-workspace.css";
 
 export function AuthLayout({ children, mode }: { children: React.ReactNode; mode: "login" | "signup" }) {
-  return <main data-auth-mode={mode} className="min-h-screen bg-[#f7f7f5] lg:grid lg:grid-cols-[.9fr_1.1fr]"><aside className="relative hidden overflow-hidden bg-[#101010] p-10 text-white lg:flex lg:flex-col lg:justify-between"><Brand dark/><div className="relative z-10 max-w-md pb-16"><div className="eyebrow text-neutral-500">The operating layer for offline advertising</div><h1 className="display mt-7 text-6xl font-medium">Make the physical world easier to plan.</h1><div className="mt-12 flex items-center gap-2 font-mono text-[10px] text-neutral-500"><span className="text-[var(--brand-yellow)]">CAMPAIGN</span><ArrowRight size={14}/><span>LOCATIONS</span><ArrowRight size={14}/><span>SCREENS</span><ArrowRight size={14}/><span>MEASUREMENT</span></div></div><div className="absolute -bottom-20 -right-20 h-[430px] w-[430px] rounded-full border border-neutral-800"/><div className="absolute -bottom-5 -right-5 h-[280px] w-[280px] rounded-full border border-neutral-800"/><div className="absolute bottom-[29%] right-[27%] h-2 w-2 rounded-full bg-[var(--brand-yellow)]"/></aside><section className="flex min-h-screen flex-col px-6 py-7 sm:px-12 lg:px-20 lg:py-10"><div className="flex items-center justify-between"><Brand/><Link className="text-xs text-neutral-500 hover:text-black" href="/">Back to home</Link></div><div className="mx-auto flex w-full max-w-[440px] flex-1 items-center py-16"><div className="w-full">{children}<p className="mt-12 text-center text-[11px] leading-5 text-neutral-400">Review OORO&apos;s <Link className="underline" href="/terms">draft Terms</Link> and <Link className="underline" href="/privacy">draft Privacy Policy</Link>. These documents are pending company review.</p></div></div></section></main>;
+  return <main data-auth-mode={mode} className="ooro-auth">
+    <aside className="ooro-auth-story">
+      <Brand dark preload={false} />
+      <div className="ooro-auth-story-content"><span className="ooro-auth-eyebrow">OORO / THE CITY IN MOTION</span><h2>Ideas move<br /><em>with people.</em></h2><p>One network. A different workspace for the way you work with OORO.</p><div className="ooro-auth-journey"><span>PLAN</span><ArrowRight size={13}/><span>PLACE</span><ArrowRight size={13}/><span>MOVE</span><ArrowRight size={13}/><span>MEASURE</span></div></div>
+      <div className="ooro-auth-image" role="img" aria-label="OORO auto-rickshaw in Bengaluru" />
+      <div className="ooro-auth-story-foot"><span>BENGALURU / INDIA</span><span>OORO NETWORK ↗</span></div>
+    </aside>
+    <section className="ooro-auth-content"><div className="ooro-auth-top"><Brand preload={false}/><Link href="/">Back to home ↗</Link></div><div className="ooro-auth-form-wrap">{children}<p className="ooro-auth-legal">Review OORO&apos;s <Link href="/terms">draft Terms</Link> and <Link href="/privacy">draft Privacy Policy</Link>. These documents are pending company review.</p></div></section>
+  </main>;
 }

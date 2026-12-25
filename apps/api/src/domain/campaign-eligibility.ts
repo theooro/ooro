@@ -1,3 +1,4 @@
+import { standardLayoutDelivery } from './layout-delivery.js'
 import { createHash } from 'node:crypto'
 import { randomBytes } from 'node:crypto'
 import { prisma } from '../prisma.js'
@@ -10,7 +11,7 @@ import { THREE_ZONE_AD_SPONSOR_QR_CONTRACT_V1, THREE_ZONE_AD_SPONSOR_QR_V1 } fro
 export type ManifestReason = 'NO_ASSIGNMENT' | 'DISPLAY_DISABLED' | 'CLIENT_QUOTA_UNSUPPORTED' | 'CAMPAIGN_INACTIVE' | 'APPROVAL_REQUIRED' | 'FUNDING_REQUIRED' | 'NO_DELIVERY_QUOTA' | 'NO_APPROVED_CREATIVE' | 'ASSET_UNAVAILABLE' | 'NO_ELIGIBLE_CREATIVE'
 export type DeliveryQuota = { id: string; revision: number; remainingPlays: number | null; unlimited: boolean }
 export type DisplayManifestItem = { id: string; campaignId: string; creativeId: string; assetId: string; type: string; url: string; checksum: string; durationSeconds: number; deliverySlot?: string | null; priority: number; sequence?: number; startAt: string | null; endAt: string | null; deliveryQuota: DeliveryQuota; fitMode: string; qrEnabled: boolean; qrTargetUrl: string | null; qrLabel: string | null; qrVersion: number; offer: Record<string, unknown> }
-export type DisplayManifest = { manifestId: string; version: number; generatedAt: string; expiresAt: string; deliveryReasons: ManifestReason[]; layout: string | { type: string; contractVersion: number; primaryWidthPercent: number; adHeightPercent?: number; qrHeightPercent: number; newsScrollSpeed: number; sponsoredHeightPercent?: number; minWidthPx?: number; minHeightPx?: number }; layoutStudioContract?: Record<string, unknown> | null; news: { scrollSpeed: number; announcements: Array<{ id: string; text: string; priority: number }> }; items: DisplayManifestItem[]; sponsoredItem?: DisplayManifestItem | null; layoutVersion?: number; sponsorSlot?: { contractVersion: 1; slotId: "V3_SPONSOR"; creative: { campaignId: string; creativeId: string; assetId: string } | null }; sponsoredSlotDiagnostic?: { code: string; message: string } }
+export type DisplayManifest = { manifestId: string; version: number; generatedAt: string; expiresAt: string; deliveryReasons: ManifestReason[]; layout: string | { type: string; contractVersion: number; primaryWidthPercent: number; adHeightPercent?: number; qrHeightPercent: number; newsScrollSpeed: number; sponsoredHeightPercent?: number; minWidthPx?: number; minHeightPx?: number }; layoutStudioContract?: Record<string, unknown> | null; layoutDelivery?: ReturnType<typeof standardLayoutDelivery>; news: { scrollSpeed: number; announcements: Array<{ id: string; text: string; priority: number }> }; items: DisplayManifestItem[]; sponsoredItem?: DisplayManifestItem | null; layoutVersion?: number; sponsorSlot?: { contractVersion: 1; slotId: "V3_SPONSOR"; creative: { campaignId: string; creativeId: string; assetId: string } | null }; sponsoredSlotDiagnostic?: { code: string; message: string } }
 export type ManifestCampaignDiagnostic = { status: string; fundingStatus: string; quotaAuthorized: boolean; approvedCreativeCount: number; checksumVerifiedAssetCount: number }
 export function defaultFourZoneLayout(configured: { primaryWidthPercent?: number | null; adHeightPercent?: number | null; qrHeightPercent?: number | null; newsScrollSpeed?: number | null } | null | undefined, contractVersion: number) {
   const version = Math.max(1, contractVersion)
@@ -138,7 +139,8 @@ export async function buildDisplayManifest(displayId: string, now = new Date(), 
   // Restore the established passenger layout for legacy campaigns that still
   // carry the old fullscreen default.
   const configured = display.zoneConfig
-  const contractVersion = configured?.layoutContractVersion ?? 2
+  const layoutDelivery = standardLayoutDelivery(display.layoutAssignments[0])
+  const contractVersion = layoutDelivery ? 3 : configured?.layoutContractVersion ?? 2
   const v3 = contractVersion >= 3
   // Keep older contract geometry intact and serialize contract v2/v3 bounds
   // exactly as the Android renderer consumes them.
@@ -152,7 +154,7 @@ export async function buildDisplayManifest(displayId: string, now = new Date(), 
   const requestedThreeZone = requestedLayout === THREE_ZONE_AD_SPONSOR_QR_V1
   const threeZoneAvailable = requestedThreeZone && supportsThreeZone && display.supportsSponsoredSlot
   const explicitLegacyLayout = configured?.layoutContractVersion === 1 && configured.layoutType !== "V3_SPONSORED" ? { ...assignedLayout, type: configured.layoutType, contractVersion: 1 } : undefined
-  const layout = explicitLegacyLayout ?? (threeZoneAvailable
+  const layout = layoutDelivery ? { ...assignedLayout, type: 'FOUR_ZONE', contractVersion: 3, primaryWidthPercent: 80, adHeightPercent: 85, qrHeightPercent: 50, sponsoredHeightPercent: 15 } : explicitLegacyLayout ?? (threeZoneAvailable
     ? { ...THREE_ZONE_AD_SPONSOR_QR_CONTRACT_V1, contractVersion: 3, newsScrollSpeed: configured?.newsScrollSpeed ?? 42 }
     : requestedLayout === 'FULLSCREEN_AD' || requestedLayout === 'SPLIT_50_25_25'
     ? requestedLayout
@@ -188,14 +190,14 @@ export async function buildDisplayManifest(displayId: string, now = new Date(), 
         ? { code: 'PLAYER_CAPABILITY_UNCONFIRMED', message: 'The player has not confirmed sponsored-slot support in an authenticated heartbeat.' }
         : undefined
   const assignment = display.layoutAssignments[0]
-  const candidateLayout = assignment?.template.state === 'PUBLISHED' && assignment.template.mode === 'CUSTOM' && assignment.revision.contract && typeof assignment.revision.contract === 'object' && !Array.isArray(assignment.revision.contract) ? assignment.revision.contract as Record<string, unknown> : null
+  const candidateLayout = assignment && assignment.template.state !== 'ARCHIVED' && assignment.template.mode === 'CUSTOM' && assignment.revision.contract && typeof assignment.revision.contract === 'object' && !Array.isArray(assignment.revision.contract) ? assignment.revision.contract as Record<string, unknown> : null
   const layoutStudioContract = candidateLayout ? deliverableLayoutContract(candidateLayout) : null
   const versionItems = mainItems.map((item) => ({ ...item, offer: Object.fromEntries(Object.entries(item.offer).filter(([key]) => key !== 'scanCount')) }))
   const news = { scrollSpeed: configured?.newsScrollSpeed ?? 42, announcements }
   const includeSponsoredSlot = v3 || threeZoneAvailable
   const sponsorDiagnostic = sponsoredLayoutIssue ?? sponsoredSlotState
-  const digest = createHash('sha256').update(JSON.stringify({ displayId, layout, sponsorSlot, leadCampaignId, layoutStudioContract, news, deliveryReasons: reasons, items: versionItems, ...(includeSponsoredSlot ? { sponsoredItem } : {}), sponsoredSlotDiagnostic: sponsorDiagnostic })).digest('hex')
-  return { manifest: { manifestId: `manifest-${digest.slice(0, 24)}`, version: manifestVersionFromDigest(digest), generatedAt: now.toISOString(), expiresAt: manifestValidUntil(now).toISOString(), deliveryReasons: reasons, layoutVersion: includeSponsoredSlot ? 3 : 1, sponsorSlot, layout, ...(layoutStudioContract ? { layoutStudioContract } : {}), news, items: mainItems, ...(includeSponsoredSlot ? { sponsoredItem } : {}), sponsoredSlotDiagnostic: sponsorDiagnostic }, reasons }
+  const digest = createHash('sha256').update(JSON.stringify({ displayId, layout, sponsorSlot, leadCampaignId, layoutStudioContract, layoutDelivery, news, deliveryReasons: reasons, items: versionItems, ...(includeSponsoredSlot ? { sponsoredItem } : {}), sponsoredSlotDiagnostic: sponsorDiagnostic })).digest('hex')
+  return { manifest: { manifestId: `manifest-${digest.slice(0, 24)}`, version: manifestVersionFromDigest(digest), generatedAt: now.toISOString(), expiresAt: manifestValidUntil(now).toISOString(), deliveryReasons: reasons, layoutVersion: includeSponsoredSlot ? 3 : 1, sponsorSlot, layout, ...(layoutDelivery ? { layoutDelivery } : {}), ...(layoutStudioContract ? { layoutStudioContract } : {}), news, items: mainItems, ...(includeSponsoredSlot ? { sponsoredItem } : {}), sponsoredSlotDiagnostic: sponsorDiagnostic }, reasons }
 }
 const emptyManifest = (now: Date): DisplayManifest => ({ manifestId: 'manifest-empty', version: 0, generatedAt: now.toISOString(), expiresAt: manifestValidUntil(now).toISOString(), deliveryReasons: [], layout: { type: 'FOUR_ZONE', contractVersion: 2, primaryWidthPercent: 80, adHeightPercent: 88, qrHeightPercent: 50, newsScrollSpeed: 42 }, news: { scrollSpeed: 42, announcements: [] }, items: [] })
 

@@ -28,7 +28,6 @@ export const config = {
   port: Number(process.env.PORT ?? process.env.API_PORT ?? 8080),
   trackingBaseUrl,
   databaseUrl: process.env.DATABASE_URL ?? 'postgresql://ooro:ooro@localhost:5432/ooro',
-  mongodbUri: process.env.MONGODB_URI ?? '',
   jwtSecret: process.env.JWT_SECRET ?? 'development-only-change-me',
   accessTtlSeconds: Number(process.env.ACCESS_TOKEN_TTL_SECONDS ?? 900),
   refreshTtlSeconds: Number(process.env.REFRESH_TOKEN_TTL_SECONDS ?? 2592000),

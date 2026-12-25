@@ -101,15 +101,25 @@ test("passenger journey uses native horizontal scrolling on desktop and mobile",
   await page.getByRole("button", { name: "Next passenger step" }).click();
   await expect(page.locator(".orbit-journey-navigation")).toContainText("02 / 04");
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "Passenger step 4: JOURNEY TELEMETRY", exact: true }).click();
+  const finalStep = page.getByRole("button", { name: "Passenger step 4: JOURNEY TELEMETRY", exact: true });
+  await finalStep.focus();
+  await page.keyboard.press("Enter");
   await expect(page.locator(".orbit-journey-navigation")).toContainText("04 / 04");
   await expect(page.getByRole("button", { name: "Next passenger step" })).toBeDisabled();
+  await expect(finalStep).toHaveAttribute("aria-current", "step");
 });
 
 test("reduced motion preserves the hardware fallback and all content", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" }); await page.goto("/", { waitUntil: "networkidle" });
-  await expect(page.locator(".orbit-passenger-photo img")).toBeVisible();
-  await expect(page.locator(".orbit-hero canvas")).toHaveCount(0);
+  await page.addInitScript(() => localStorage.setItem("ooro-theme", "creative"));
+  await page.goto("/", { waitUntil: "networkidle" });
+  await expect(page.locator(".orbit-hero canvas.showroom")).toHaveCount(1);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.reload({ waitUntil: "networkidle" });
+  const poster = page.locator(".orbit-hero img.product-still");
+  await expect(page.locator(".orbit-hero canvas.showroom")).toHaveCount(0);
+  await expect(poster).toBeVisible();
+  await expect(poster).toHaveAccessibleName("Illustrative OORO auto-rickshaw with a passenger-facing digital screen");
+  await expect.poll(() => poster.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
   await expect(page.locator(".orbit-marquee>div")).toHaveCSS("animation-name", "none");
   await expect(page.locator("#experience")).not.toHaveClass(/is-pinned/);
 });

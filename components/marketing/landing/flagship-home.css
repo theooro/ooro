@@ -162,7 +162,7 @@
 .orbit-site .orbit-header .orbit-nav nav a[href="/studio"]{padding:10px 12px;border:1px solid currentColor;border-radius:10px}
 @media(max-width:380px){.orbit-site .orbit-mode-buttons{grid-template-columns:1fr 1fr}}
 .orbit-site .orbit-journey-art canvas{width:86%;height:auto;position:relative;z-index:1;border:6px solid #191b19;border-radius:10px}
-.orbit-site #top .product-still{background:url(/ride.webp) center 52%/contain no-repeat;filter:drop-shadow(0 16px 12px #0002)}
+.orbit-site #top .product-still{width:100%;height:100%;object-fit:contain;object-position:center 52%;filter:drop-shadow(0 16px 12px #0002)}
 .orbit-site #top .angle0:before{content:"";position:absolute;inset:88% 10% -3%;background:radial-gradient(ellipse,#1115,transparent 70%)}
 .orbit-site #top .orbit-offering{display:none}
 .orbit-site #top .orbit-hero-description{max-width:28em;font-size:clamp(17px,1.5vw,22px);line-height:1.45;margin-block:24px;color:var(--orbit-muted)}
@@ -387,7 +387,7 @@ html[data-theme=sketch] #network .orbit-map {background:var(--grain),#f8efd9}
   .orbit-site #top .creative-show>.view-row button {font-size:13px;gap:4px}
 }
 #top .creative-show .art-controls a[href="#creative-lab"] {border:0;padding:0 6px;text-underline-offset:4px}
-html[data-theme=sketch] #top .product-still {background:url(/ride-ink.webp) center/contain no-repeat;filter:drop-shadow(0 5px 3px #231c111a)}
+html[data-theme=sketch] #top .product-still {content:url(/ride-ink.webp);object-position:center;filter:drop-shadow(0 5px 3px #231c111a)}
 html[data-theme=sketch] #top .angle0:before {display:none}
 html[data-theme=sketch] .drawing-box .passenger-still {
   aspect-ratio:1.6;background-image:url(/field/cabin-sketch.webp)!important
@@ -453,4 +453,22 @@ html:is([data-theme=light],[data-theme=sketch]) #network .orbit-map {
 @media(max-width:600px){
   .orbit-site .orbit-hero-bottom {gap:12px;padding-block:20px}
   .orbit-site .orbit-hero-bottom .orbit-mono {font-size:11px}
+}
+
+/* Reserve space for offscreen editorial sections while the opening showroom paints. */
+@media (max-width: 700px) {
+  .orbit-site main > :is(#hardware, #features, #experience, #network, #campaigns, #reality, #campaign-process, #always-moving, .ride-faq, #plan) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto var(--section-content-height);
+  }
+  .orbit-site #hardware { --section-content-height: 1100px; }
+  .orbit-site #features { --section-content-height: 1170px; }
+  .orbit-site #experience { --section-content-height: 655px; }
+  .orbit-site #network { --section-content-height: 1080px; }
+  .orbit-site #campaigns { --section-content-height: 2725px; }
+  .orbit-site #reality { --section-content-height: 925px; }
+  .orbit-site #campaign-process { --section-content-height: 630px; }
+  .orbit-site #always-moving { --section-content-height: 320px; }
+  .orbit-site .ride-faq { --section-content-height: 600px; }
+  .orbit-site #plan { --section-content-height: 800px; }
 }

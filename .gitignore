@@ -19,7 +19,8 @@ node_modules/
 .next/
 out/
 dist/
-coverage/
+/coverage/
+apps/*/coverage/
 .cache/
 .turbo/
 .parcel-cache/
@@ -55,7 +56,7 @@ Desktop.ini
 
 # Runtime/generated data
 tmp/
-logs/
+/logs/
 /cache/
 /data/
 *.sqlite
@@ -63,3 +64,25 @@ logs/
 *.db
 # Generated local automation stack; not part of the OORO application.
 n8n/
+
+# Generated evidence and reports (upload as CI artifacts, never commit)
+.netlify/
+/artifacts/
+/evidence/
+apps/*/artifacts/
+.lighthouseci/
+lighthouse-report*
+*.trace
+
+# Temporary files and database exports
+*.save
+*.bak
+*.orig
+*.dump
+*.sql.gz
+
+# Local AI tool state
+.agents/
+.codex/
+.aws/
+.impeccable/

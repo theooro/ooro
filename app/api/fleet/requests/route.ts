@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { fleetRequestTypes } from "@/apps/api/src/domain/fleet-requests";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveFleetAccess } from "@/lib/fleet/access";
@@ -10,7 +12,7 @@ const detailsSchema = z.object({
   displayId: z.string().uuid().optional(),
 }).strict();
 const requestSchema = z.object({
-  requestType: z.enum(["SCREEN_INSTALLATION", "DRIVER_ONBOARDING", "VEHICLE_ONBOARDING", "DEVICE_ISSUE"]),
+  requestType: z.enum(fleetRequestTypes),
   idempotencyKey: z.string().uuid(),
   details: detailsSchema,
 });
@@ -41,8 +43,9 @@ export async function POST(request: Request) {
     const display = await webPrisma.display.findFirst({ where: { id: input.details.displayId, vehicle: { fleetOrganizationId: access.organization.id } }, select: { id: true } });
     if (!display) return error("The selected screen is not assigned to this fleet.", 404);
   }
-  const existing = await webPrisma.fleetRequest.findUnique({ where: { organizationId_idempotencyKey: { organizationId: access.organization.id, idempotencyKey: input.idempotencyKey } }, select: { id: true, status: true } });
-  if (existing) return NextResponse.json({ data: { ...existing, duplicate: true } }, { status: 200, headers: { "cache-control": "no-store" } });
+  const existing = await webPrisma.fleetRequest.findUnique({ where: { organizationId_idempotencyKey: { organizationId: access.organization.id, idempotencyKey: input.idempotencyKey } }, select: { id: true, status: true, requestType: true, details: true } });
+  if (existing && (existing.requestType !== input.requestType || !isDeepStrictEqual(existing.details, input.details))) return error("This retry key belongs to a different request. Review your request history.", 409);
+  if (existing) return NextResponse.json({ data: { id: existing.id, status: existing.status, duplicate: true } }, { status: 200, headers: { "cache-control": "no-store" } });
   try {
     const created = await webPrisma.$transaction(async tx => {
       const row = await tx.fleetRequest.create({ data: { organizationId: access.organization.id, submittedByAccountId: access.account.id, idempotencyKey: input.idempotencyKey, requestType: input.requestType, details: input.details } });
@@ -52,8 +55,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ data: { id: created.id, status: created.status, duplicate: false } }, { status: 201, headers: { "cache-control": "no-store" } });
   } catch (cause) {
     if (typeof cause === "object" && cause && "code" in cause && cause.code === "P2002") {
-      const duplicate = await webPrisma.fleetRequest.findUnique({ where: { organizationId_idempotencyKey: { organizationId: access.organization.id, idempotencyKey: input.idempotencyKey } }, select: { id: true, status: true } });
-      if (duplicate) return NextResponse.json({ data: { ...duplicate, duplicate: true } }, { status: 200, headers: { "cache-control": "no-store" } });
+      const duplicate = await webPrisma.fleetRequest.findUnique({ where: { organizationId_idempotencyKey: { organizationId: access.organization.id, idempotencyKey: input.idempotencyKey } }, select: { id: true, status: true, requestType: true, details: true } });
+      if (duplicate && (duplicate.requestType !== input.requestType || !isDeepStrictEqual(duplicate.details, input.details))) return error("This retry key belongs to a different request. Review your request history.", 409);
+      if (duplicate) return NextResponse.json({ data: { id: duplicate.id, status: duplicate.status, duplicate: true } }, { status: 200, headers: { "cache-control": "no-store" } });
     }
     throw cause;
   }

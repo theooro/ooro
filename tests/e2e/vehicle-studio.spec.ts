@@ -10,7 +10,7 @@ test("studio ships semantic content, canonical and fallback without JavaScript",
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", "https://theooro.com/studio");
   await expect(page.getByRole("heading", { name: "From concept to campaign." })).toBeVisible();
   expect(await page.content()).toContain("prepare a campaign brief");
-  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
   const graph = await page.locator('script[type="application/ld+json"]').last().textContent();
   expect(JSON.parse(graph!)["@graph"]).toBeDefined();
   await context.close();
@@ -21,7 +21,7 @@ for (const width of [390, 768, 1440]) test(`studio is responsive and light befor
   const requests: string[] = [];
   page.on("request", request => requests.push(request.url()));
   await page.goto("/studio", { waitUntil: "networkidle" });
-  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Open interactive 3D" })).toBeVisible();
   expect(requests.filter(url => /studio-scene|vehicle-models/.test(url))).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -59,7 +59,7 @@ test("unsupported WebGL and reduced-motion policy preserve the complete planner"
   await expect(page.getByText("Reduced motion enabled. Camera changes will be instant.")).toBeVisible();
   await page.getByRole("button", { name: "Open interactive 3D" }).click();
   await expect(page.locator(".studio-error")).toContainText("WebGL is unavailable");
-  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Download brief" })).toBeEnabled();
 });
 
@@ -72,7 +72,7 @@ test("3D switches vehicles, inspects cabin, maps artwork and exports transparent
   await page.goto("/studio");
   await page.getByRole("button", { name: "Open interactive 3D" }).click();
   await expect(page.locator(".studio-viewport")).toHaveAttribute("data-state", "ready", { timeout: 30000 });
-  await expect(page.locator("canvas")).toBeVisible();
+  await expect(page.locator(".studio-viewport canvas")).toBeVisible();
   await page.screenshot({ path: "tmp/studio-checks/auto-3d.png", fullPage: true });
   await page.getByRole("button", { name: "Passenger screen", exact: true }).click();
   await expect(page.getByLabel("Ad surface", { exact: true })).toHaveValue("screen");
@@ -92,8 +92,10 @@ test("3D switches vehicles, inspects cabin, maps artwork and exports transparent
   const file = await downloaded;
   expect(file.suggestedFilename()).toBe("ooro-cab-concept.png");
   await file.saveAs("tmp/studio-checks/cab-transparent.png");
-  await page.getByRole("button", { name: "Use static preview" }).click();
-  await expect(page.locator("canvas")).toHaveCount(0);
+  await page.getByRole("button", { name: "Exit 3D" }).click();
+  await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
+  await expect(page.locator(".studio-viewport .studio-poster img")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open interactive 3D" })).toBeVisible();
   await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-filename")).toHaveText("brand.png");
   expect(errors).toEqual([]);
 });
@@ -102,7 +104,7 @@ test("wheel and mobile vertical touch remain native over an active canvas", asyn
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/studio");
   await page.getByRole("button", { name: "Open interactive 3D" }).click();
-  const canvas = page.locator("canvas");
+  const canvas = page.locator(".studio-viewport canvas");
   await expect(canvas).toBeVisible({ timeout: 30000 });
   await expect(canvas).toHaveCSS("touch-action", "pan-y");
   // Hover an unoccluded part of the canvas; overlayed placement pins are controls.
@@ -123,7 +125,7 @@ test("local upload validation and text export work without loading WebGL", async
   const downloaded = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download brief", exact: true }).click();
   expect((await downloaded).suggestedFilename()).toBe("ooro-configuration-brief.txt");
-  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
 });
 
 test("licensed local GLBs load by mesh contract and invalid models fail without breaking the planner", async ({ page }) => {
@@ -149,7 +151,7 @@ test("video plays on the selected screen and can be paused without rebuilding th
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
   await page.goto("/studio");
   await page.getByRole("button", { name: "Open interactive 3D" }).click();
-  await expect(page.locator("canvas")).toBeVisible({ timeout: 30000 });
+  await expect(page.locator(".studio-viewport canvas")).toBeVisible({ timeout: 30000 });
   await page.getByRole("button", { name: "Field-film demo", exact: true }).click();
   await expect(page.getByRole("button", { name: "Pause creative", exact: true })).toBeEnabled();
   await page.waitForTimeout(500);
@@ -157,8 +159,8 @@ test("video plays on the selected screen and can be paused without rebuilding th
   await expect(page.getByRole("button", { name: "Play creative", exact: true })).toHaveAttribute("aria-pressed", "false");
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(page.getByRole("button", { name: "Play creative", exact: true })).toBeDisabled();
-  await page.locator("canvas").dispatchEvent("webglcontextlost", { cancelable: true });
-  await expect(page.locator("canvas")).toHaveCount(0);
+  await page.locator(".studio-viewport canvas").dispatchEvent("webglcontextlost", { cancelable: true });
+  await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Continue to campaign brief" })).toBeVisible();
   expect(errors).toEqual([]);
 });

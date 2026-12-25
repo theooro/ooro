@@ -1,0 +1,217 @@
+# OORO architecture
+
+This describes the code in this repository. Statements about live infrastructure are marked **intended** or **unverified**: nothing here has been checked against a running VPS, Coolify, Cloudflare or R2 account.
+
+## System overview
+
+OORO sells and delivers advertising on passenger screens in vehicles, starting in Bengaluru.
+
+```mermaid
+flowchart LR
+  Visitor --> Web[Next.js web]
+  Client[Client and admin browsers] --> Web
+  Web --> API[Fastify API]
+  Web --> DB[(PostgreSQL)]
+  API --> DB
+  Web --> R2[(Cloudflare R2)]
+  API --> R2
+  Driver[Driver app] --> API
+  Player[Screen Player] --> API
+  Player --> R2
+  Agent[DeviceOS agent] --> API
+  Agent -.optional split.-> DOS[DeviceOS API]
+  DOS --> DB
+  Partner[Partner clients] --> API
+  Razorpay --> Web
+  Razorpay --> API
+```
+
+## Application boundaries
+
+| Application | Path | Role |
+| --- | --- | --- |
+| Web | `app/`, `components/`, `lib/`, `src/`, `public/` | Public site, client dashboards, admin UI, Next.js route handlers |
+| API | `apps/api` | Fastify service; sole owner of the Prisma schema and migrations |
+| DeviceOS API | `apps/deviceos-api` | Independently buildable DeviceOS service; same database, never migrates |
+| Screen Player | `apps/screen-android` | Kotlin/Compose player |
+| Driver app | `apps/driver-android` | Kotlin/Compose driver companion |
+| DeviceOS agent | `apps/deviceos-android` | Kotlin device management agent |
+
+## Frontend
+
+Next.js App Router with React, Tailwind and route-scoped CSS. Customer routes live in `app/(app)` inside `components/app/customer-shell.tsx`; admin routes live in `app/admin/(protected)` with their own shell. Workspace CSS stays scoped to customer routes. The browser calls Next.js route handlers in `app/api`; those either query PostgreSQL through `lib/web-prisma.ts` or forward to the API with the sealed session (`lib/auth/backend-session.ts`). Production builds require `OORO_BACKEND_API_URL` or `NEXT_PUBLIC_API_URL`.
+
+## Backend
+
+`apps/api/src/server.ts` is a modular monolith; `apps/api/src/standalone.ts` starts it. Business rules live in `apps/api/src/domain`. The web imports several of those domain modules directly, so both enforce the same rules. There is no queue service: webhook retries use a database outbox (`apps/api/src/partner-runtime.ts`). `apps/api/docker-compose.yml` also starts Redis, which current code does not require.
+
+## Data and storage
+
+- PostgreSQL through Prisma (`apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations`) is the only operational database. MongoDB is not a runtime dependency.
+- Money on guest orders is `DECIMAL(20,6)`; APIs expose integer paise.
+- Creative and campaign media go to Cloudflare R2, uploaded by the **web** runtime (`lib/creative-storage.ts`). PostgreSQL keeps metadata, checksum, object key and delivery URL.
+- KYC documents and resumes use a separate private adapter (`apps/api/src/domain/document-storage.ts`). `local` mode is development only.
+- DeviceOS APKs use a third set of settings (`apps/api/src/domain/deviceos-storage.ts`).
+
+## Authentication, authorization and tenancy
+
+| Principal | Credential |
+| --- | --- |
+| Admin | Email and password (Argon2id), short-lived JWT, rotating database session, login throttling |
+| HR | Separate sign-in; an Admin account switched to role `HR` by a Super Admin; no `/api/admin/*` access |
+| Web client | Email and password web account; HttpOnly SameSite cookie |
+| Driver | Phone OTP (optional email or Google), rotating refresh sessions |
+| Screen Player | Device token bound to one display |
+| DeviceOS agent | Separate device credential from a single-use enrollment code |
+| Partner | Environment-bound OAuth client credentials |
+
+Roles are enforced server-side. Browser mutations require a same-origin check (`lib/auth/request-origin.ts`). Tenant isolation is per organization: advertiser queries go through `lib/advertiser-campaign-scope.ts`, fleet access through `lib/fleet/access.ts`, partner queries are scoped to the authenticated partner and environment.
+
+## Dashboards
+
+| Account | Entry | Requirement |
+| --- | --- | --- |
+| Brand | `/dashboard` | Verified Brand organization |
+| Business | `/dashboard` | Verified Business organization; otherwise verification |
+| Agency | `/agency` | Verified organization and approved or active agency application |
+| Fleet | `/fleet`, `/network/status` | Active OWNER or MANAGER membership of a verified FLEET organization |
+| Explorer | `/dashboard` | Public discovery only |
+
+Network application approval and verified fleet membership are separate checks.
+
+## Admin
+
+Fleet-first operations console. It shows the current creative only from device-reported playback, labels stale or offline data unverified, and never presents a schedule as proof of play. Device actions go through the acknowledged command queue.
+
+## Campaigns, creatives and delivery
+
+A manifest includes a campaign only when it is `ACTIVE`, inside its date window, funded (`PAID`, `FUNDED` or `INTERNAL_TEST`), has an approved creative with a checksum-verified asset, is assigned to the display, and the player reports quota support (`apps/api/src/domain/campaign-eligibility.ts`). Only verified Brands and approved Agencies may submit creative files; submissions start in review and are not playable. Advertiser-facing date scheduling is retired; historical schedule rows are kept for audit and nothing is auto-activated.
+
+## Radius advertising
+
+A separate product from scheduled campaigns (`apps/api/src/radius.ts`, `/radius`, `/admin/radius`). It is off unless `OORO_RADIUS_POLICY` is set; leave it unset until commercial and privacy decisions are approved.
+
+- A verified Brand books a location; an authorized reviewer approves it. Only finance roles see wallets.
+- Recharge is credited only by a signed `payment.captured` event at `/api/v1/webhooks/radius`.
+- The player needs a fresh online permit, fine GPS (mock providers rejected) and the whole accuracy circle inside the area. No offline radius entitlement.
+- A debit is requested only after the image is actually drawn in the foreground; retries reuse the same IDs.
+
+## Payments
+
+- **Guest campaign requests are payment-free.** `POST /api/public/campaign-orders` records an order and never calls Razorpay. Checkout verification returns 410.
+- **Legacy Razorpay reconciliation stays active** at `POST /api/webhooks/razorpay`. Keep its secret and delivery configured until Finance confirms no outstanding payments, refunds, disputes or delayed webhooks.
+- **Radius recharge** has its own endpoints and credentials.
+
+## Device communication, location and offline playback
+
+Players connect outbound only: heartbeat, manifest, verified downloads, atomic activation, playback, queued proof upload. Manifests refresh about every three minutes while the network is validated and carry a 15-minute authorization lease. Offline playback needs the paired identity, a previously authenticated manifest, a locally checksum-verified asset and a server delivery grant. Sponsored (V3) placement goes blank when its authorization lapses. A device cannot receive a pause or revoke while disconnected. Location is telemetry except for radius eligibility.
+
+## Proof of play
+
+Proof events carry idempotency keys and occurred/received timestamps. A playback request or command acknowledgement is not proof. Video proof starts at the first rendered frame, image proof after the draw. Only server-validated proof can affect billing or earnings:
+
+`mobility event → server ride verification → display session → playback → validated proof → earnings → append-only ledger → payout`
+
+## Driver app
+
+`RIDE_ACCEPTED` and `TO_PICKUP` never start advertising or earnings. Notifications are normalized on the device; raw notification text is not uploaded and AccessibilityService is not used. Debug builds use a mock API (OTP `000000`, pairing `742981`) and share the release application ID, so never install one over the official app. `isolated` is the safe test variant.
+
+## DeviceOS
+
+Enrollment codes are single-use and expire in ten minutes. The agent runs in non-owner observation mode, so installs may need on-device confirmation. Before installing, it checks SHA-256, package, version, minSdk and signing certificate. There is no remote shell, factory reset, automatic downgrade or uninstall. The API still serves the DeviceOS routes during the compatibility window.
+
+Release: register the package, upload the signed APK, verify package, version and certificate, approve, canary one device, then expand. On failure pause the campaign, keep the release records, and ship a fix with a higher version code. On credential compromise revoke the device, confirm requests are rejected, then re-enroll.
+
+**Cutover to the split service is not approved.** It requires staging comparison against a database clone, enrollment, revocation, download and idempotency tests, then a canary with a rollback switch. Only `apps/api` may run migrations.
+
+## Partner API
+
+Contract: `openapi/partner-v1.yaml`. Incoming mobility events need explicit consent and accept only coarse fields. Webhooks are signed `HMAC-SHA256(secret, timestamp + "." + body)` with bounded retries. No real ride-hailing provider is connected.
+
+## Public search pages
+
+Location content comes from `src/data/seo/locations-registry.ts`; do not invent inventory, coordinates or ratings. Incomplete records stay noindex. IndexNow is off unless `SEO_INDEXNOW_ENABLED=true` with `SEO_PUBLISH_SECRET` and `INDEXNOW_KEY`; after deployment the publisher calls `POST /api/seo/publish` with the bearer secret.
+
+## Vehicle studio
+
+`/studio` loads GLB models with named meshes (`Screen_Passenger_Display`, `Slot_Rear_Panel`, `Body_Paint` and others) in metres, +Y up, front −Z. The contract is `components/studio/vehicle-contract.ts`; model credits are in `public/models/CREDITS.md`.
+
+## Deployment
+
+**Intended:** remote VPS running Coolify with Traefik, Cloudflare in front, PostgreSQL reachable only by the services, and R2. A Vercel frontend backup capability is retained. **Unverified:** which services exist, which build pack each uses, and whether pushing to `main` auto-deploys. Check Coolify before merging.
+
+| Service | Build | Port | Health |
+| --- | --- | --- | --- |
+| API | `Dockerfile.api`, or Nixpacks with `nixpacks.toml` | 8080 | `/health/live`, `/health/ready` |
+| Web | `Dockerfile.web` | 8080 | `/` |
+| DeviceOS API | `apps/deviceos-api/Dockerfile` | 8081 | see `apps/deviceos-api/src/server.ts` |
+
+For Nixpacks: Node 22; build `pnpm --filter @ooro/api exec prisma generate && pnpm --filter @ooro/api build`; start `pnpm --filter @ooro/api start`.
+
+**Environments.** Staging and production use different databases, roles, secrets and hostnames (`api-staging.theooro.com` versus `api.theooro.com`). Never reuse production credentials in staging.
+
+### Environment configuration
+
+Names are in `.env.example` and `apps/api/.env.example`. Secrets go in Coolify's runtime secret store, never in build arguments, images or Git.
+
+| Scope | Variables |
+| --- | --- |
+| API | `NODE_ENV`, `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `ADMIN_WEB_BASE_URL`, `EMAIL_FROM`, `EMAIL_PROVIDER_API_KEY`, `OTP_PROVIDER` and its settings |
+| Web | `OORO_BACKEND_API_URL`, `OORO_SESSION_SECRET` (32+ characters), `DATABASE_URL` |
+| Creative media (web) | `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `PUBLIC_ASSET_BASE_URL` |
+| Private documents | `DOCUMENT_STORAGE_*`, `DOCUMENT_SCAN_MODE`, `DOCUMENT_SCANNER_HOST`, `DOCUMENT_SCANNER_PORT` |
+| DeviceOS | `DEVICEOS_STORAGE_MODE=s3`, `DEVICEOS_S3_*`, `DEVICEOS_DOWNLOAD_BASE_URL`, `DEVICEOS_AAPT2_PATH`, `DEVICEOS_APKSIGNER_PATH` |
+| Payments | `RAZORPAY_MODE`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` |
+
+`DEV_MOCK_OTP_ENABLED` must be `false` in production. A staging-only OTP test path exists (`OORO_DEPLOYMENT_ENV=staging`, `OORO_STAGING_OTP_TEST_MODE`, `_PHONE`, `_CODE`); never enable it in production.
+
+`GET /api/admin/creative-storage/status` reports whether R2 settings are present. It does not contact R2. **Live R2 access and on-device playback are unverified.**
+
+Document malware scanning uses a private ClamAV (`ops/staging-clamav/docker-compose.yml`): same private network, no published port, pinned image. Test with a synthetic PDF and EICAR only; an outage must block uploads.
+
+## Release, migration and rollback
+
+1. Confirm the target database identity. Back it up and test a restore.
+2. Review every pending migration, including `pnpm --filter @ooro/api exec prisma migrate status`.
+3. Run `pnpm --filter @ooro/api exec prisma migrate deploy` once, as a controlled release job, **before** the new API takes traffic. Never use `migrate reset` or `db push` on a shared database. The Docker images do not migrate on start.
+4. Deploy API, then web, from the same reviewed commit. Keep clients compatible: players update after the backend.
+5. Smoke test: `BASE_URL=… API_URL=… scripts/release/staging-smoke.sh` (set `ADMIN_EMAIL`, `ADMIN_PASSWORD` and `SMOKE_REQUIRE_ADMIN=true` in a protected shell for admin checks).
+6. Production only after staging acceptance and explicit authorization.
+
+For radius permit migrations, stop new permits and drain holds first. The guest order decimal migration widens integer columns; do not reverse it.
+
+**Rollback.** Redeploy the last known-good image; do not rebuild a moving branch. Leave additive migrations in place. For an incompatible change, restore the backup to a separate database, verify it, then plan the data move. Do not edit `_prisma_migrations`. For Android, pause the rollout and ship a higher version code with the same signer; never uninstall or clear data.
+
+### First admin and password setup
+
+```sh
+NODE_ENV=production ADMIN_BOOTSTRAP_CONFIRM=I_UNDERSTAND \
+ADMIN_BOOTSTRAP_PHONE=… ADMIN_BOOTSTRAP_NAME=… ADMIN_BOOTSTRAP_EMAIL=… \
+pnpm --filter @ooro/api admin:bootstrap      # refuses if any admin exists
+
+NODE_ENV=production ADMIN_PASSWORD_SETUP_CONFIRM=I_UNDERSTAND \
+pnpm --filter @ooro/api admin:password-setup # optional ADMIN_PASSWORD_SETUP_EMAIL
+```
+
+### Historical guest order reconciliation
+
+**Not performed; no MongoDB export is in this repository.** `apps/api/scripts/reconcile-guest-orders.ts <export.json>` is dry-run by default and never connects to MongoDB. Back up both stores, dry-run against a PostgreSQL clone, resolve conflicts and currency totals with Finance, then run once with `--execute --authorize-import=<change-id>` and dry-run again. Never delete the Mongo source.
+
+### Android release signing
+
+Release builds of Screen Player and the DeviceOS agent require `OORO_ANDROID_SIGNING_STORE_FILE`, `_KEY_ALIAS`, `_STORE_PASSWORD` and `_KEY_PASSWORD`. Use the exact signer already on fleet devices; do not create a new keystore. Check with `apksigner verify --print-certs`. A signer mismatch blocks the update. The approved production signer has not been confirmed.
+
+Never run `connectedDebugAndroidTest` with physical boards attached; use `apps/screen-android/scripts/connected-test-safe.py` against one disposable emulator. Device Owner is provisioned on a factory-reset test board with `adb shell dpm set-device-owner com.ooro.screenplayer/.kiosk.OoroDeviceAdminReceiver`.
+
+## Monitoring and incidents
+
+`.github/workflows/website-availability.yml` probes the public site on a schedule. There is no verified error tracking, alerting or backup monitoring.
+
+For admin 5xx errors, run `node scripts/diagnose-super-admin.mjs` in both the web and API containers: it is read-only and prints only PASS/FAIL, Prisma codes and migration counts. Confirm both use the intended database, match request IDs in Coolify logs, check `migrate status` read-only, and fix through a reviewed branch.
+
+## Security boundaries
+
+- Never log or commit passwords, tokens, database URLs, signed URLs or keys.
+- Devices never receive storage credentials.
+- Keep private trip and driver data off public screens.
+- HR applicant data is visible only to the `HR` role. No automatic retention or deletion is configured, because no retention schedule is approved.

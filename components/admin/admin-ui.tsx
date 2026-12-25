@@ -7,8 +7,8 @@ import type { ConnectivityStatus, DeviceHealth, HealthSeverity, PairingStatus, P
 import { exactTime, formatBytes, percent, relativeTime } from "@/lib/admin/format";
 
 const connectivityStyles: Record<ConnectivityStatus, string> = { ONLINE: "text-[#3f6d1d]", STALE: "text-[#9a6500]", OFFLINE: "text-red-700", NEVER_CONNECTED: "text-neutral-400" };
-export function ConnectivityStatus({ status }: { status: ConnectivityStatus }) { const label = status === "NEVER_CONNECTED" ? "Never connected" : status[0] + status.slice(1).toLowerCase(); return <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${connectivityStyles[status]}`}><Circle size={8} fill="currentColor" />{label}</span>; }
-export function PairingBadge({ status }: { status: PairingStatus }) { const pending = ["REMOVAL_PENDING", "RECOVERY_REQUESTED", "PAIRING_PENDING", "PAIRING_FAILED"].includes(status); const paired = status === "PAIRED"; return <span className={`rounded-full border px-2 py-1 text-[10px] uppercase tracking-[.08em] ${pending ? "border-amber-200 bg-amber-50 text-amber-800" : paired ? "border-lime-300 bg-lime-50 text-lime-900" : "border-neutral-200 bg-neutral-50 text-neutral-500"}`}>{status.replaceAll("_", " ")}</span>; }
+export function ConnectivityStatus({ status }: { status: ConnectivityStatus }) { const label = status === "NEVER_CONNECTED" ? "Never connected" : status[0] + status.slice(1).toLowerCase(); return <span className={`admin-connectivity inline-flex items-center gap-1.5 text-xs font-medium ${connectivityStyles[status]}`}><Circle size={8} fill="currentColor" />{label}</span>; }
+export function PairingBadge({ status }: { status: PairingStatus }) { const pending = ["REMOVAL_PENDING", "RECOVERY_REQUESTED", "PAIRING_PENDING", "PAIRING_FAILED"].includes(status); const paired = status === "PAIRED"; return <span className={`admin-pairing rounded-full border px-2 py-1 text-[10px] uppercase tracking-[.08em] ${pending ? "border-amber-200 bg-amber-50 text-amber-800" : paired ? "border-lime-300 bg-lime-50 text-lime-900" : "border-neutral-200 bg-neutral-50 text-neutral-500"}`}>{status.replaceAll("_", " ")}</span>; }
 export function PlayerState({ state }: { state?: PlayerStatus }) { return <span className="text-xs font-medium text-neutral-700">{state ? state.replaceAll("_", " ") : "Waiting for heartbeat"}</span>; }
 export function HealthSeverityIcon({ severity }: { severity: HealthSeverity }) { if (severity === "CRITICAL") return <AlertTriangle size={14} className="text-red-700"/>; if (severity === "WARNING") return <AlertTriangle size={14} className="text-[#a06b00]"/>; if (severity === "INFO") return <Info size={14} className="text-neutral-500"/>; return <Check size={14} className="text-[#3f6d1d]"/>; }
 export function RelativeTime({ value }: { value?: string }) { return <time dateTime={value} title={exactTime(value)}>{relativeTime(value)}</time>; }
@@ -25,7 +25,7 @@ export function LiveCreativePreview({ creative, state, verified, compact = false
   const video = Boolean(creative.url && creative.mimeType?.startsWith("video/"));
   const label = creative.name || creative.fileName || (playing ? "Creative playing" : "No creative reported");
   const frameClass = compact ? "h-14 w-24 rounded-lg" : "aspect-video min-h-48 w-full rounded-xl";
-  return <div className={`relative overflow-hidden bg-[#11130f] text-white ${frameClass}`}>
+  return <div className={`admin-preview-surface relative overflow-hidden bg-[#11130f] text-white ${frameClass}`}>
     {image && <img src={creative.url!} alt={label} loading="lazy" decoding="async" className="h-full w-full object-contain"/>}
     {video && !compact && <video key={creative.url!} autoPlay loop controls muted playsInline preload="metadata" className="h-full w-full bg-black object-contain" aria-label={`Asset preview of ${label}`}><source src={creative.url!} type={creative.mimeType!}/>Your browser cannot play this creative.</video>}
     {video && compact && <div className="flex h-full w-full items-center justify-center bg-black"><Play size={18} fill="currentColor"/><span className="sr-only">Video creative</span></div>}
@@ -47,7 +47,7 @@ export function AdminSubnav({ children }: { children?: ReactNode }) {
     ["Operations", "/admin/operations"],
   ] as const;
 
-  return <nav aria-label="Admin workspace" className="mb-6 flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-neutral-200 text-sm">{links.map(([label, href]) => {
+  return <nav aria-label="Admin workspace" className="admin-subnav mb-6 flex max-w-full items-center gap-x-5 overflow-x-auto whitespace-nowrap border-b border-neutral-200 text-sm">{links.map(([label, href]) => {
     const active = pathname === href || pathname.startsWith(`${href}/`);
     return <Link key={href} href={href} aria-current={active ? "page" : undefined} className={active ? "border-b-2 border-[#dfff00] pb-3 font-medium text-neutral-900" : "pb-3 text-neutral-500 hover:text-neutral-900"}>{label}</Link>;
   })}{children}</nav>;

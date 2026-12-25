@@ -2,8 +2,6 @@ import type { Metadata } from "next";
 import { OoroHome } from "@/components/marketing/landing/ooro-home";
 import { siteUrl } from "@/lib/site";
 
-import { NoScriptFallback } from "@/components/studio/no-script-fallback";
-
 export const metadata: Metadata = {
   title: { absolute: "Auto & Cab Screen Advertising in Bengaluru | OORO" },
   description: "Your next customer could be in the next auto. OORO helps Bengaluru businesses and brands plan advertising on passenger-facing digital screens inside auto-rickshaws. Availability is confirmed before booking.",
@@ -34,5 +32,5 @@ export default function Home() {
       provider: { "@id": `${siteUrl}/#organization` }, areaServed: { "@type": "City", name: "Bengaluru" },
     },
   };
-  return <><NoScriptFallback scope="home" /><OoroHome /><script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData).replace(/</g, "\\u003c") }} /></>;
+  return <><OoroHome /><script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData).replace(/</g, "\\u003c") }} /></>;
 }

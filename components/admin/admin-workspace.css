@@ -1,0 +1,168 @@
+/* Presentation only. Every selector is confined to the admin shell.
+   Preview surfaces retain their player colours; they represent device output. */
+.ooro-app-shell.ooro-admin,
+html[data-theme] .ooro-app-shell.ooro-admin {
+  --admin-bg: #f5f6f1;
+  --admin-surface: #fff;
+  --admin-surface-raised: #eef0e8;
+  --admin-border: #dfe3d9;
+  --admin-text: #090b0a;
+  --admin-muted: #60665d;
+  --type: #090b0a;
+  --sheet: #f5f6f1;
+  --card: #fff;
+  background: var(--admin-bg);
+  color: var(--admin-text);
+  color-scheme: light;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.ooro-app-shell.ooro-admin * { scrollbar-color: #b0b7a8 #eef0e8; }
+.ooro-app-shell.ooro-admin ::-webkit-scrollbar-track { background: #eef0e8; }
+.ooro-app-shell.ooro-admin ::-webkit-scrollbar-thumb { background: #b0b7a8; border-color: #eef0e8; }
+.ooro-app-shell.ooro-admin > div > main > div { padding: 24px; }
+.ooro-app-shell.ooro-admin main :is(.space-y-7,.space-y-8) > :not([hidden]) ~ :not([hidden]) { margin-top: 24px; }
+.ooro-app-shell.ooro-admin main :is(h1,h2,h3) { color: var(--admin-text); text-wrap: pretty; }
+.ooro-app-shell.ooro-admin main h1 { font-size: clamp(24px,2.3vw,30px); line-height: 1.2; letter-spacing: -.035em; }
+.ooro-app-shell.ooro-admin main h2 { line-height: 1.4; }
+.ooro-app-shell.ooro-admin main .app-eyebrow { color: var(--admin-muted); font-size: 10px; letter-spacing: .1em; }
+.ooro-app-shell.ooro-admin main .border-b:has(> .min-w-0 > h1) { align-items: start; padding-bottom: 24px; gap: 16px; }
+.ooro-app-shell.ooro-admin main .border-b:has(> .min-w-0 > h1) h1 { margin-top: 8px; }
+.ooro-app-shell.ooro-admin main .border-b:has(> .min-w-0 > h1) p { margin-top: 8px; max-width: 72ch; }
+.ooro-app-shell.ooro-admin main :is(section,article,form).border:not(.admin-preview-surface *) { border-radius: 12px; }
+.ooro-app-shell.ooro-admin main .grid > * { min-width: 0; }
+.ooro-app-shell.ooro-admin main label { min-width: 0; max-width: 100%; }
+.ooro-app-shell.ooro-admin main section > .my-4 > .flex { min-width: 0; flex-wrap: wrap; }
+.ooro-app-shell.ooro-admin main section.bg-white { padding: 24px; box-shadow: 0 2px 4px #11151003; }
+.ooro-app-shell.ooro-admin main section.bg-white > div:first-child:has(> h2) { margin-bottom: 20px; }
+
+/* The existing utility-based components share a light surface vocabulary.
+   Keep semantic red/amber/green meanings and all media/canvas output intact. */
+.ooro-app-shell.ooro-admin main :is(.bg-white,.bg-neutral-50,.bg-\[\#fafaf8\],.bg-\[\#f2f4ec\],.bg-\[\#f7f7f4\],.bg-\[\#f7fadf\]):not(.admin-preview-surface *) { background-color: #fff !important; }
+.ooro-app-shell.ooro-admin main :is(.bg-neutral-100,.bg-neutral-200):not(.admin-preview-surface *) { background-color: #eef0e8 !important; }
+.ooro-app-shell.ooro-admin main :is(.border-neutral-100,.border-neutral-200,.border-neutral-300):not(.admin-preview-surface *) { border-color: #dfe3d9 !important; }
+.ooro-app-shell.ooro-admin main :is(.text-neutral-100,.text-neutral-200,.text-neutral-300,.text-neutral-700,.text-neutral-800,.text-neutral-900):not(.admin-preview-surface *) { color: #090b0a !important; }
+.ooro-app-shell.ooro-admin main :is(.text-neutral-400,.text-neutral-500,.text-neutral-600):not(.admin-preview-surface *) { color: #60665d !important; }
+.ooro-app-shell.ooro-admin main :is(.text-\[\#dfff00\],.text-white):not(.admin-preview-surface *):not(.bg-black):not([class*="bg-red-"]):not([class*="bg-[#dfff00]"]):not([class*="bg-[#111611]"]) { color: #465313 !important; }
+.ooro-app-shell.ooro-admin main :is(.hover\:bg-neutral-50,.hover\:bg-neutral-100,.hover\:bg-neutral-200):hover { background-color: #f3f5ef !important; }
+.ooro-app-shell.ooro-admin main :is(.divide-neutral-100,.divide-neutral-200) > :not([hidden]) ~ :not([hidden]) { border-color: #dfe3d9 !important; }
+.ooro-app-shell.ooro-admin main :is(.bg-red-50,[class*="bg-red-400/"]) { background-color: #fff1ef !important; }
+.ooro-app-shell.ooro-admin main :is(.text-red-200,.text-red-700,.text-red-800,.text-red-900,.text-red-950) { color: #a12720 !important; }
+.ooro-app-shell.ooro-admin main .border-red-200 { border-color: #edc6c1 !important; }
+.ooro-app-shell.ooro-admin main :is(.bg-amber-50,.bg-amber-100,[class*="bg-amber-200/"]) { background-color: #fff7e6 !important; }
+.ooro-app-shell.ooro-admin main :is(.text-amber-100,.text-amber-200,.text-amber-700,.text-amber-800,.text-amber-900,.text-amber-950,.text-\[\#9a6500\],.text-\[\#a06b00\]) { color: #855400 !important; }
+.ooro-app-shell.ooro-admin main .border-amber-200 { border-color: #ead4a5 !important; }
+.ooro-app-shell.ooro-admin main :is(.bg-lime-50,.bg-lime-100,[class*="bg-lime-400/"],.bg-\[\#f5facf\],.bg-\[\#f8fbdc\]) { background-color: #eef5e6 !important; }
+.ooro-app-shell.ooro-admin main :is(.text-lime-200,.text-lime-900,.text-lime-950,.text-\[\#3f6d1d\]) { color: #37601e !important; }
+.ooro-app-shell.ooro-admin main .border-lime-200 { border-color: #cbdcbd !important; }
+.ooro-app-shell.ooro-admin main :is(pre,code) { color: inherit; font-variant-numeric: tabular-nums; }
+
+/* Navigation stays permission-filtered and keeps the existing destinations. */
+.ooro-app-shell.ooro-admin .admin-navigation { height: 100dvh; position: sticky; top: 0; width: 248px; background: #111510; color: #f5f6f1; border-color: #2d342a; }
+.ooro-app-shell.ooro-admin .admin-navigation > div:first-child { height: 68px; }
+.ooro-app-shell.ooro-admin .admin-navigation > div:nth-child(2) { padding-block: 16px; }
+.ooro-app-shell.ooro-admin .admin-navigation > div:last-child { padding: 16px 12px; overscroll-behavior: contain; scrollbar-color: #485242 #111510; }
+.ooro-app-shell.ooro-admin .admin-navigation > div:last-child > div { margin-bottom: 8px; }
+.ooro-app-shell.ooro-admin .admin-navigation button { color: #a5b09d; letter-spacing: .1em; min-height: 40px; }
+.ooro-app-shell.ooro-admin .admin-navigation .text-neutral-500 { color: #a5b09d !important; }
+.ooro-app-shell.ooro-admin .admin-navigation a:not([aria-current]) { color: #d2d8cd; }
+.ooro-app-shell.ooro-admin .admin-navigation a { min-height: 44px; box-shadow: none; gap: 12px; line-height: 1.35; }
+.ooro-app-shell.ooro-admin .admin-navigation a svg { flex-shrink: 0; color: #a5b09d; }
+.ooro-app-shell.ooro-admin .admin-navigation a[aria-current] { background: #dfff00; color: #090b0a; font-weight: 650; }
+.ooro-app-shell.ooro-admin .admin-navigation a[aria-current] svg { color: #090b0a; }
+.ooro-app-shell.ooro-admin .admin-navigation :is(a,button):focus-visible { outline-color: #dfff00; }
+.ooro-app-shell.ooro-admin .admin-topbar { position: sticky; top: 0; background: #fff; color: #090b0a; border-color: #dfe3d9; padding-inline: 24px; }
+.ooro-app-shell.ooro-admin .admin-topbar :is(.text-neutral-100,.text-neutral-300) { color: #273023 !important; }
+.ooro-app-shell.ooro-admin .admin-topbar :is(.text-neutral-400,.text-neutral-500,.text-neutral-700) { color: #60665d !important; }
+.ooro-app-shell.ooro-admin .admin-topbar :is(button,a,.border) { border-color: #dfe3d9; }
+.ooro-app-shell.ooro-admin .admin-topbar :is(button,a):hover { background-color: #eef0e8; color: #090b0a; }
+.ooro-app-shell.ooro-admin .admin-topbar > div.absolute { max-height: calc(100dvh - 88px); overflow-y: auto; border-radius: 12px; color: #090b0a; background: #fff !important; border-color: #dfe3d9 !important; }
+.ooro-app-shell.ooro-admin .admin-topbar .bg-white { background: #fff !important; }
+.ooro-app-shell.ooro-admin .admin-topbar input { color: #090b0a; background: #fff; border-color: #dfe3d9; }
+.ooro-app-shell.ooro-admin .admin-subnav { flex-wrap: nowrap; gap: 8px; overflow-x: auto; padding: 0 0 8px; margin-bottom: 0; scrollbar-width: thin; }
+.ooro-app-shell.ooro-admin .admin-subnav a { display: inline-flex; align-items: center; min-height: 44px; flex-shrink: 0; white-space: nowrap; padding: 8px 12px; font-size: 12px; border-bottom: 0; border-radius: 8px; }
+.ooro-app-shell.ooro-admin .admin-subnav a[aria-current] { color: #090b0a !important; background: #eaf0d3; box-shadow: inset 0 -2px #899b21; font-weight: 650; }
+.ooro-app-shell.ooro-admin .admin-subnav a:hover { background: #eef0e8; }
+
+/* Controls: preserve native validation, handlers, values and disabled states. */
+.ooro-app-shell.ooro-admin :is(button,a,input,textarea,select,summary):focus-visible { outline: 2px solid #52631b; outline-offset: 3px; }
+.ooro-app-shell.ooro-admin main :is(button,a.inline-flex) { border-radius: 8px; }
+.ooro-app-shell.ooro-admin main button { min-height: 40px; }
+.ooro-app-shell.ooro-admin main :is(button,a).bg-black { background-color: #dfff00 !important; color: #090b0a !important; }
+.ooro-app-shell.ooro-admin main :is(button,a).bg-black:hover { background-color: #cde919 !important; }
+.ooro-app-shell.ooro-admin main button.bg-\[\#111611\] { background: #dfff00; color: #090b0a; }
+.ooro-app-shell.ooro-admin main button.bg-red-700 { background-color: #a12720; color: #fff !important; }
+.ooro-app-shell.ooro-admin main :is(button,a).transition:hover { transform: none; }
+.ooro-app-shell.ooro-admin :is(button,input,textarea,select):disabled { cursor: not-allowed; }
+.ooro-app-shell.ooro-admin main :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),textarea,select) { min-height: 44px; border-radius: 8px; color: #090b0a; border-color: #c9d0c2; background-color: #fff; font-size: 14px; max-width: 100%; }
+.ooro-app-shell.ooro-admin main :is(input,textarea)::placeholder { color: #687060; opacity: 1; }
+.ooro-app-shell.ooro-admin main :is(input,textarea,select):focus { border-color: #667b22; outline-color: #52631b; }
+.ooro-app-shell.ooro-admin main :is(input[type="checkbox"],input[type="radio"]) { min-height: 16px; min-width: 16px; accent-color: #52631b; flex-shrink: 0; }
+.ooro-app-shell.ooro-admin main label:has(> input[type="checkbox"]) { min-height: 44px; }
+.ooro-app-shell.ooro-admin main label.flex:has(> input:not([type="checkbox"])) { background: #fff; }
+.ooro-app-shell.ooro-admin main label.flex > input:not([type="checkbox"]) { min-height: 28px; border: 0; background: transparent; }
+.ooro-app-shell.ooro-admin main :is(input,select,textarea):disabled { background-color: #f0f2eb; color: #60665d; }
+.ooro-app-shell.ooro-admin main [role="alert"] { color: #a12720; border-radius: 10px; }
+.ooro-app-shell.ooro-admin main :is(.border-dashed,[role="status"]) { line-height: 1.65; }
+.ooro-app-shell.ooro-admin main .border-dashed { border-radius: 10px; }
+.ooro-app-shell.ooro-admin main [role="dialog"] > :is(div,aside) { border-radius: 12px; max-height: calc(100dvh - 32px); overflow-y: auto; background: #fff; color: #090b0a; }
+.ooro-app-shell.ooro-admin main [role="dialog"] button[aria-label="Close"] { min-width: 44px; min-height: 44px; font-size: 24px; }
+
+/* Dense evidence tables scroll inside their existing containers. */
+.ooro-app-shell.ooro-admin main .overflow-x-auto:has(> table) { max-width: 100%; overscroll-behavior-x: contain; border: 1px solid #dfe3d9; border-radius: 10px; }
+.ooro-app-shell.ooro-admin main table { border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
+.ooro-app-shell.ooro-admin main table thead { color: #60665d; background: #f0f2eb; }
+.ooro-app-shell.ooro-admin main table th { padding: 12px 16px; border-bottom: 1px solid #dfe3d9; font-size: 10px; font-weight: 650; letter-spacing: .06em; line-height: 1.5; text-transform: uppercase; white-space: nowrap; vertical-align: middle; }
+.ooro-app-shell.ooro-admin main table td { padding: 16px; border-bottom: 1px solid #e8ebe2; font-size: 12px; line-height: 1.5; }
+.ooro-app-shell.ooro-admin main table tbody tr { border-color: #e8ebe2; }
+.ooro-app-shell.ooro-admin main table tbody tr:last-child td { border-bottom: 0; }
+.ooro-app-shell.ooro-admin main table tbody tr:hover { background-color: #f7f9f3; }
+.ooro-app-shell.ooro-admin main table :is(time,.font-mono) { font-variant-numeric: tabular-nums; }
+.ooro-app-shell.ooro-admin main table :is(button,a.inline-flex) { white-space: nowrap; }
+.ooro-app-shell.ooro-admin main .admin-connectivity { border: 1px solid currentColor; padding: 4px 8px; border-radius: 6px; width: max-content; font-size: 11px; }
+.ooro-app-shell.ooro-admin main .admin-pairing { display: inline-flex; border-radius: 6px; font-size: 10px; letter-spacing: .04em; line-height: 1.5; }
+
+.ooro-app-shell.ooro-admin .admin-content-settings .bg-\[\#191f24\] { background: #fff; border-color: #dfe3d9; }
+.ooro-app-shell.ooro-admin .admin-content-settings [class*="bg-black/"] { background: #f5f6f1; border-color: #dfe3d9; }
+.ooro-app-shell.ooro-admin .admin-content-settings [class*="bg-amber-400/"] { background: #fff7e6; border-color: #ead4a5; }
+.ooro-app-shell.ooro-admin .admin-content-settings [class*="bg-lime-400/"] { background: #eef5e6; border-color: #cbdcbd; }
+.ooro-app-shell.ooro-admin.admin-assets main > div { max-width: 1100px; }
+
+/* Studio controls use the same panels; the simulated player remains dark. */
+.ooro-app-shell.ooro-admin main.admin-studio { margin: 0; min-height: calc(100dvh - 116px); background: #fff; border: 1px solid #dfe3d9; border-radius: 12px; overflow: clip; }
+.ooro-app-shell.ooro-admin .admin-studio aside { background: #fff; border-color: #dfe3d9; }
+.ooro-app-shell.ooro-admin .admin-studio [class*="text-amber-100/"] { color: #855400 !important; }
+.ooro-app-shell.ooro-admin .admin-studio-home > header { background: transparent; padding-bottom: 24px; border-bottom: 1px solid #dfe3d9; }
+.ooro-app-shell.ooro-admin :is(.admin-studio,.admin-studio-home) :is([class*="border-white/"],[class*="divide-white/"]) { border-color: #dfe3d9; }
+.ooro-app-shell.ooro-admin .admin-studio-home > section > button,
+.ooro-app-shell.ooro-admin .admin-studio-home > section:last-child { background: #fff; border-color: #dfe3d9; }
+.ooro-app-shell.ooro-admin .admin-studio-home > section > button:hover { border-color: #879b35; }
+.ooro-app-shell.ooro-admin .admin-studio-home h2 { font-size: 20px; }
+.ooro-app-shell.ooro-admin .admin-studio > div:last-child { background: #f5f6f1; }
+.ooro-app-shell.ooro-admin .admin-studio section.admin-canvas-workspace { background: #eef0e8; }
+.ooro-app-shell.ooro-admin main .admin-preview-surface { color: #f5f6f1; color-scheme: dark; }
+.ooro-app-shell.ooro-admin main .admin-preview-surface :is(.text-neutral-300,.text-neutral-400,.text-neutral-500) { color: #b8c2b2 !important; }
+.ooro-app-shell.ooro-admin main .admin-preview-surface .text-white { color: #fff !important; }
+.ooro-app-shell.ooro-admin main .admin-preview-surface .text-\[\#dfff00\] { color: #dfff00 !important; }
+.ooro-app-shell.ooro-admin main .admin-preview-surface button { min-height: unset; }
+
+@media (min-width: 1600px) { .ooro-app-shell.ooro-admin > div > main > div { padding: 32px; } }
+@media (max-width: 767px) {
+  .ooro-app-shell.ooro-admin > div > main > div { padding: 20px 16px; }
+  .ooro-app-shell.ooro-admin .admin-topbar { padding-inline: 16px; }
+  .ooro-app-shell.ooro-admin main section.bg-white { padding: 16px; }
+  .ooro-app-shell.ooro-admin main :is(button,a.inline-flex) { min-height: 44px; }
+  .ooro-app-shell.ooro-admin main :is(input:not([type="checkbox"]):not([type="radio"]),textarea,select) { font-size: 16px; }
+  .ooro-app-shell.ooro-admin main :is([role="alert"],[role="status"]) { overflow-wrap: anywhere; }
+  .ooro-app-shell.ooro-admin main [role="dialog"] > div { padding: 20px; }
+  .ooro-app-shell.ooro-admin main label > select.ml-2 { display: block; margin: 8px 0 0; width: 100%; max-width: 100%; }
+}
+@media (max-width: 639px) {
+  .ooro-app-shell.ooro-admin .admin-topbar > div:first-child { gap: 8px; }
+  .ooro-app-shell.ooro-admin .admin-topbar .font-medium.sm\:hidden { font-size: 12px; white-space: nowrap; }
+  .ooro-app-shell.ooro-admin .admin-topbar :is(button,a[aria-label]) { min-width: 44px; min-height: 44px; justify-content: center; }
+  .ooro-app-shell.ooro-admin .admin-topbar button[aria-label="Go back"] { font-size: 0; padding: 8px; gap: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ooro-app-shell.ooro-admin *, .ooro-app-shell.ooro-admin *::before, .ooro-app-shell.ooro-admin *::after { scroll-behavior: auto; animation: none !important; transition: none !important; }
+}

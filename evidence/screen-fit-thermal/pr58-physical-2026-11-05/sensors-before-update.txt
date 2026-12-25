@@ -1,4 +1,0 @@
-cpu_thermal_zone:66563
-gpu_thermal_zone:65510
-ve_thermal_zone:66563
-ddr_thermal_zone:66077

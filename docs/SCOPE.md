@@ -1,0 +1,121 @@
+# Product and engineering scope
+
+Product scope documents are held privately; this file carries the engineering requirements and records what the code does. Scope is expected to change. P0 is the initial live rollout, P1 the next release, P2 later or conditional.
+
+Status values: **IMPLEMENTED** (code present; not a claim of live or hardware verification), **PARTIALLY IMPLEMENTED**, **PLANNED**, **BLOCKED**.
+
+Brand direction: deep black and titanium neutrals with neon yellow as a sparing signal; direct and operational. All essential controls must be keyboard reachable with visible focus, readable contrast, and loading, empty, error and reduced-motion states.
+
+## 1. Website — IMPLEMENTED
+- **Purpose and users:** explain OORO and collect enquiries from advertisers, fleets and applicants.
+- **Core:** homepage, themes, search and location pages, guides, vehicle studio, estimator, careers, legal pages.
+- **Dependencies:** `content/`, `src/data/seo`, R2 or `public/` media.
+- **Rules:** never present editorial locations as confirmed inventory; estimates are hypothetical passenger opportunities, not reach or ROI. Minimum planner input is INR 500 and is not a rate card.
+- **Limitations:** mobile Lighthouse LCP target of 2.5 s was not met at the last measurement.
+- **Remaining:** meet the mobile performance target.
+
+## 2. Client dashboards — PARTIALLY IMPLEMENTED
+- **Users:** Brand, Business, Agency, Fleet, Explorer.
+- **Core:** campaigns, creatives, coverage, commercial records; agency client views; fleet health and requests.
+- **Dependencies:** web authentication, verification, `app/api`.
+- **Rules:** verification gates every commercial view; fleet application approval is not fleet membership; Explorer sees public discovery only.
+- **Limitations:** agency billing and reporting have no populated summaries; historical ad activity for fleets is unavailable.
+
+## 3. Admin platform — IMPLEMENTED
+- **Users:** Super Admin, Admin, Operations, Finance, Support, HR.
+- **Core:** verification, campaigns, creatives, screens, DeviceOS, layouts, orders, radius, hiring, audit logs.
+- **Rules:** roles enforced server-side; show playback only from device reports; destructive device actions only through the command queue.
+
+## 4. Campaign management — IMPLEMENTED
+- **Core:** drafts, review, funding state, screen assignment, eligibility.
+- **Rules:** activation needs `ACTIVE` state, approval, recognized funding, approved verified asset, assignment and a capable player. Nothing is auto-activated. Advertiser date scheduling is retired.
+
+## 5. Creative management — IMPLEMENTED
+- **Users:** verified Brands, approved Agencies, admin reviewers.
+- **Core:** upload, validation, review, R2 delivery.
+- **Rules:** only verified Brands and verified, approved Agencies may submit; submissions are pending review and not playable.
+- **Limitations:** live R2 access is unverified.
+
+## 6. Radius advertising — PARTIALLY IMPLEMENTED (disabled by default)
+- **Users:** verified Brands, reviewers, finance.
+- **Core:** location booking, approval, prepaid balance, GPS-gated playback, per-play debit.
+- **Rules:** fail closed without policy, permit or fix; static approved images only.
+- **Blocked on:** eligibility owner, handover policy, region, geofence thresholds, overlap priority, pricing, refunds and retention decisions, plus physical GNSS acceptance.
+
+## 7. Driver App — PARTIALLY IMPLEMENTED
+- **Core:** OTP sign-in, onboarding, documents, ride detection, duty location, display pairing.
+- **Rules:** no advertising or earnings before verified active ride.
+- **Limitations:** debug builds are mock; ride-hailing providers need official authorization; physical and release-signed acceptance not done.
+
+## 8. Screen Player — IMPLEMENTED
+- **Core:** pairing and recovery, manifest sync, verified cache, offline playback, proof-of-play, kiosk, layouts.
+- **Rules:** offline delivery only within server grants; never widen a lease on the device.
+- **Limitations:** hardware performance, thermal behaviour and release signing are not accepted.
+- **Brightness:** admin window schedule per screen and driver temporary dim exist, audited from request to device outcome. They change the Android window only; physical panel control, including on H616, is untested. A schedule command expires after 15 minutes if the screen does not collect it. Passenger dim requests are recorded but nothing acts on them. Device group policy is not built.
+- **Live layout:** Standard V3 preset only, to at most 200 screens or vehicles per request, off unless `OORO_LIVE_LAYOUTS_ENABLED=true`. Turning the flag off stops new assignments, not delivery of existing ones. Custom layouts and scheduled publication are not built.
+
+## 9. DeviceOS — PARTIALLY IMPLEMENTED
+- **Core:** enrollment, telemetry, releases, deployments, commands.
+- **Rules:** same-signer updates only; canary before rollout.
+- **Limitations:** observation mode (no silent install); the split DeviceOS API is not cut over.
+- **Blocked on:** approved signing identity and physical acceptance.
+
+## 10. Hardware integration — PARTIALLY IMPLEMENTED
+- **Core:** Android boards, kiosk, GPS, layout profiles.
+- **Limitations:** Device Owner, boot behaviour and OEM support vary and are unverified. Screen brightness control and live layout delivery are PARTIALLY IMPLEMENTED: covered by API and unit tests, not accepted on physical hardware. Live layout assignment stays off unless `OORO_LIVE_LAYOUTS_ENABLED=true`.
+
+## 11. Payments and commercial operations — PARTIALLY IMPLEMENTED
+- **Core:** payment-free guest requests, historical orders and receipts, Radius recharge, driver earnings and payouts.
+- **Rules:** exact money; idempotent writes; legacy Razorpay reconciliation stays until Finance retires it.
+- **Blocked:** historical MongoDB reconciliation (no export available).
+- **Limitations:** `apps/api/src/domain/inventory-ledger.ts` is a slot-reclaiming helper that nothing calls yet.
+
+## 12. Analytics and reporting — PARTIALLY IMPLEMENTED
+- **Core:** proof-of-play views, campaign analytics, QR scans, partner aggregates.
+- **Rules:** report validated proof separately from scheduled intent; never expose passenger or cross-tenant data.
+
+## 13. Infrastructure and security — PARTIALLY IMPLEMENTED
+- **Core:** CI, container builds, health checks, role enforcement, private storage.
+- **Limitations:** live Coolify, Cloudflare, backup restore and alerting are unverified. The development dependency audit reports moderate advisories; production dependencies audit clean at the last run.
+- **Remaining:** verify staging end to end before any production release.
+
+## Requirements that hold across the platform
+
+- Driver App and Screen Player use separate authenticated identities; roles and field access are enforced by the API, deny by default.
+- One vehicle can have several authorized drivers, with the active driver explicit. Assignment changes are authorized, audited and keep history. Proximity alone never pairs a vehicle.
+- Phone and screen GPS are independent. Each sample carries source, observed and received time, accuracy and freshness. Missing or stale means unknown.
+- Playback and money: deduplicate events, debit from validated playback on the server, and stop paid radius delivery when position or funding cannot be established.
+- Passenger QR actions are scoped and cannot control hardware directly or expose driver contacts.
+- Apps queue offline and clear only after per-record acknowledgement. Status shown to users comes from real backend or device results.
+- A rendered screen is not completion. Release needs full journeys on physical devices with real roles.
+
+## Driver App status
+
+`apps/driver-android` is the proposed canonical Driver App. A newer interface exists only as a debug-signed APK whose source is not available; it is not a build input. Checked by reading the code on 25 December 2026; nothing is verified on a physical device.
+
+| Requirement | State | What is missing |
+|---|---|---|
+| English | Implemented, not verified | |
+| Kannada, Telugu, Hindi | Not implemented | Five-string resource files exist, but no screen reads them |
+| Onboarding and KYC | Partially implemented | Typical driving days and hours are not collected |
+| Vehicle association | Partially implemented | Pairing sends a placeholder vehicle ID, which the API rejects |
+| Rental-driver switching | Partially implemented | API supports it; the app has no switch or shift-start screen |
+| Duty sessions and duty location | Implemented, not verified | |
+| Ride detection | Partially implemented | Opt-in notification reading only; needs privacy review. No manual start, stop or platform choice |
+| Trip capture | Partially implemented | Per-ride capture API is not used by the app |
+| Earnings and payouts | Partially implemented | Balances and history shown; no payout request or dispute screen |
+| Brightness request | Partially implemented | Needs an active shift, which the app cannot start |
+| Emergency assistance | Not implemented | No SOS or direct emergency call |
+| Road-rage and accident assistance | Not implemented | |
+| Breakdown and screen repair | Partially implemented | General support categories only |
+| Support tickets | Partially implemented | Creation only; no status tracking |
+
+## Other open gaps
+
+| Requirement | Priority | State | Release note |
+|---|---|---|---|
+| MFA for admin privilege changes | P0, security | Not implemented | A stolen admin password is enough to take over admin functions, including screen control. Needs an explicit risk decision before production |
+| SF partner view with restricted location fields | P0, security | Blocked by missing requirements | No such role exists, so it exposes nothing. Do not give SF partners an admin account |
+| Passenger widgets: polls, scores, music, nearby listings | Per widget | Not confirmed | Needs a widget inventory audit |
+
+Pairing method, launch languages, field permissions, eligibility approval, billing events, location thresholds, emergency response model and data retention still need product decisions.
