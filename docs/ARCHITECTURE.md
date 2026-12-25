@@ -199,7 +199,8 @@ Document malware scanning uses a private ClamAV (`ops/staging-clamav/docker-comp
 4. Deploy API, then web, from the same reviewed commit. Keep clients compatible: players update after the backend.
 0. To read the staging configuration, run `scripts/release/coolify-staging-check.sh <private coolify.env>`: it needs `COOLIFY_URL`, `COOLIFY_API_TOKEN`, `COOLIFY_APP_UUID` (and `COOLIFY_API_APP_UUID`, `COOLIFY_DEVICEOS_APP_UUID`, `COOLIFY_DB_UUID`), sends only GET requests and never prints values. Keep that file outside the repository.
 5. Smoke test: `BASE_URL=… API_URL=… scripts/release/staging-smoke.sh` (set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_MFA_CODE` and `SMOKE_REQUIRE_ADMIN=true` in a protected shell for admin checks).
-6. Production only after staging acceptance and explicit authorization.
+6. After a production release, run `API_URL=… scripts/release/admin-smoke.sh` with `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_MFA_CODE` of an enrolled administrator in a protected shell; it reads only (apart from sign-in and sign-out) and fails if Radius or live layout assignment is enabled.
+7. Production only after staging acceptance and explicit authorization.
 
 For radius permit migrations, stop new permits and drain holds first. The guest order decimal migration widens integer columns; do not reverse it.
 
