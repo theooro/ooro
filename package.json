@@ -16,11 +16,9 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1152.0",
-    "@google-cloud/storage": "^7.16.0",
     "@prisma/client": "6.19.3",
     "@react-three/drei": "10.7.9",
     "@react-three/fiber": "^9.8.2",
-    "framer-motion": "^12.23.12",
     "gsap": "^3.15.1",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.468.0",
