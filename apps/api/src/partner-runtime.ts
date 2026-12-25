@@ -199,7 +199,7 @@ export async function registerPartnerRuntime(app: FastifyInstance) {
  })
  app.post('/api/admin/partners/webhooks/deliver-due',async(request,reply)=>{const auth=await requireRoles(request,adminRole),result=await deliverDuePartnerWebhooks();await prisma.auditLog.create({data:{actorId:auth.userId,actorRole:auth.role,action:'PARTNER_WEBHOOK_BATCH_DISPATCHED',entityType:'PartnerWebhookDelivery',entityId:'outbox-batch',after:{processed:result.processed},requestId:request.id}});return reply.send({data:result,requestId:request.id})})
  app.addHook('preHandler',async(request)=>{
-  if(!request.url.startsWith('/partner/v1/')) return
+  if(!(request.routeOptions.url??request.url).startsWith('/partner/v1/')) return
   const header=request.headers.authorization; const match=typeof header==='string'?/^Bearer ([A-Za-z0-9._-]+)$/.exec(header):null
   if(!match) throw new ApiError('UNAUTHORIZED','Partner bearer token required.',401)
   let claims:Record<string, unknown>; try{claims=(await jwtVerify(match[1]!,jwtKey(),{issuer:'ooro-partner-api',audience:`ooro-partner-api:${env()}`})).payload}catch{throw new ApiError('UNAUTHORIZED','Partner token is invalid or expired.',401)}
