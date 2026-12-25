@@ -1,9 +1,9 @@
 import { parsePairingResponse } from "./pairing-response";
-import { deriveHealth, fleetHealth } from "./health";
+import { deriveHealth } from "./health";
 import type { CreateScreenInput, DeviceActivity, DeviceCommand, DeviceHeartbeat, DeviceHealth, PairingCode, Screen, ScreenFilters } from "./types";
 
 export interface ScreenRepository { listScreens(filters?: ScreenFilters, signal?: AbortSignal): Promise<Screen[]>; getScreen(id: string): Promise<Screen | null>; createScreen(input: CreateScreenInput): Promise<Screen> }
-export interface DeviceHealthRepository { getLatestHealth(screenId: string): Promise<DeviceHealth | null>; getFleetHealth(): Promise<{ screens: DeviceHealth[]; summary: ReturnType<typeof fleetHealth> }>; getHeartbeatHistory(screenId: string, limit?: number): Promise<DeviceHeartbeat[]>; getActivity(screenId: string, limit?: number): Promise<DeviceActivity[]> }
+export interface DeviceHealthRepository { getLatestHealth(screenId: string): Promise<DeviceHealth | null>; getHeartbeatHistory(screenId: string, limit?: number): Promise<DeviceHeartbeat[]>; getActivity(screenId: string, limit?: number): Promise<DeviceActivity[]> }
 export interface PairingRepository { getActiveCode(screenId: string): Promise<PairingCode | null>; createCode(screenId: string): Promise<PairingCode>; revokeCode(code: string): Promise<void> }
 export interface DeviceCommandRepository { createCommand(screenId: string, type: DeviceCommand["type"]): Promise<DeviceCommand>; getLatestCommand(screenId: string): Promise<DeviceCommand | null> }
 
@@ -50,13 +50,11 @@ class LiveScreenRepository implements ScreenRepository {
 }
 class MockDeviceHealthRepository implements DeviceHealthRepository {
   async getLatestHealth(screenId: string) { return deriveHealth(mockHeartbeats.find(item => item.screenId === screenId)); }
-  async getFleetHealth() { const screens = mockHeartbeats.map(heartbeat => deriveHealth(heartbeat)).filter((item): item is DeviceHealth => Boolean(item)); return { screens, summary: fleetHealth(screens) }; }
   async getHeartbeatHistory(screenId: string, limit = 10) { return mockHeartbeats.filter(item => item.screenId === screenId).slice(0, limit); }
   async getActivity(screenId: string, limit = 10) { return mockActivity.filter(item => item.screenId === screenId).slice(0, limit); }
 }
 class LiveDeviceHealthRepository implements DeviceHealthRepository {
   async getLatestHealth(screenId: string) { const payload = await this.read(screenId); return payload.health as DeviceHealth | null; }
-  async getFleetHealth() { const screens = await screenRepository.listScreens(); const health = await Promise.all(screens.map(screen => this.getLatestHealth(screen.screenId))); const current = health.filter((item): item is DeviceHealth => Boolean(item)); return { screens: current, summary: fleetHealth(current) }; }
   async getHeartbeatHistory(screenId: string) { return (await this.read(screenId)).history as DeviceHeartbeat[]; }
   async getActivity() { return []; }
   private async read(screenId: string) { const response = await fetch(`/api/admin/screens/${screenId}/health`, { cache: "no-store" }); if (!response.ok) throw new Error("Unable to load device health"); const payload = await response.json(); return payload.data ?? { health: null, history: [] }; }

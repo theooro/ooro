@@ -29,7 +29,7 @@ app.addContentTypeParser('application/json', { parseAs: 'string' }, (request, bo
   try { (request as any).rawBody = body; done(null, JSON.parse(body as string)) } catch (error) { done(error as Error, undefined) }
 })
 app.addHook('preHandler', async (request) => {
-  if (request.url.split('?')[0].startsWith('/api/admin/')) await requireRoles(request, adminRoles)
+  if ((request.routeOptions.url ?? request.url).startsWith('/api/admin/')) await requireRoles(request, adminRoles)
 })
 
 const ok = (request: any, data: unknown, reply: any) => reply.send(response(request, data))

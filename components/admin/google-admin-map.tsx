@@ -7,7 +7,8 @@ export type GoogleMapScreen = {
   name: string;
   lastLatitude: number;
   lastLongitude: number;
-  connectivity?: "ONLINE" | "STALE" | "OFFLINE" | "NEVER_CONNECTED";
+  /** False means the point is only the last known location. */
+  live: boolean;
 };
 
 type GoogleMapObject = {
@@ -89,6 +90,7 @@ export function GoogleAdminMap({ browserKey, mapId, screens, selectedId, onSelec
   const mapRef = useRef<GoogleMapObject | null>(null);
   const markerRefs = useRef<GoogleMarker[]>([]);
   const authFailedRef = useRef(false);
+  const fittedRef = useRef("");
   const [api, setApi] = useState<GoogleApi | null>(null);
 
   useEffect(() => {
@@ -141,6 +143,7 @@ export function GoogleAdminMap({ browserKey, mapId, screens, selectedId, onSelec
       markerRefs.current.forEach(marker => marker.setMap(null));
       markerRefs.current = [];
       mapRef.current = null;
+      fittedRef.current = "";
       container.replaceChildren();
     };
   }, [api, mapId, onUnavailable]);
@@ -152,15 +155,14 @@ export function GoogleAdminMap({ browserKey, mapId, screens, selectedId, onSelec
     markerRefs.current = [];
     const bounds = new api.maps.LatLngBounds();
     for (const screen of screens) {
-      const isOnline = screen.connectivity === "ONLINE";
       const marker = new api.maps.Marker({
         map,
         position: { lat: screen.lastLatitude, lng: screen.lastLongitude },
-        title: screen.name,
+        title: screen.live ? screen.name : `${screen.name} (last known location)`,
         icon: {
           path: api.maps.SymbolPath.CIRCLE,
           scale: screen.id === selectedId ? 10 : 7,
-          fillColor: isOnline ? "#4d7c0f" : "#b91c1c",
+          fillColor: screen.live ? "#4d7c0f" : "#a16207",
           fillOpacity: 1,
           strokeColor: "#ffffff",
           strokeWeight: 2,
@@ -170,6 +172,10 @@ export function GoogleAdminMap({ browserKey, mapId, screens, selectedId, onSelec
       markerRefs.current.push(marker);
       bounds.extend({ lat: screen.lastLatitude, lng: screen.lastLongitude });
     }
+    // Refit only when the set of screens changes, so polling does not undo the user's pan and zoom.
+    const fitKey = screens.map(screen => screen.id).join();
+    if (fitKey === fittedRef.current) return;
+    fittedRef.current = fitKey;
     if (screens.length === 1) {
       map.setCenter({ lat: screens[0].lastLatitude, lng: screens[0].lastLongitude });
       map.setZoom(13);

@@ -24,8 +24,18 @@ test('published layout assignment, scoped acknowledgement, group targeting and r
     const created = await call('/api/admin/layout-studio', { name: 'Published standard', contract: standardV3Draft() }, auth, 201)
     const validated = await call(`/api/admin/layout-studio/${created.id}/validate`, { expectedRowVersion: created.rowVersion })
     const revision = await call(`/api/admin/layout-studio/${created.id}/publish`, { expectedRowVersion: validated.rowVersion }, auth, 201)
+    // Re-publishing an unchanged draft is refused with a readable conflict, not a unique-key failure.
+    const resaved = await app.inject({ method: 'PUT', url: `/api/admin/layout-studio/${created.id}/draft`, headers: { authorization: 'Bearer '+auth }, payload: { expectedRowVersion: validated.rowVersion + 1, name: 'Published standard', contract: standardV3Draft() } })
+    const revalidated = await call(`/api/admin/layout-studio/${created.id}/validate`, { expectedRowVersion: resaved.json().data.rowVersion })
+    await call(`/api/admin/layout-studio/${created.id}/publish`, { expectedRowVersion: revalidated.rowVersion }, auth, 409)
     const assign = `/api/admin/layout-studio/${created.id}/assign`
     await call(assign, { revisionId: revision.id, displayIds: [screen.id] }, restricted, 403)
+    const listed = await call('/api/admin/layout-studio/screens')
+    assert.deepEqual(listed.screens.find((s: {id:string}) => s.id === screen.id).unmet, [])
+    const old = await db.display.create({ data: { deviceId: randomUUID(), name: 'Old player', state: 'READY', pairingStatus: 'PAIRED', appVersion: '0.3.4' } })
+    assert.deepEqual((await call('/api/admin/layout-studio/screens')).screens.find((s: {id:string}) => s.id === old.id).unmet.map((u: {code:string}) => u.code), ['PLAYER_VERSION', 'LIVE_LAYOUT_CAPABILITY', 'SPONSORED_SLOT', 'DELIVERY_QUOTA'])
+    await call(assign, { revisionId: revision.id, displayIds: [screen.id, old.id] }, auth, 409)
+    assert.equal((await call('/api/admin/layout-studio')).layouts.find((l: {id:string}) => l.id === created.id)._count.assignments, 0)
     const vehicle = await db.vehicle.create({ data: { type: 'AUTO', status: 'ACTIVE', registrationNumber: randomUUID(), manufacturer: 'Test', model: 'Test', driver: { create: { onboardingStatus: 'APPROVED', user: { create: { accountStatus: 'ACTIVE' } } } } } })
     await db.display.update({ where: { id: screen.id }, data: { vehicleId: vehicle.id } })
     const first = (await call(assign, { revisionId: revision.id, displayIds: [screen.id] })).assignments[0]

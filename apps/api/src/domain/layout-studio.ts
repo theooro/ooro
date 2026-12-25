@@ -177,7 +177,7 @@ export function validateLayoutDraft(input: unknown): { draft?: LayoutDraft; issu
   }
   if (draft.mode === 'STANDARD') {
     const canonical = standardV3Draft()
-    if (draft.preset !== 'OORO_STANDARD_V3' || draft.profileId !== 'OORO_AUTO_LITE' || (draft.screenType !== undefined && draft.screenType !== 'AUTO_SCREEN') || draft.capabilityProfileVersion !== undefined || draft.target.width <= draft.target.height || draft.zones.length !== canonical.zones.length || draft.zones.some((zone, i) => {
+    if (draft.preset !== 'OORO_STANDARD_V3' || draft.profileId !== 'OORO_AUTO_LITE' || (draft.screenType !== undefined && draft.screenType !== 'AUTO_SCREEN') || draft.capabilityProfileVersion !== undefined || draft.target.width !== 1280 || draft.target.height !== 720 || draft.zones.length !== canonical.zones.length || draft.zones.some((zone, i) => {
       const expected = canonical.zones[i]
       return !expected || zone.type !== expected.type || JSON.stringify(zone.geometry) !== JSON.stringify(expected.geometry) || !zone.visible || zone.fit !== 'FIT'
     })) issues.push({ code: 'STANDARD_LOCKED', message: 'OORO Standard V3 geometry is locked and cannot be resized or rearranged.' })

@@ -1,116 +1,113 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Check, Plus, Search } from "lucide-react";
-import { PageHeader, SectionCard } from "@/components/app/app-ui";
-import { AdminSubnav } from "@/components/admin/admin-ui";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Plus, X } from "lucide-react";
+import { ConfirmDialog, Drawer, EmptyState, ErrorState, LoadingSkeleton, PageHeader } from "@/components/app/app-ui";
+import { AdminRequestError, adminRequest, connectivityCounts, shortId } from "@/lib/admin/fleet";
+import type { ConnectivityStatus } from "@/lib/admin/types";
 
+type Screen = { id: string; name: string; state: string; vehicleId: string | null; connectivity: ConnectivityStatus; inventoryConfig?: { city?: string | null } | null };
 type Group = { id: string; name: string; members: { displayId: string }[] };
-type Screen = { id: string; name: string };
+type Data = { groups: Group[]; screens: Screen[]; vehicles: { id: string; registrationNumber: string; city?: string | null }[] };
+type Draft = { id?: string; name: string; screenIds: string[] };
 
-const inputClass = "mt-1.5 min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-900 outline-none transition focus:border-[#dfff00] focus:ring-2 focus:ring-[#dfff00]/20";
+const input = "min-h-11 w-full rounded-lg border border-neutral-300 px-3 text-sm";
+const primary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--brand-yellow)] px-4 text-sm font-semibold text-black disabled:opacity-50";
+const secondary = "min-h-11 rounded-lg border border-neutral-300 px-3 text-sm font-medium";
+
+function failure(caught: unknown) {
+  if (caught instanceof AdminRequestError) return caught.status === 409 && caught.code === "INTERNAL_ERROR" ? new AdminRequestError("A group with this name already exists.", 409) : caught;
+  return new AdminRequestError("Screen groups are unavailable. Check the connection and retry.", 0);
+}
 
 export default function Page() {
-  const [data, setData] = useState<{ groups: Group[]; screens: Screen[] } | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [data, setData] = useState<Data | null>(null);
+  const [loadError, setLoadError] = useState<AdminRequestError | null>(null);
+  const [actionError, setActionError] = useState("");
   const [saved, setSaved] = useState("");
-  const [name, setName] = useState("");
-  const [ids, setIds] = useState<string[]>([]);
-  const [id, setId] = useState("");
   const [search, setSearch] = useState("");
+  const [screenSearch, setScreenSearch] = useState("");
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [removing, setRemoving] = useState<Group | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function load() {
-    setLoading(true);
-    setError("");
+  const load = useCallback(async () => {
+    setLoadError(null);
+    try { setData(await adminRequest<Data>("/api/admin/scheduler")); } catch (caught) { setLoadError(failure(caught)); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  function edit(next: Draft | null) { setDraft(next); setScreenSearch(""); setActionError(""); setSaved(""); }
+
+  async function send(body: unknown, message: string) {
+    setBusy(true); setActionError(""); setSaved("");
     try {
-      const response = await fetch("/api/admin/scheduler", { cache: "no-store" });
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error?.message || "Screen groups could not be loaded.");
-      setData(payload.data);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Screen groups could not be loaded.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => { void load(); }, []);
-
-  const filteredScreens = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    if (!needle) return data?.screens ?? [];
-    return (data?.screens ?? []).filter(screen => screen.name.toLowerCase().includes(needle) || screen.id.toLowerCase().includes(needle));
-  }, [data, search]);
-
-  function newGroup() {
-    setId("");
-    setName("");
-    setIds([]);
-    setSaved("");
-    setError("");
-  }
-
-  function toggleScreen(screenId: string) {
-    setIds(current => current.includes(screenId) ? current.filter(value => value !== screenId) : [...current, screenId]);
-  }
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!name.trim() || busy) return;
-    setBusy(true);
-    setError("");
-    setSaved("");
-    try {
-      const response = await fetch("/api/admin/screen-groups", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id: id || undefined, name: name.trim(), screenIds: ids }),
-      });
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error?.message || "Group could not be saved.");
+      await adminRequest("/api/admin/screen-groups", body);
+      setDraft(null); setSaved(message);
       await load();
-      setId(payload.data?.id ?? id);
-      setSaved("Group saved. Active campaign delivery uses direct screen assignments; review those assignments if membership changes.");
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Group could not be saved.");
-    } finally {
-      setBusy(false);
-    }
+    } catch (caught) { setActionError(failure(caught).message); } finally { setBusy(false); }
   }
 
-  return <div className="space-y-7 sm:space-y-8">
-    <PageHeader eyebrow="Admin / Network" title="Screen groups" description="Organize screens into reusable groups for campaign targeting." action={<button type="button" onClick={newGroup} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[var(--brand-yellow)] px-4 text-sm font-semibold text-black"><Plus size={16}/>New group</button>} />
-    <AdminSubnav />
+  function save(event: FormEvent) {
+    event.preventDefault();
+    if (draft?.name.trim() && !busy) void send({ id: draft.id, name: draft.name.trim(), screenIds: draft.screenIds }, `${draft.name.trim()} saved.`);
+  }
 
-    {error && <div role="alert" className="flex items-start justify-between gap-3 rounded-xl border border-red-400/30 bg-red-500/10 px-4 py-3 text-sm text-red-200"><p>{error}</p><button type="button" onClick={() => void load()} className="shrink-0 font-semibold underline underline-offset-4">Retry</button></div>}
-    {saved && <p role="status" className="rounded-xl border border-lime-400/20 bg-lime-400/[.06] px-4 py-3 text-sm text-lime-100">{saved}</p>}
+  const vehicles = new Map((data?.vehicles ?? []).map(vehicle => [vehicle.id, vehicle]));
+  const screens = data?.screens ?? [];
+  /** Names repeat, so every screen is shown with its short ID, vehicle and city. */
+  const describe = (screen: Screen) => {
+    const vehicle = screen.vehicleId ? vehicles.get(screen.vehicleId) : undefined;
+    return [shortId(screen.id), vehicle?.registrationNumber ?? "No vehicle", vehicle?.city || screen.inventoryConfig?.city || "City not set", ...(screen.state === "DISABLED" ? ["Disabled"] : [])].join(" · ");
+  };
+  const groups = (data?.groups ?? []).filter(group => group.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const needle = screenSearch.trim().toLowerCase();
+  const matches = screens.filter(screen => !needle || `${screen.name} ${screen.id} ${describe(screen)}`.toLowerCase().includes(needle));
+  const selected = draft ? screens.filter(screen => draft.screenIds.includes(screen.id)) : [];
+  const toggle = (id: string) => draft && setDraft({ ...draft, screenIds: draft.screenIds.includes(id) ? draft.screenIds.filter(value => value !== id) : [...draft.screenIds, id] });
 
-    {loading && !data ? <div className="h-48 animate-pulse rounded-2xl border border-white/10 bg-[#191f24]" aria-label="Loading screen groups"/> : !data ? <SectionCard title="Groups unavailable" description="The group list could not be loaded."><button type="button" onClick={() => void load()} className="text-sm font-semibold text-[#dfff00] underline">Try again</button></SectionCard> : <div className="grid items-start gap-6 xl:grid-cols-[minmax(260px,.75fr)_minmax(0,1.25fr)]">
-      <SectionCard title="Your groups" description={`${data.groups.length} group${data.groups.length === 1 ? "" : "s"}`}>
-        {data.groups.length ? <div className="space-y-2">{data.groups.map(group => <button type="button" key={group.id} aria-pressed={id === group.id} onClick={() => { setId(group.id); setName(group.name); setIds(group.members.map(member => member.displayId)); setSaved(""); setError(""); }} className={`flex min-h-[68px] w-full items-center justify-between gap-3 rounded-xl border p-4 text-left transition ${id === group.id ? "border-[#dfff00]/40 bg-[#dfff00]/[.06]" : "border-neutral-200 bg-white hover:border-[#dfff00]/30"}`}><span className="min-w-0"><span className="block truncate text-sm font-semibold text-neutral-100">{group.name}</span><span className="mt-1 block text-xs text-neutral-500">{group.members.length} screen{group.members.length === 1 ? "" : "s"}</span></span>{id === group.id && <Check size={16} className="shrink-0 text-[#dfff00]"/>}</button>)}</div> : <p className="rounded-xl border border-dashed border-neutral-300 px-4 py-7 text-center text-sm text-neutral-500">No groups yet. Create one to target multiple screens together.</p>}
-      </SectionCard>
-
-      <SectionCard title={id ? "Edit group" : "Create a group"} description="Give the group a clear name, then choose the screens that belong in it.">
-        <form onSubmit={event => void save(event)} className="space-y-5">
-          <label className="block text-sm font-medium text-neutral-200">Group name<input required maxLength={80} className={inputClass} placeholder="e.g. Bengaluru · Indiranagar" value={name} onChange={event => setName(event.target.value)}/></label>
-          <div>
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-              <div><h3 className="text-sm font-semibold text-neutral-200">Choose screens</h3><p className="mt-1 text-xs text-neutral-500">{ids.length} selected · Screen ID suffix distinguishes duplicate names.</p></div>
-              <label className="flex min-h-10 items-center gap-2 rounded-lg border border-neutral-300 px-3 text-sm"><Search size={15} className="text-neutral-500"/><span className="sr-only">Search screens</span><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search screens" className="w-full min-w-0 bg-transparent outline-none sm:w-48"/></label>
-            </div>
-            <div className="mt-3 max-h-[420px] overflow-y-auto rounded-xl border border-neutral-200">
-              {filteredScreens.length ? <ul className="divide-y divide-neutral-200">{filteredScreens.map(screen => <li key={screen.id}><label className="flex min-h-[60px] cursor-pointer items-center gap-3 px-4 py-3 transition hover:bg-white/[.04]"><input type="checkbox" checked={ids.includes(screen.id)} onChange={() => toggleScreen(screen.id)} className="h-4 w-4 accent-[#dfff00]"/><span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium text-neutral-100">{screen.name}</span><span className="mt-0.5 block font-mono text-[11px] text-neutral-500">ID · {screen.id.slice(-8)}</span></span>{ids.includes(screen.id) && <span className="text-xs font-semibold text-[#dfff00]">Selected</span>}</label></li>)}</ul> : <p className="px-4 py-8 text-center text-sm text-neutral-500">{search ? "No screens match that search." : "No screens are available yet."}</p>}
-            </div>
+  return <div className="space-y-6">
+    <PageHeader eyebrow="Admin / Network" title="Screen groups" description="Group screens for DeviceOS software rollouts and operations. Membership does not change ad delivery: campaigns are assigned directly to compatible screens."
+      action={<button type="button" disabled={!data} onClick={() => edit({ name: "", screenIds: [] })} className={primary}><Plus size={16}/>New group</button>} />
+    {saved && <p role="status" className="rounded-lg border border-lime-200 bg-lime-50 px-4 py-3 text-sm text-lime-900">{saved}</p>}
+    {loadError && <ErrorState title={loadError.denied ? "You do not have access to screen groups" : "Screen groups could not be loaded"} description={loadError.message} onRetry={() => void load()}/>}
+    {!data ? !loadError && <LoadingSkeleton className="h-48 w-full"/> : data.groups.length === 0 ? <EmptyState title="No screen groups yet" description="Create a group to target several screens in one software rollout."/> : <>
+      <input aria-label="Search groups" placeholder="Search groups" value={search} onChange={event => setSearch(event.target.value)} className={`${input} sm:max-w-sm`}/>
+      {groups.length === 0 ? <EmptyState title="No matching groups" description="Change the search to see other groups."/> : <ul className="divide-y divide-neutral-200 overflow-hidden rounded-xl border border-neutral-200 bg-white">{groups.map(group => {
+        const counts = connectivityCounts(group.members.map(member => member.displayId), screens);
+        return <li key={group.id} className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-semibold">{group.name}</h2>
+            <p className="mt-1 text-xs text-neutral-500">{counts.total} screen{counts.total === 1 ? "" : "s"} · {counts.online} online · {counts.offline} offline{counts.stale ? ` · ${counts.stale} stale` : ""}{counts.neverConnected ? ` · ${counts.neverConnected} never connected` : ""}</p>
           </div>
-          <div className="flex flex-col-reverse gap-3 border-t border-neutral-200 pt-4 sm:flex-row sm:items-center sm:justify-between">
-            <button type="button" onClick={newGroup} className="min-h-11 rounded-lg border border-neutral-300 px-4 text-sm font-medium text-neutral-200 hover:bg-white/[.05]">Clear form</button>
-            <button type="submit" disabled={busy || !name.trim()} className="min-h-11 rounded-lg bg-[var(--brand-yellow)] px-5 text-sm font-semibold text-black disabled:cursor-not-allowed disabled:opacity-50">{busy ? "Saving…" : id ? "Save changes" : "Create group"}</button>
+          <div className="flex shrink-0 gap-2">
+            <button type="button" className={secondary} aria-label={`Edit ${group.name}`} onClick={() => edit({ id: group.id, name: group.name, screenIds: group.members.map(member => member.displayId) })}>Edit</button>
+            <button type="button" className={`${secondary} text-red-700`} aria-label={`Delete ${group.name}`} onClick={() => { setActionError(""); setSaved(""); setRemoving(group); }}>Delete</button>
           </div>
-          <p className="text-xs leading-5 text-neutral-500">Group membership does not change campaign delivery. Active campaigns are assigned directly to compatible screens and use per-screen delivery quotas.</p>
-        </form>
-      </SectionCard>
-    </div>}
+        </li>;
+      })}</ul>}
+    </>}
+    {actionError && !draft && <p role="alert" className="text-sm text-red-700">{actionError}</p>}
+
+    {draft && <Drawer title={draft.id ? "Edit group" : "Create a group"} onClose={() => edit(null)}>
+      <form onSubmit={save} className="space-y-4">
+        <label className="block text-sm font-medium">Group name<input required maxLength={120} autoFocus className={`${input} mt-1`} placeholder="e.g. Bengaluru · Indiranagar" value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })}/></label>
+        <div>
+          <h3 className="text-sm font-semibold">{selected.length} selected</h3>
+          {selected.length > 0 && <ul className="mt-2 flex max-h-28 flex-wrap gap-2 overflow-y-auto">{selected.map(screen => <li key={screen.id}><button type="button" onClick={() => toggle(screen.id)} aria-label={`Remove ${screen.name} ${shortId(screen.id)}`} className="inline-flex items-center gap-1 rounded-lg border border-neutral-300 px-2 text-xs">{screen.name} · {shortId(screen.id)}<X size={12}/></button></li>)}</ul>}
+        </div>
+        <input aria-label="Search screens" placeholder="Search name, ID, vehicle or city" value={screenSearch} onChange={event => setScreenSearch(event.target.value)} className={input}/>
+        <div className="max-h-72 overflow-y-auto rounded-lg border border-neutral-200">
+          {matches.length === 0 ? <p className="px-3 py-6 text-center text-sm text-neutral-500">{screens.length ? "No screens match that search." : "No screens are registered yet."}</p> : <ul className="divide-y divide-neutral-200">{matches.map(screen => <li key={screen.id}><label className="flex min-h-14 cursor-pointer items-center gap-3 px-3 py-2"><input type="checkbox" checked={draft.screenIds.includes(screen.id)} onChange={() => toggle(screen.id)}/><span className="min-w-0"><span className="block truncate text-sm font-medium">{screen.name}</span><span className="block truncate text-xs text-neutral-500">{describe(screen)}</span></span></label></li>)}</ul>}
+        </div>
+        {actionError && <p role="alert" className="text-sm text-red-700">{actionError}</p>}
+        <div className="flex justify-end gap-2">
+          <button type="button" className={secondary} onClick={() => edit(null)}>Cancel</button>
+          <button type="submit" disabled={busy || !draft.name.trim()} className={primary}>{busy ? "Saving…" : draft.id ? "Save changes" : "Create group"}</button>
+        </div>
+      </form>
+    </Drawer>}
+
+    {removing && <ConfirmDialog tone="danger" title={`Delete ${removing.name}?`} description="Only the group is deleted. Its screens, campaigns and past rollouts are unchanged." confirmLabel="Delete group" onClose={() => setRemoving(null)} onConfirm={() => { const group = removing; setRemoving(null); void send({ id: group.id, delete: true }, `${group.name} deleted.`); }}/>}
   </div>;
 }

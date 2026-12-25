@@ -45,8 +45,8 @@ async function signIn(page: Page) {
   ]);
   expect(login.status()).toBe(200);
   await completeAdminMfa(page, email);
-  expect((await page.context().cookies()).some(cookie => cookie.name === "ooro_session" && cookie.httpOnly)).toBe(true);
   await expect(page).toHaveURL(/\/admin$/);
+  expect((await page.context().cookies()).some(cookie => cookie.name === "ooro_session" && cookie.httpOnly)).toBe(true);
 }
 
 test("Layout Studio UI saves a real draft and remains usable by keyboard on mobile", async ({ page }) => {
@@ -141,13 +141,13 @@ test("Admin live map renders configured attribution, handles blocked tiles, filt
   expect(tileRequests.length).toBeGreaterThan(0);
   expect(tileRequests.every(url => !url.includes("synthetic-provider-key"))).toBe(true);
 
-  for (const [field, value] of [["city", "Synthetic City"], ["status", "OFFLINE"], ["vehicleType", "AUTO"], ["campaign", "synthetic-campaign"], ["route", "synthetic-route"], ["depot", "synthetic-depot"]]) {
-    await page.getByLabel(field, { exact: true }).fill(value);
+  for (const [field, value] of [["City", "Synthetic City"], ["Connection status", "OFFLINE"], ["Vehicle type", "AUTO"], ["Vehicle", "SYNTHETIC-ONLY"], ["Campaign", "synthetic-campaign"]]) {
+    await page.getByLabel(field, { exact: true }).selectOption(value);
     await expect(page.locator(".leaflet-overlay-pane path.leaflet-interactive")).toHaveCount(1);
-    await page.getByLabel(field, { exact: true }).fill("no-match");
-    await expect(page.getByText("No screen has reported a valid location yet.")).toBeVisible();
-    await page.getByLabel(field, { exact: true }).fill(value);
   }
+  await page.getByLabel("Search screens").fill("no-match");
+  await expect(page.getByText("No screens match the current search and filters.")).toBeVisible();
+  await page.getByLabel("Search screens").fill("");
   await page.getByRole("button", { name: "Zoom in" }).click();
   await page.mouse.move(600, 380);
   await page.mouse.down();
@@ -164,7 +164,7 @@ test("Admin live map renders configured attribution, handles blocked tiles, filt
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   failApi = true;
   await page.reload();
-  await expect(page.locator("p[role='alert']")).toContainText("Synthetic map API failure");
+  await expect(page.getByRole("alert").filter({ hasText: "Synthetic map API failure" })).toBeVisible();
 });
 
 test("Google Maps JavaScript load failure keeps OORO screen records and marker data available", async ({ page }) => {
@@ -212,7 +212,7 @@ test("Google map adapter renders OORO backend markers and selection using the Ma
   await page.goto("/admin/map");
   await expect(page.locator("[data-google-map-stub='ready']")).toBeVisible();
   await page.getByRole("button", { name: "Synthetic Google marker" }).first().click();
-  await expect(page.getByText("SYNTHETIC-GOOGLE-MARKER")).toBeVisible();
+  await expect(page.getByTestId("screen-details").getByText("SYNTHETIC-GOOGLE-MARKER")).toBeVisible();
   await expect(page.getByText("12.971600, 77.594600")).toBeVisible();
   await expect(page.getByText("Google Maps branding and copyright attribution are rendered by the Maps JavaScript API within the map.")).toBeVisible();
 });

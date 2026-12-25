@@ -9,11 +9,9 @@ type Delivery = { manifestVersion?: number | null; bookingId: string; displayId:
 type Policy = { latitude: number; longitude: number; coverageMeters: number; radii: number[]; pricePaise: number };
 type Wallet = { policy: Policy; availablePaise: string; entries: { id: string; type: string; amountPaise: string; createdAt: string }[] };
 type Creative = { id: string; fileName: string; durationSeconds: number };
-type Reconciliation = { accountId: string; availablePaise: string; differencePaise: string; entries: Wallet["entries"]; orders: { id: string; createdAt: string; amountPaise: string }[] };
-type Workspace = { applications: Application[]; bookings: Booking[]; deliveries: Delivery[]; wallet?: Wallet; creatives?: Creative[] };
+type Workspace = { applications: Application[]; bookings: Booking[]; wallet?: Wallet; creatives?: Creative[] };
 
 const base = "/api/v1/smb/";
-const review = "/api/admin/v1/radius";
 const money = (p: string | number) => "₹" + (Number(p) / 100).toFixed(2);
 const date = (d: string) => new Date(d).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
 const card = "space-y-4 rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-800";
@@ -23,7 +21,7 @@ const button = "rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-whi
 async function api<T>(url: string, body?: object): Promise<T> {
   const res = await fetch(url, { cache: "no-store", ...(body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) });
   const result = await res.json().catch(() => null);
-  if (!res.ok || !result) throw new Error(result?.error?.message || (res.status === 403 ? "A verified business or authorized reviewer is required." : "Check your session and retry."));
+  if (!res.ok || !result) throw new Error(result?.error?.message || (res.status === 403 ? "A verified business is required." : "Check your session and retry."));
   return result.data;
 }
 
@@ -86,48 +84,35 @@ function Setup({ wallet, creatives, submit }: { wallet: Wallet; creatives: Creat
   </form>;
 }
 
-export function RadiusWorkspace({ admin = false }: { admin?: boolean }) {
+export function RadiusWorkspace() {
   const [data, setData] = useState<Workspace>();
-  const [ledger, setLedger] = useState<Reconciliation>();
   const [report, setReport] = useState<{ id: string; rows: Delivery[] }>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const load = useCallback(async () => {
-    if (admin) return api<Workspace>(review);
     const application = await api<Application | null>(base + "application");
-    const view: Workspace = { applications: application ? [application] : [], bookings: [], deliveries: [] };
+    const view: Workspace = { applications: application ? [application] : [], bookings: [] };
     if (application?.status === "APPROVED") {
       [view.wallet, view.bookings, view.creatives] = await Promise.all([api<Wallet>(base + "wallet"), api<Booking[]>(base + "bookings"), api<Creative[]>(base + "creatives")]);
     }
     return view;
-  }, [admin]);
+  }, []);
   const refresh = useCallback(async (action?: () => Promise<unknown>) => {
-    setBusy(true); setError(""); setReport(undefined); setLedger(undefined);
+    setBusy(true); setError(""); setReport(undefined);
     try { await action?.(); setData(await load()); }
     catch (e) { setData(undefined); setError(e instanceof Error ? e.message : "Request failed"); }
     finally { setBusy(false); }
   }, [load]);
   useEffect(() => { void refresh(); }, [refresh]);
-  const decisions = (kind: string, id: string, values: string[]) => <div className="flex flex-wrap gap-2">{values.map(status =>
-    <button type="button" className={button} key={status} onClick={() => refresh(() => api(review, { kind, id, status }))}>{status}</button>)}</div>;
   return <main className="mx-auto max-w-4xl space-y-5">
     <div className="flex items-center justify-between gap-3"><h1 className="text-2xl font-bold">Local radius campaigns</h1><button className={button} disabled={busy} onClick={() => refresh()}>Refresh</button></div>
     {busy && <p role="status">Loading…</p>}{error && <p role="alert">{error}</p>}
     {data && <fieldset disabled={busy} className="min-w-0 space-y-5">
-      {!admin && !data.applications.length && <form className={card} onSubmit={e => {
+      {!data.applications.length && <form className={card} onSubmit={e => {
         e.preventDefault(); const business = new FormData(e.currentTarget).get("business");
         void refresh(() => api(base + "application", { business }));
       }}><label>Local business name and address<input className={field} name="business" required minLength={2} maxLength={500}/></label><button className={button}>Apply for access</button></form>}
       {data.applications.map(a => <section key={a.accountId} className={card}><h2 className="font-semibold">{a.business} · {a.status}</h2>
-        {admin && decisions("business", a.accountId, ["APPROVED", "REJECTED", "SUSPENDED"])}
-        {admin && <button type="button" className="underline" onClick={() => refresh(async () =>
-          setLedger(await api<Reconciliation>(review + "?wallet=" + a.accountId)))}>Inspect wallet</button>}
-        {ledger?.accountId === a.accountId && <div>
-          <p>Available {money(ledger.availablePaise)} · Ledger difference {money(ledger.differencePaise)}</p>
-          {ledger.differencePaise !== "0" && <p role="alert">Review this balance before approving delivery.</p>}
-          {ledger.orders.map(o => <p key={o.id}>Awaiting capture · {money(o.amountPaise)} · {date(o.createdAt)}</p>)}
-          {ledger.entries.map(e => <p key={e.id}>{date(e.createdAt)} · {e.type} · {money(e.amountPaise)}</p>)}
-        </div>}
       </section>)}
       {data.wallet && <>
         <section className={card}><h2 className="text-xl font-semibold">Available {money(data.wallet.availablePaise)}</h2>
@@ -144,10 +129,9 @@ export function RadiusWorkspace({ admin = false }: { admin?: boolean }) {
         <h2 className="font-semibold">{b.status === "LIVE" ? Date.parse(b.endsAt) <= Date.now() ? "ENDED" : Date.parse(b.startsAt) > Date.now() ? "SCHEDULED" : "LIVE" : b.status} · {b.radiusMeters} m · {b.latitude}, {b.longitude}</h2>
         <p>{date(b.startsAt)} – {date(b.endsAt)} IST · {money(b.spentPaise)} spent of {money(b.budgetPaise)}</p>
         <p className="break-all">Campaign {b.id} · Creative {b.creativeId}</p>
-        {admin ? <><p>{data.applications.find(a => a.accountId === b.accountId)?.business ?? b.accountId}</p>{decisions("booking", b.id, ["LIVE", "PAUSED", "REJECTED"])}</> :
-          <button className={button} onClick={() => refresh(async () => setReport({ id: b.id, rows: await api<Delivery[]>(base+"report?bookingId="+b.id) }))}>View playback evidence</button>}
-        {(admin || report?.id === b.id) && <div className="break-all"><p>Up to 100 records. Playback does not measure people, scans or conversions.</p>
-          {(admin ? data.deliveries.filter(d => d.bookingId === b.id) : report?.rows ?? []).map(d => <p key={d.eventId || d.displayId+d.expiresAt}>{d.completedAt ? "Accepted play · "+date(d.completedAt)+" IST · "+money(d.pricePaise)+" · "+d.eventId : Date.parse(d.expiresAt) <= Date.now() ? "Permit expired" : "Funds reserved"}{d.manifestVersion != null && " · Manifest "+d.manifestVersion}{admin && " · Screen "+d.displayId}</p>)}</div>}
+        <button className={button} onClick={() => refresh(async () => setReport({ id: b.id, rows: await api<Delivery[]>(base+"report?bookingId="+b.id) }))}>View playback evidence</button>
+        {report?.id === b.id && <div className="break-all"><p>Up to 100 records. Playback does not measure people, scans or conversions.</p>
+          {report.rows.map(d => <p key={d.eventId || d.displayId+d.expiresAt}>{d.completedAt ? "Accepted play · "+date(d.completedAt)+" IST · "+money(d.pricePaise)+" · "+d.eventId : Date.parse(d.expiresAt) <= Date.now() ? "Permit expired" : "Funds reserved"}{d.manifestVersion != null && " · Manifest "+d.manifestVersion}</p>)}</div>}
       </section>)}
     </fieldset>}
   </main>;

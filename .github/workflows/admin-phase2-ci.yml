@@ -80,6 +80,17 @@ jobs:
         run: pnpm --filter @ooro/api exec node --test --import tsx ../../lib/auth/request-origin.test.ts
       - name: API integration and unit tests
         run: pnpm --filter @ooro/api test
+      - name: Admin library tests
+        run: pnpm --filter @ooro/api exec node --test --import tsx "../../lib/admin/*.test.ts" ../../lib/admin-map-provider.test.ts
+      - name: Radius, fleet and live layout integration tests
+        run: |
+          for file in radius delivery fleet-admin; do
+            OORO_DELIVERY_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/$file.integration.test.ts
+          done
+          PGPASSWORD=postgres psql -h 127.0.0.1 -p 55432 -U postgres -d ooro_test -c 'CREATE SCHEMA IF NOT EXISTS p0_ci'
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_test?schema=p0_ci" pnpm --filter @ooro/api exec prisma migrate deploy
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_test?schema=p0_ci" OORO_LIVE_LAYOUT_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/live-layout.integration.test.ts
+          DOCUMENT_STORAGE_DIR="$RUNNER_TEMP/documents" OORO_HIRING_INTEGRATION_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/hiring.integration.test.ts
       - name: DeviceOS service tests
         run: pnpm --filter @ooro/deviceos-api test
       - name: Driver pairing, shifts and access
@@ -120,3 +131,4 @@ jobs:
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_audit?schema=public" pnpm --filter @ooro/api exec prisma migrate deploy
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_audit?schema=public" OORO_INTEGRATION_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/operations.integration.test.ts
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_audit?schema=public" OORO_INTEGRATION_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/three-zone-layout.integration.test.ts
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_audit?schema=public" OORO_AUDIT_FILTER_INTEGRATION_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/audit-log.integration.test.ts

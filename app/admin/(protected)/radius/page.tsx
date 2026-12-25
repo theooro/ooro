@@ -1,2 +1,2 @@
-import { RadiusWorkspace } from "@/components/app/radius-workspace";
-export default function Page() { return <RadiusWorkspace admin />; }
+import { RadiusDashboard } from "@/components/admin/radius-dashboard";
+export default function Page() { return <RadiusDashboard />; }

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowRight, CheckCircle2, CircleAlert, MapPin, MonitorPlay, Radio, RefreshCw, Upload } from "lucide-react";
 import { PageHeader, SectionCard } from "@/components/app/app-ui";
-import { AdminSubnav, ConnectivityStatus, LiveCreativePreview, RelativeTime } from "@/components/admin/admin-ui";
+import { ConnectivityStatus, LiveCreativePreview, RelativeTime } from "@/components/admin/admin-ui";
 import { screenRepository } from "@/lib/admin/repositories";
 import type { Screen } from "@/lib/admin/types";
 type Proof = {id:string;campaignId:string;creativeId:string;displayId:string;playbackStartedAt:string;expectedDuration:number;actualDuration:number|null;status:string;invalidReason:string|null;display:{name:string}};
@@ -31,10 +31,10 @@ export function OperationsOverview({canViewFleet=true,canViewCampaigns=true,canS
   {label:'Needs attention',value:attention,detail:attention?'Review exceptions below':'No open alerts'},
  ];
  const actions=(canViewCampaigns||canSchedule)&&<div className="flex flex-wrap gap-2">{canViewCampaigns&&<Link href="/admin/creatives" className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-neutral-300 bg-white px-4 py-2.5 text-sm font-medium hover:border-neutral-500"><Upload size={15}/>Creative library</Link>}</div>;
- if(error)return <div className="space-y-7"><PageHeader title="Operations overview" description="Track screen availability, verified playback and reviews that need attention." action={actions}/>{canViewFleet&&<AdminSubnav/>}<div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-6 py-12 text-center text-red-950"><CircleAlert className="mx-auto text-red-700" size={30}/><h2 className="mt-4 text-lg font-semibold">Live operations data is unavailable</h2><p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-red-800">{error}</p><button type="button" className="mt-6 inline-flex min-h-11 items-center gap-2 rounded-xl bg-red-950 px-4 py-3 text-sm font-medium text-white" onClick={()=>void load()}><RefreshCw size={14}/>Retry dashboard</button></div></div>;
+ if(error)return <div className="space-y-7"><PageHeader title="Operations overview" description="Track screen availability, verified playback and reviews that need attention." action={actions}/><div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-6 py-12 text-center text-red-950"><CircleAlert className="mx-auto text-red-700" size={30}/><h2 className="mt-4 text-lg font-semibold">Live operations data is unavailable</h2><p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-red-800">{error}</p><button type="button" className="mt-6 inline-flex min-h-11 items-center gap-2 rounded-xl bg-red-950 px-4 py-3 text-sm font-medium text-white" onClick={()=>void load()}><RefreshCw size={14}/>Retry dashboard</button></div></div>;
  return <div className="space-y-7">
   <PageHeader title="Operations overview" description="Track screen availability, verified playback and reviews that need attention." action={actions}/>
-  {canViewFleet&&<AdminSubnav/>}
+  
   <section className="overflow-hidden rounded-2xl bg-[#0d0f0c] text-white shadow-sm">
    <div className="flex items-center justify-between gap-3 bg-[#15211d] px-5 py-3 text-white">
     <h2 className="text-sm font-semibold">Network snapshot</h2>
@@ -119,7 +119,6 @@ export function ProofReport() {
 
   return <div className="space-y-7 sm:space-y-8">
     <PageHeader eyebrow="Admin / Ad operations" title="Proof of play" description="See what each screen reported, when it played, and whether the creative completed successfully." />
-    <AdminSubnav />
     <SectionCard title="Filter playback records" description="Use one or more IDs, a time range, or a result. Filters run on the server before records load.">
       <form onSubmit={applyFilters} className="space-y-4">
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{fields.map(field => <label key={field.key} className="block text-sm font-medium text-neutral-200">{field.label}<input type="text" inputMode="text" autoComplete="off" placeholder={field.placeholder} className={input} value={filters[field.key] ?? ""} onChange={event => setFilters(current => ({ ...current, [field.key]: event.target.value }))}/></label>)}
@@ -136,26 +135,4 @@ export function ProofReport() {
       <div className="mt-4 flex flex-col gap-3 border-t border-neutral-200 pt-4 sm:flex-row sm:items-center sm:justify-between"><p className="text-xs text-neutral-500">Showing {total === 0 ? 0 : skip + 1}–{Math.min(skip + 50, total)} of {total.toLocaleString("en-IN")}</p><div className="flex items-center gap-2"><button type="button" disabled={!skip} onClick={() => setSkip(Math.max(0, skip - 50))} className="min-h-10 rounded-lg border border-neutral-300 px-3 text-sm disabled:opacity-40">Previous</button><button type="button" disabled={skip + 50 >= total} onClick={() => setSkip(skip + 50)} className="min-h-10 rounded-lg border border-neutral-300 px-3 text-sm disabled:opacity-40">Next</button></div></div>
     </SectionCard>}
   </div>;
-}
-type AuditSummary = { id: string; createdAt: string; action: string; entityType: string | null; entityId: string | null; actorRole: string | null };
-type AuditFilters = { category: string; from: string; to: string; actorId: string; entityId: string };
-const EMPTY_AUDIT_FILTERS: AuditFilters = { category: "", from: "", to: "", actorId: "", entityId: "" };
-export function AuditReport(){
- const [items,setItems]=useState<AuditSummary[]|null>(null),[skip,setSkip]=useState(0),[error,setError]=useState('');
- const [filterInput,setFilterInput]=useState<AuditFilters>(EMPTY_AUDIT_FILTERS),[filters,setFilters]=useState<AuditFilters>(EMPTY_AUDIT_FILTERS);
- useEffect(()=>{const controller=new AbortController();setItems(null);setError('');const query=new URLSearchParams({skip:String(skip)});if(filters.category)query.set('category',filters.category);if(filters.from)query.set('from',new Date(filters.from).toISOString());if(filters.to)query.set('to',new Date(filters.to).toISOString());if(filters.actorId)query.set('actorId',filters.actorId);if(filters.entityId)query.set('entityId',filters.entityId);void fetch(`/api/admin/audit-log?${query}`,{signal:controller.signal,cache:'no-store'}).then(async r=>{const p=await r.json();if(!r.ok)throw new Error(p.error?.message??'Unable to load audit events.');setItems(p.data as AuditSummary[]);}).catch(e=>{if(!controller.signal.aborted)setError(e instanceof Error?e.message:'Unable to load audit events.');});return()=>controller.abort();},[skip,filters]);
- function applyFilter(event:FormEvent<HTMLFormElement>){event.preventDefault();setSkip(0);setFilters({...filterInput,actorId:filterInput.actorId.trim(),entityId:filterInput.entityId.trim()});}
- function clearFilter(){setFilterInput(EMPTY_AUDIT_FILTERS);setFilters(EMPTY_AUDIT_FILTERS);setSkip(0);}
- const inputClass="mt-1.5 block min-h-11 w-full rounded-lg border border-neutral-300 px-3 text-sm font-normal outline-none focus:border-black focus:ring-2 focus:ring-black/10";
- return <div className="space-y-5"><PageHeader eyebrow="Admin / Operations" title="Audit log" description="A safe summary of operational changes. Sensitive request payloads and credentials are not shown."/>
-  <form onSubmit={applyFilter} className="grid gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-3">
-   <label className="text-sm font-medium">Category<select aria-label="Audit category" value={filterInput.category} onChange={event=>setFilterInput(current=>({...current,category:event.target.value}))} className={inputClass}><option value="">All categories</option><option value="CAMPAIGNS">Campaigns</option><option value="SCREENS">Screens</option><option value="PRICING">Pricing</option><option value="HIRING">Hiring</option><option value="PEOPLE">People and support</option><option value="DEVICEOS">DeviceOS</option><option value="ADMIN">Admin and layout</option><option value="OTHER">Other</option></select></label>
-   <label className="text-sm font-medium">From<input aria-label="Audit date from" type="datetime-local" value={filterInput.from} onChange={event=>setFilterInput(current=>({...current,from:event.target.value}))} className={inputClass}/></label>
-   <label className="text-sm font-medium">To<input aria-label="Audit date to" type="datetime-local" value={filterInput.to} onChange={event=>setFilterInput(current=>({...current,to:event.target.value}))} className={inputClass}/></label>
-   <label className="text-sm font-medium">Actor ID<input aria-label="Audit actor ID" autoComplete="off" value={filterInput.actorId} onChange={event=>setFilterInput(current=>({...current,actorId:event.target.value}))} placeholder="User UUID" className={inputClass}/></label>
-   <label className="text-sm font-medium">Target / entity ID<input aria-label="Audit target entity ID" autoComplete="off" value={filterInput.entityId} onChange={event=>setFilterInput(current=>({...current,entityId:event.target.value}))} placeholder="Entity ID" className={inputClass}/></label>
-   <div className="flex items-end gap-2"><button type="submit" className="min-h-11 flex-1 rounded-lg bg-black px-4 text-sm font-medium text-white">Apply filters</button><button type="button" onClick={clearFilter} disabled={!Object.values(filterInput).some(Boolean)&&!Object.values(filters).some(Boolean)} className="min-h-11 rounded-lg border border-neutral-300 px-4 text-sm disabled:opacity-50">Clear</button></div>
-  </form>
-  {error?<p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900">{error}</p>:!items?<p role="status">Loading audit log…</p>:<>{items.length?<ol aria-label="Audit events" className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">{items.map(item=><li key={item.id} className="px-4 py-4 sm:px-5"><p className="font-medium">{item.action}</p><p className="mt-1 text-sm text-neutral-600">{item.entityType??'System'}{item.entityId?` · …${item.entityId.slice(-8)}`:''}</p><p className="mt-1 text-xs text-neutral-500">{new Date(item.createdAt).toLocaleString()} · {item.actorRole??'Authorized operator'}</p></li>)}</ol>:<p className="rounded-xl border border-neutral-200 bg-white p-6 text-sm text-neutral-600">No audit events found.</p>}<nav aria-label="Audit log pages" className="flex items-center justify-between gap-3"><p className="text-xs text-neutral-500">Page {Math.floor(skip/50)+1} · {items.length} events shown</p><div className="flex gap-2"><button type="button" disabled={!skip} onClick={()=>setSkip(Math.max(0,skip-50))} className="min-h-11 rounded-lg border px-4 text-sm disabled:opacity-50">Previous</button><button type="button" disabled={items.length<50} onClick={()=>setSkip(skip+50)} className="min-h-11 rounded-lg border px-4 text-sm disabled:opacity-50">Next</button></div></nav></>}
- </div>;
 }

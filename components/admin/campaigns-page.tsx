@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ConfirmDialog, PageHeader, PrimaryButton, SectionCard, StatusBadge } from "@/components/app/app-ui";
-import { AdminSubnav } from "./admin-ui";
+
 import { campaignDeliveryStateLabel, campaignQuotaLabel } from "@/lib/campaign-delivery-presentation";
 
 type Campaign = { id: string; name: string; status: string; offlinePlaysPerDisplay?: number | null; unlimitedOfflineDelivery?: boolean; selectedScreens: number; creativeCount?: number; approvedCreativeCount?: number; pendingCreativeCount?: number; creative?: { name?: string; status?: string; asset?: { fileName?: string } | null } | null };
@@ -16,7 +16,6 @@ export function AdminCampaignsPage({ canManage = true }: { canManage?: boolean }
   async function archive() { if (!removing || busy) return; setBusy(true); setError(""); try { const response = await fetch(`/api/admin/campaigns/${removing.id}`, { method: "DELETE" }); const body = await response.json().catch(() => null); if (!response.ok) throw new Error(body?.error?.message || "Campaign could not be removed."); setItems(current => current.filter(item => item.id !== removing.id)); setNotice("Campaign removed from active campaigns. Delivery history is preserved."); setRemoving(null); } catch (caught) { setError(caught instanceof Error ? caught.message : "Campaign could not be removed."); } finally { setBusy(false); } }
   return <div className="space-y-7">
     <PageHeader eyebrow="Admin / Advertising" title="Campaign delivery" description="Create campaigns without date or daily-hour windows. Approved, funded campaigns deliver by state until paused, stopped, completed, or their authorized quota is exhausted." action={canManage ? <PrimaryButton href="/admin/campaigns/new">Create campaign</PrimaryButton> : undefined}/>
-    <AdminSubnav />
     <SectionCard title="How delivery works" description="Offline screens continue from their last accepted manifest until they next sync. A pause or stop reaches an offline screen only after connectivity returns.">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">{steps.map(([number, title, description]) => <div key={number} className="border border-neutral-200 bg-neutral-50 p-4"><span className="font-mono text-[10px] text-neutral-400">STEP {number}</span><p className="mt-2 text-sm font-medium">{title}</p><p className="mt-1 text-xs leading-5 text-neutral-500">{description}</p></div>)}</div>
       {canManage && <div className="mt-5 flex flex-wrap gap-3"><PrimaryButton href="/admin/campaigns/new">Create campaign</PrimaryButton><Link className="inline-flex items-center border border-neutral-300 px-4 py-2 text-sm font-medium hover:bg-neutral-50" href="/admin/creatives">Open Creative Library</Link></div>}

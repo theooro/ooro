@@ -145,8 +145,7 @@ test("fleet data is ownership scoped, location coordinates stay withheld, and re
   expect((await adminPage.request.get("/api/admin/map-tiles/0/0/0")).status()).toBe(502);
   expect((await adminPage.request.get("/api/admin/verifications")).status()).toBe(200);
   await adminPage.goto("/admin/network");
-  await adminPage.getByRole("button", { name: "vehicle", exact: true }).click();
-  await adminPage.getByLabel("Record").selectOption({ label: `QC-${suffix.slice(0, 8)}` });
+  await adminPage.getByRole("button", { name: `Edit QC-${suffix.slice(0, 8)}` }).click();
   await adminPage.getByLabel("Verified fleet").selectOption(orgId);
   const assignment = adminPage.waitForResponse(response => response.url().endsWith("/api/admin/network") && response.request().method() === "POST");
   await adminPage.getByRole("button", { name: "Save record" }).click();

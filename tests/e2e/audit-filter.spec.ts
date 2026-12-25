@@ -59,11 +59,12 @@ test("audit filters are keyboard accessible, responsive, redacted, and paginated
   await page.goto("/admin/logs");
   await expect(page.getByRole("heading", { name: "Audit log" })).toBeVisible();
 
-  const localDateTime = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  const localDateTime = (date: Date) => new Date(date.getTime() + 330 * 60_000).toISOString().slice(0, 16); // inputs are IST
   await page.getByLabel("Audit category").selectOption("HIRING");
   await page.getByLabel("Audit date from").fill(localDateTime(new Date(Date.now() - 2 * 60_000)));
   await page.getByLabel("Audit date to").fill(localDateTime(new Date(Date.now() + 60_000)));
-  await page.getByLabel("Audit actor ID").fill(actorId!);
+  await page.getByLabel("Audit actor", { exact: true }).selectOption(actorId!);
+  await page.getByText("Filter by record ID").click();
   await page.getByLabel("Audit target entity ID").fill(matchTarget);
   const matchResponse = page.waitForResponse(response => response.url().includes("/api/admin/audit-log?") && response.status() === 200);
   await page.getByRole("button", { name: "Apply filters" }).focus();
@@ -71,16 +72,20 @@ test("audit filters are keyboard accessible, responsive, redacted, and paginated
   const filtered = await matchResponse;
   const safeBody = await filtered.json();
   expect(safeBody.data).toHaveLength(1);
-  expect(Object.keys(safeBody.data[0]).sort()).toEqual(["action", "actorRole", "createdAt", "entityId", "entityType", "id"]);
+  expect(Object.keys(safeBody.data[0]).sort()).toEqual(["action", "actorId", "actorName", "actorRole", "createdAt", "entityId", "entityName", "entityType", "id", "label"]);
   expect(JSON.stringify(safeBody)).not.toContain("private-audit-fixture@example.test");
   expect(JSON.stringify(safeBody)).not.toContain("private-resume-payload");
   expect(JSON.stringify(safeBody)).not.toContain("synthetic-private-request");
-  await expect(page.getByText(`AUDIT_BROWSER_MATCH_${suffix}`)).toBeVisible();
+  await page.getByRole("button", { name: /^Details: Audit browser match/ }).click();
+  await expect(page.getByRole("dialog").getByText(`AUDIT_BROWSER_MATCH_${suffix}`)).toBeVisible();
+  await expect(page.getByRole("dialog")).toContainText("[redacted]");
+  await expect(page.getByRole("dialog")).not.toContainText("private-resume-payload");
+  await page.getByRole("button", { name: "Close" }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   await page.getByLabel("Audit date from").fill("");
   await page.getByLabel("Audit date to").fill("");
-  await page.getByLabel("Audit actor ID").fill("");
+  await page.getByLabel("Audit actor", { exact: true }).selectOption("");
   await page.getByLabel("Audit target entity ID").fill(pageTarget);
   const firstPageResponse = page.waitForResponse(response => response.url().includes("/api/admin/audit-log?") && response.status() === 200);
   await page.getByRole("button", { name: "Apply filters" }).click();
@@ -88,7 +93,9 @@ test("audit filters are keyboard accessible, responsive, redacted, and paginated
   await expect(page.getByText("Page 1 · 50 events shown")).toBeVisible();
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await expect(page.getByText("Page 2 · 1 events shown")).toBeVisible();
-  await expect(page.getByText(pageTwoAction!)).toBeVisible();
+  await page.getByRole("button", { name: /^Details: / }).click();
+  await expect(page.getByRole("dialog").getByText(pageTwoAction!)).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).click();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole("heading", { name: "Audit log" })).toBeVisible();

@@ -17,6 +17,8 @@ const bundled = await build({
   jsx: 'automatic',
   define: {
     'process.env.NODE_ENV': '"test"',
+    // app-ui imports next/link, which reads other process.env keys at load.
+    'process.env': '{}',
     'process.env.__NEXT_IMAGE_OPTS': JSON.stringify(imageConfigDefault),
   },
 });
@@ -35,7 +37,7 @@ const campaignPreviewBundle = await build({
 });
 const code = bundled.outputFiles[0].contents;
 const campaignPreviewCode = campaignPreviewBundle.outputFiles[0].contents;
-const css = (await postcss([tailwindcss({ content: ['components/admin/layout-studio.tsx', 'components/admin/layout-widget-preview.tsx', 'components/admin/creative-fit-preview.tsx', 'components/consumer/branded-qr-offer-card.tsx', 'tests/fixtures/layout-studio-entry.tsx', 'tests/fixtures/campaign-layout-preview-entry.tsx'] })]).process('@tailwind base; @tailwind components; @tailwind utilities;', { from: undefined })).css;
+const css = (await postcss([tailwindcss({ content: ['components/admin/layout-studio.tsx', 'components/admin/layout-overview.tsx', 'components/admin/layout-thumbnail.tsx', 'components/admin/layout-delivery-control.tsx', 'components/app/app-ui.tsx', 'components/admin/layout-widget-preview.tsx', 'components/admin/creative-fit-preview.tsx', 'components/consumer/branded-qr-offer-card.tsx', 'tests/fixtures/layout-studio-entry.tsx', 'tests/fixtures/campaign-layout-preview-entry.tsx'] })]).process('@tailwind base; @tailwind components; @tailwind utilities;', { from: undefined })).css;
 const server = createServer((request, response) => {
   if (request.url === '/style.css') { response.setHeader('Content-Type', 'text/css'); response.end(css); }
   else if (request.url === '/bundle.js') { response.setHeader('Content-Type', 'application/javascript'); response.end(code); }

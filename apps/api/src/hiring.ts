@@ -151,7 +151,7 @@ export function registerHiringRoutes(app: FastifyInstance) {
 
   app.get('/api/admin/hiring/jobs', async (request, reply) => {
     await requirePermission(request, 'admin:read')
-    const jobs = await prisma.hiringJob.findMany({ orderBy: { updatedAt: 'desc' }, select: { id: true, slug: true, title: true, location: true, employmentType: true, department: true, status: true, publishedAt: true, createdAt: true, updatedAt: true } })
+    const jobs = await prisma.hiringJob.findMany({ orderBy: { updatedAt: 'desc' }, select: { id: true, slug: true, title: true, location: true, employmentType: true, department: true, status: true, publishedAt: true, createdAt: true, updatedAt: true, _count: { select: { applications: true } } } })
     return reply.send(response(request, { jobs }))
   })
 

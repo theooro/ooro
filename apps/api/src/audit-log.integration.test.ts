@@ -50,10 +50,38 @@ test('audit summaries support validated category, date, actor and target filters
     assert.ok(other.json().data.some((item: { action: string }) => item.action === 'FILTER_OTHER'))
 
     const safeSummary = (await call(`/api/admin/audit-log?entityId=${targetId}`)).json().data.find((item: { action: string }) => item.action === 'FILTER_CAMPAIGN')
-    assert.deepEqual(Object.keys(safeSummary).sort(), ['action', 'actorRole', 'createdAt', 'entityId', 'entityType', 'id'])
+    assert.deepEqual(Object.keys(safeSummary).sort(), ['action', 'actorId', 'actorName', 'actorRole', 'createdAt', 'entityId', 'entityName', 'entityType', 'id', 'label'])
     assert.equal(JSON.stringify(safeSummary).includes('must-never-leave-storage'), false)
     assert.equal(JSON.stringify(safeSummary).includes('synthetic-private-content'), false)
     assert.equal(JSON.stringify(safeSummary).includes('private-request-reference'), false)
+
+    // Readable search, human names, redacted detail; records stay unchanged.
+    await prisma.user.update({ where: { id: admin.id }, data: { name: 'Synthetic Auditor' } })
+    const job = await prisma.hiringJob.create({ data: { id: targetId, slug: `audit-${suffix}`, title: `Synthetic Role ${suffix}`, location: 'Test', employmentType: 'Test', department: 'Test', summary: 'Synthetic', description: 'Synthetic', createdById: admin.id, updatedById: admin.id } })
+    try {
+      const searched = (await call(`/api/admin/audit-log?entityId=${targetId}&search=${encodeURIComponent('filter hiring admin')}`)).json().data
+      assert.deepEqual(searched.map((item: { label: string }) => item.label), ['Filter hiring admin'])
+      assert.equal(searched[0].actorName, 'Synthetic Auditor')
+      assert.equal(searched[0].entityName, job.title)
+      assert.deepEqual((await call('/api/admin/audit-log?search=zzzz-no-such-event')).json().data, [])
+
+      const outsider = await prisma.user.create({ data: { phone: `audit-driver-${suffix}`, name: 'Synthetic Driver Actor', role: 'DRIVER', accountStatus: 'ACTIVE' } })
+      await prisma.auditLog.create({ data: { actorId: outsider.id, actorRole: 'DRIVER', action: 'DRIVER_SHIFT_STARTED', entityType: 'Display', entityId: randomUUID() } })
+      const options = (await call(`/api/admin/audit-log/options?entity=${suffix}`)).json().data
+      assert.ok(options.actors.some((actor: { id: string; name: string }) => actor.id === admin.id && actor.name === 'Synthetic Auditor'))
+      assert.equal(options.actors.some((actor: { id: string }) => actor.id === outsider.id), false, 'only staff are offered as actors')
+      assert.deepEqual(options.entities.filter((entity: { id: string }) => entity.id === targetId), [{ id: targetId, type: 'HiringJob', name: job.title }])
+
+      const source = await prisma.auditLog.findFirstOrThrow({ where: { action: 'FILTER_CAMPAIGN', entityId: targetId } })
+      const detail = await call(`/api/admin/audit-log/${source.id}`)
+      assert.equal(detail.statusCode, 200, detail.body)
+      assert.equal(detail.json().data.action, 'FILTER_CAMPAIGN')
+      assert.equal(detail.json().data.before.password, '[redacted]')
+      for (const secret of ['must-never-leave-storage', 'synthetic-private-content', 'private-request-reference']) assert.equal(detail.body.includes(secret), false)
+      assert.deepEqual((await prisma.auditLog.findUniqueOrThrow({ where: { id: source.id } })).before, { password: 'must-never-leave-storage' })
+      for (const url of ['/api/admin/audit-log/options', `/api/admin/audit-log/${source.id}`]) assert.equal((await app.inject({ method: 'GET', url })).statusCode, 401)
+      assert.equal((await call(`/api/admin/audit-log/${randomUUID()}`)).statusCode, 404)
+    } finally { await prisma.hiringJob.delete({ where: { id: job.id } }) }
 
     for (const query of [
       '?category=NOT_A_CATEGORY',
@@ -79,7 +107,7 @@ test('audit summaries support validated category, date, actor and target filters
     const finance = await prisma.user.create({ data: { phone: `audit-filter-finance-${suffix}`, role: 'FINANCE', accountStatus: 'ACTIVE' } })
     financeId = finance.id
     const financeToken = (await issueTokens(finance.id, finance.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
-    assert.equal((await call(`/api/admin/audit-log?category=HIRING&actorId=${admin.id}`, { authorization: `Bearer ${financeToken}` })).statusCode, 403)
+    for (const url of [`/api/admin/audit-log?category=HIRING&actorId=${admin.id}`, '/api/admin/audit-log/options', `/api/admin/audit-log/${randomUUID()}`]) assert.equal((await call(url, { authorization: `Bearer ${financeToken}` })).statusCode, 403)
     const unauthenticated = await call(`/api/admin/audit-log?category=HIRING&actorId=${admin.id}`, {})
     assert.equal(unauthenticated.statusCode, 401)
   } finally {

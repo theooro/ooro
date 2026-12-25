@@ -1,4 +1,4 @@
-import type { ConnectivityStatus, DeviceHeartbeat, DeviceHealth, HealthIssue, HealthSeverity } from "./types";
+import type { ConnectivityStatus, DeviceHeartbeat, DeviceHealth, HealthIssue, HealthSeverity, PlayerStatus, Screen } from "./types";
 
 export const HEALTH_CONFIG = { onlineThresholdSeconds: 90, offlineThresholdSeconds: 300, storageLowPercent: 20, storageCriticalPercent: 10 } as const;
 
@@ -11,7 +11,7 @@ export function getDeviceConnectivity(lastHeartbeat: string | undefined, now = D
 }
 
 export function getStorageHealth(free?: number, total?: number): DeviceHealth["storageHealth"] {
-  if (!free || !total || total <= 0) return "UNKNOWN";
+  if (free === undefined || !total || total <= 0) return "UNKNOWN";
   const percent = (free / total) * 100;
   if (percent < HEALTH_CONFIG.storageCriticalPercent) return "CRITICAL";
   if (percent < HEALTH_CONFIG.storageLowPercent) return "LOW";
@@ -37,6 +37,41 @@ export function deriveHealth(heartbeat?: DeviceHeartbeat, now = Date.now()): Dev
   return { ...heartbeat, connectivity, storageHealth, issues };
 }
 
-export function fleetHealth(health: DeviceHealth[]) {
-  return { healthy: health.filter(item => item.issues.every(issue => issue.severity === "INFO" || issue.severity === "HEALTHY")).length, needsAttention: health.filter(item => item.issues.some(issue => issue.severity === "WARNING")).length, offline: health.filter(item => item.connectivity === "OFFLINE").length, lowStorage: health.filter(item => item.storageHealth === "LOW" || item.storageHealth === "CRITICAL").length, outdatedApp: 0, manifestIssues: health.filter(item => item.manifestVersion === undefined).length, kioskIssues: health.filter(item => item.kioskActive === false || item.deviceOwner === false).length };
+export type FleetStatus = "HEALTHY" | "ATTENTION" | "CRITICAL" | "NEVER_CONNECTED";
+export interface FleetRow { screen: Screen; status: FleetStatus; connectivity: ConnectivityStatus; storageHealth: DeviceHealth["storageHealth"]; issues: HealthIssue[]; freeBytes?: number; totalBytes?: number }
+
+const bytes = (value: unknown) => value === null || value === undefined || value === "" ? undefined : Number(value);
+
+/** One monitoring row per screen, built from the fleet list so no screen can drop out. */
+export function fleetRow(screen: Screen, now = Date.now()): FleetRow {
+  const freeBytes = bytes(screen.diagnostics?.storageFreeBytes);
+  const totalBytes = bytes(screen.diagnostics?.storageTotalBytes);
+  if (!screen.lastHeartbeatAt) {
+    const detail = screen.pairingStatus === "PAIRED" ? "Paired, but no heartbeat has been received." : "Not paired, so no heartbeat has been received.";
+    return { screen, status: "NEVER_CONNECTED", connectivity: "NEVER_CONNECTED", storageHealth: "UNKNOWN", issues: [issue("NEVER_CONNECTED", "Never connected", "WARNING", detail)] };
+  }
+  const playerState = screen.diagnostics?.playerState ?? screen.playbackState ?? "READY";
+  const health = deriveHealth({
+    id: screen.screenId, screenId: screen.screenId, deviceId: screen.deviceId, timestamp: screen.lastHeartbeatAt,
+    connectivity: screen.connectivity, appVersion: screen.appVersion ?? "", androidVersion: "", manufacturer: "", model: "",
+    networkType: "UNKNOWN", networkConnected: screen.diagnostics?.networkConnected ?? false,
+    freeStorageBytes: freeBytes, totalStorageBytes: totalBytes,
+    manifestVersion: screen.manifestVersion ?? screen.diagnostics?.manifestVersion ?? undefined,
+    playerState: (playerState === "FAILED" ? "ERROR" : playerState) as PlayerStatus,
+  }, now)!;
+  const status = health.issues.some(item => item.severity === "CRITICAL") ? "CRITICAL" : health.issues.some(item => item.severity === "WARNING") ? "ATTENTION" : "HEALTHY";
+  return { screen, status, connectivity: health.connectivity, storageHealth: health.storageHealth, issues: health.issues, freeBytes, totalBytes };
+}
+
+export function summarizeFleet(rows: FleetRow[]) {
+  const connectivity = (value: ConnectivityStatus) => rows.filter(row => row.connectivity === value).length;
+  return { total: rows.length, online: connectivity("ONLINE"), offline: connectivity("OFFLINE"), stale: connectivity("STALE"), neverConnected: connectivity("NEVER_CONNECTED"), critical: rows.filter(row => row.status === "CRITICAL").length, attention: rows.filter(row => row.status === "ATTENTION").length };
+}
+
+/** Labels a build only when its version name says so; a plain version proves nothing about signing. */
+export function buildLabel(version?: string | null) {
+  if (!version) return null;
+  if (/debug/i.test(version)) return "Debug build";
+  if (/staging/i.test(version)) return "Staging build";
+  return /-(rc|alpha|beta|dev|snapshot)\b/i.test(version) ? "Pre-release" : null;
 }

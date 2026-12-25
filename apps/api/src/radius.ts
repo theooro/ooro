@@ -198,6 +198,75 @@ async function eligible(
   return { shift, point, creative: await asset(tx, b) }
 }
 const serial = { isolationLevel: 'Serializable' as const }
+// Read-only additions for the admin dashboard. Totals are aggregated in the database
+// because the booking and permit lists are capped at the latest 100 records.
+async function overview(bookings: RadiusBooking[]) {
+  const now = new Date()
+  const current = { gt: now }
+  const ids = bookings.map((b) => b.id)
+  const count = (where: Prisma.RadiusBookingWhereInput) => prisma.radiusBooking.count({ where })
+  const [active, scheduled, paused, completed, pending, expired, rejected, total, money,
+    applications, pendingApplications, played, held, organizations, creatives, radiusCapable, online] = await Promise.all([
+    count({ status: 'LIVE', startsAt: { lte: now }, endsAt: current }),
+    count({ status: 'LIVE', startsAt: current, endsAt: current }),
+    count({ status: 'PAUSED', endsAt: current }),
+    count({ status: { in: ['LIVE', 'PAUSED'] }, endsAt: { lte: now } }),
+    count({ status: 'PENDING', endsAt: current }),
+    count({ status: 'PENDING', endsAt: { lte: now } }),
+    count({ status: 'REJECTED' }),
+    count({}),
+    prisma.radiusBooking.aggregate({ where: { status: { in: ['LIVE', 'PAUSED'] } }, _sum: { budgetPaise: true, spentPaise: true } }),
+    prisma.smbApplication.count(),
+    prisma.smbApplication.count({ where: { status: 'PENDING' } }),
+    prisma.radiusPermit.groupBy({
+      by: ['bookingId', 'displayId'], where: { bookingId: { in: ids }, completedAt: { not: null } },
+      _count: { _all: true }, _sum: { pricePaise: true }, _max: { completedAt: true },
+    }),
+    prisma.radiusPermit.groupBy({
+      by: ['bookingId'], where: { bookingId: { in: ids }, eventId: null, expiresAt: current }, _sum: { pricePaise: true },
+    }),
+    prisma.organization.findMany({
+      where: { id: { in: [...new Set(bookings.map((b) => b.organizationId))] } }, select: { id: true, name: true },
+    }),
+    prisma.creativeSubmission.findMany({
+      where: { id: { in: [...new Set(bookings.map((b) => b.creativeId))] } },
+      select: { id: true, fileName: true, status: true, durationSeconds: true },
+    }),
+    prisma.display.count({ where: { tags: { has: 'radius-v1' } } }),
+    prisma.display.count({ where: { tags: { has: 'radius-v1' }, lastHeartbeatAt: { gte: new Date(+now - 90000) } } }),
+  ])
+  const proof = ids.flatMap((bookingId) => {
+    const rows = played.filter((row) => row.bookingId === bookingId)
+    const reservedPaise = BigInt(held.find((row) => row.bookingId === bookingId)?._sum.pricePaise ?? 0)
+    if (!rows.length && !reservedPaise) return []
+    return [{
+      bookingId,
+      plays: rows.reduce((sum, row) => sum + row._count._all, 0),
+      chargedPaise: rows.reduce((sum, row) => sum + BigInt(row._sum.pricePaise ?? 0), 0n),
+      screens: rows.length,
+      lastCompletedAt: rows.reduce<Date | null>((last, row) =>
+        row._max.completedAt && (!last || row._max.completedAt > last) ? row._max.completedAt : last, null),
+      reservedPaise,
+    }]
+  })
+  let rules = null
+  try {
+    const { version, latitude, longitude, coverageMeters, radii, pricePaise } = policy()
+    rules = { version, latitude, longitude, coverageMeters, radii, pricePaise }
+  } catch {
+    // Reported to the reviewer as radius delivery being disabled.
+  }
+  return {
+    policy: rules,
+    counts: { active, scheduled, paused, completed, pending, expired, rejected },
+    totals: {
+      bookings: total, applications, pendingApplications,
+      budgetPaise: money._sum.budgetPaise ?? 0n, spentPaise: money._sum.spentPaise ?? 0n,
+    },
+    screens: { radiusCapable, online },
+    proof, organizations, creatives,
+  }
+}
 export function registerRadius(app: FastifyInstance) {
   const base = '/api/v1/smb'
   app.post(base + '/application', async (r) => {
@@ -244,6 +313,10 @@ export function registerRadius(app: FastifyInstance) {
           differencePaise: (account?.cachedBalancePaise ?? 0n) - (total?._sum.amountPaise ?? 0n), entries, orders }
       }, { isolationLevel: 'RepeatableRead' }))
     }
+    const bookings = await prisma.radiusBooking.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    })
     return reply(r, {
       deliveries: await prisma.radiusPermit.findMany({
         select: { bookingId: true, manifestVersion: true, displayId: true, eventId: true, issuedAt: true, expiresAt: true, completedAt: true, receivedAt: true, pricePaise: true },
@@ -253,10 +326,8 @@ export function registerRadius(app: FastifyInstance) {
         orderBy: { updatedAt: 'desc' },
         take: 100,
       }),
-      bookings: await prisma.radiusBooking.findMany({
-        orderBy: { createdAt: 'desc' },
-        take: 100,
-      }),
+      bookings,
+      ...await overview(bookings),
     })
   })
   app.post('/api/admin/v1/radius', async (r) => {

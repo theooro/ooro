@@ -37,6 +37,28 @@ export function matchingLayoutCreatives(catalog: LayoutCatalog, zone: LayoutZone
   return catalog.creatives.filter(creative => creativeTypeMatchesWidget(zone.type, creative.type) && (zone.type === 'SPONSORED_AD' ? creative.campaign.deliverySlot === 'SPONSORED' : creative.campaign.deliverySlot !== 'SPONSORED'))
 }
 
+type Geometry = LayoutZone['geometry']
+export type LayoutAlignment = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom'
+export function alignLayoutZoneGeometry(geometry: Geometry, to: LayoutAlignment): Geometry {
+  const round = (value: number) => Math.round(Math.max(0, value) * 1000) / 1000
+  const x = { left: 0, center: (1 - geometry.width) / 2, right: 1 - geometry.width }
+  const y = { top: 0, middle: (1 - geometry.height) / 2, bottom: 1 - geometry.height }
+  return to in x ? { ...geometry, x: round(x[to as keyof typeof x]) } : { ...geometry, y: round(y[to as keyof typeof y]) }
+}
+
+export type LayoutAssignmentRow = { state: string; assignedAt: string; revision: { revision: number }; compatibility: { status?: string } }
+export type ScreenDeliveryState = 'INCOMPATIBLE' | 'READY' | 'PENDING' | 'APPLIED' | 'FAILED' | 'ROLLED_BACK' | 'REPLACED'
+
+/** `history` is one screen's assignments of one layout. Connectivity is reported separately. */
+export function screenDeliveryState(unmet: Array<{ code: string }>, history: LayoutAssignmentRow[]): ScreenDeliveryState {
+  const rows = [...history].sort((a, b) => b.assignedAt.localeCompare(a.assignedAt))
+  const active = rows.find(row => row.state === 'ACTIVE')
+  if (!active) return unmet.length ? 'INCOMPATIBLE' : rows.length ? 'REPLACED' : 'READY'
+  if (active.compatibility.status === 'FAILED') return 'FAILED'
+  if (active.compatibility.status !== 'APPLIED') return 'PENDING'
+  return rows.some(row => row.revision.revision > active.revision.revision) ? 'ROLLED_BACK' : 'APPLIED'
+}
+
 /** Keep a failed/non-JSON upstream response distinct from an empty catalog. */
 export async function readLayoutResponse<T>(response: Response): Promise<{ data: T; requestId?: string }> {
   const payload = await response.json().catch(() => null)

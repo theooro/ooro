@@ -41,9 +41,12 @@ export type PublicAdminMapProvider = {
   attribution?: string;
   license?: string;
   message?: string;
+  /** Environment variable names only. Values never leave the server. */
+  missing?: string[];
+  invalid?: string[];
 };
 
-const publicFallbackMessage = "Approved map tiles are not configured. Screen records remain available below.";
+const publicFallbackMessage = "No approved map provider is configured. Screen records remain available below.";
 const allowedPlaceholders = new Set(["z", "x", "y", "API_KEY"]);
 
 export function readAdminMapProvider(env: Record<string, string | undefined> = process.env): AdminMapProvider | null {
@@ -89,8 +92,36 @@ export function readAdminMapProvider(env: Record<string, string | undefined> = p
   return { approved: true, providerType: "raster", delivery: isOsmHost ? "DIRECT_OSM" : "SERVER_PROXY", urlTemplate, apiKey, authHeader: rawHeaderName ? { name: rawHeaderName as "authorization" | "x-api-key" | "x-access-token", value: rawHeaderValue } : null, attribution, license };
 }
 
-export function publicAdminMapProvider(provider: AdminMapProvider | null): PublicAdminMapProvider {
-  if (!provider) return { configured: false, message: publicFallbackMessage };
+export function adminMapProviderProblems(env: Record<string, string | undefined> = process.env): { missing: string[]; invalid: string[] } {
+  const names = adminMapProviderEnvironment;
+  const value = (name: string) => env[name]?.trim() ?? "";
+  const missing: string[] = [];
+  const invalid: string[] = [];
+  if (!value(names.approved)) missing.push(names.approved);
+  else if (env[names.approved] !== "true") invalid.push(names.approved);
+
+  const type = value(names.providerType).toLowerCase();
+  // With nothing raster-specific set, point the operator at the recommended Google provider.
+  const google = type === "google-maps-js" || (!type && !value(names.urlTemplate));
+  if (google) {
+    if (!type) missing.push(names.providerType);
+    if (!value(names.googleBrowserKey)) missing.push(names.googleBrowserKey);
+    else if (value(names.googleBrowserKey).length > 256 || /\s/.test(value(names.googleBrowserKey))) invalid.push(names.googleBrowserKey);
+    if (value(names.googleMapId) && !/^[A-Za-z0-9_-]{1,256}$/.test(value(names.googleMapId))) invalid.push(names.googleMapId);
+  } else if (type && type !== "raster") {
+    invalid.push(names.providerType);
+  } else {
+    missing.push(...[names.urlTemplate, names.attribution, names.license].filter(name => !value(name)));
+    if (value(names.urlTemplate).includes("{API_KEY}") && !value(names.apiKey)) missing.push(names.apiKey);
+    // Everything required is present but still rejected: the URL or auth header combination is unsafe.
+    if (!missing.length && !invalid.length && !readAdminMapProvider(env))
+      invalid.push(value(names.authHeaderName) || value(names.authHeaderValue) ? names.authHeaderName : names.urlTemplate);
+  }
+  return { missing, invalid };
+}
+
+export function publicAdminMapProvider(provider: AdminMapProvider | null, env: Record<string, string | undefined> = process.env): PublicAdminMapProvider {
+  if (!provider) return { configured: false, message: publicFallbackMessage, ...adminMapProviderProblems(env) };
   if (provider.delivery === "GOOGLE_MAPS_JS") {
     return {
       configured: true,
