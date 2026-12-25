@@ -209,6 +209,14 @@ test(
     const dimAudit = await db.auditLog.findFirst({ where: { action: 'TEMPORARY_DIM_QUEUED', entityId: dimCommand.displayId } })
     assert.equal(dimAudit?.actorRole, 'DRIVER')
     assert.equal((dimAudit?.after as { commandId?: string } | null)?.commandId, dimCommand.id)
+    const dimDetail = dimAudit?.after as Record<string, unknown>
+    assert.equal(dimDetail.vehicleId, shift.vehicleId)
+    assert.equal(dimDetail.reductionPercent, 10)
+    assert.equal(dimDetail.minimumPercent, 40)
+    // Neither an unassigned driver nor a screen credential can dim this screen.
+    await call(second.token, '/api/v1/driver/dim', { shiftId: shift.id }, 409)
+    await call(device, '/api/v1/driver/dim', { shiftId: shift.id }, 401)
+    assert.equal(await db.displayCommand.count({ where: { displayId: dimCommand.displayId, commandType: 'TEMPORARY_DIM' } }), 1)
     await call(first.token, '/api/v1/driver/dim', { shiftId: shift.id }, 429)
     const ride = await call(first.token, '/api/v1/driver/rides', {
       shiftId: shift.id,
@@ -238,6 +246,11 @@ test(
     assert.ok(!JSON.stringify(summary).includes('driverId'))
     const polls = await Promise.all([1,2].map(() => call(device, '/api/device/commands')))
     assert.equal(polls.flat().filter(c => c.id === dimCommand.id).length, 1)
+    for (let n = 0; n < 2; n++)
+      await call(device, '/api/device/commands/' + queued.id + '/ack', { status: 'SUCCEEDED' })
+    const outcomes = await db.auditLog.findMany({ where: { action: 'BRIGHTNESS_ACKNOWLEDGED', entityId: dimCommand.displayId } })
+    assert.equal(outcomes.length, 1)
+    assert.deepEqual(outcomes[0]!.after, { commandId: queued.id, commandType: 'WINDOW_SCHEDULE' })
     await db.driverPermissionGrant.updateMany({
       where: { driverId: first.driverId },
       data: { revokedAt: new Date() },

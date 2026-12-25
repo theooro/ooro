@@ -628,7 +628,14 @@ export function registerAssignments(app: FastifyInstance) {
               action: 'TEMPORARY_DIM_QUEUED',
               entityType: 'Display',
               entityId: displayId,
-              after: { commandId: command.id, shiftId },
+              after: {
+                commandId: command.id,
+                shiftId,
+                vehicleId: s.vehicleId,
+                reductionPercent: 10,
+                minimumPercent,
+                expiresAt: command.expiresAt,
+              },
               requestId: r.id,
             },
           })

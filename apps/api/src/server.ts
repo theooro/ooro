@@ -1548,6 +1548,9 @@ app.post('/api/device/commands/:commandId/ack', async (request, reply) => {
     const [acknowledged] = await tx.displayCommand.updateManyAndReturn({ where: { id: commandId, displayId: display.id, status: command.status,
       OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, data: { status: nextStatus, acknowledgedAt: new Date(), failedAt: nextStatus === 'FAILED' ? new Date() : undefined, error: safeCommandError(input.errorMessage) } })
     if (!acknowledged) throw new ApiError('COMMAND_STATE_CONFLICT', 'Command changed before acknowledgement', 409)
+    if (['TEMPORARY_DIM', 'WINDOW_SCHEDULE'].includes(command.commandType) && ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus)) {
+      await tx.auditLog.create({ data: { actorId: null, actorRole: 'DEVICE', action: `BRIGHTNESS_${nextStatus}`, entityType: 'Display', entityId: display.id, after: { commandId, commandType: command.commandType }, requestId: request.id } })
+    }
     if (command.commandType === 'UNPAIR' && input.status === 'SUCCEEDED') {
       const deleteAfterUnpair = Boolean(command.payload && typeof command.payload === 'object' && 'deleteAfterUnpair' in command.payload && command.payload.deleteAfterUnpair === true)
       await tx.display.update({ where: { id: display.id }, data: { deviceTokenHash: null, state: deleteAfterUnpair ? 'DELETED' : 'UNPAIRED', pairingStatus: 'UNPAIRED', pairedAt: null } })
