@@ -1,5 +1,7 @@
 # Product and engineering scope
 
+Product scope documents are held privately; this file carries the engineering requirements and records what the code does. Scope is expected to change. P0 is the initial live rollout, P1 the next release, P2 later or conditional.
+
 Status values: **IMPLEMENTED** (code present; not a claim of live or hardware verification), **PARTIALLY IMPLEMENTED**, **PLANNED**, **BLOCKED**.
 
 Brand direction: deep black and titanium neutrals with neon yellow as a sparing signal; direct and operational. All essential controls must be keyboard reachable with visible focus, readable contrast, and loading, empty, error and reduced-motion states.
@@ -49,7 +51,8 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 - **Core:** pairing and recovery, manifest sync, verified cache, offline playback, proof-of-play, kiosk, layouts.
 - **Rules:** offline delivery only within server grants; never widen a lease on the device.
 - **Limitations:** hardware performance, thermal behaviour and release signing are not accepted.
-- **Planned:** temporary dimming.
+- **Brightness:** admin window schedule per screen and driver temporary dim exist, audited from request to device outcome. They change the Android window only; physical panel control, including on H616, is untested. A schedule command expires after 15 minutes if the screen does not collect it. Passenger dim requests are recorded but nothing acts on them. Device group policy is not built.
+- **Live layout:** Standard V3 preset only, to at most 200 screens or vehicles per request, off unless `OORO_LIVE_LAYOUTS_ENABLED=true`. Turning the flag off stops new assignments, not delivery of existing ones. Custom layouts and scheduled publication are not built.
 
 ## 9. DeviceOS — PARTIALLY IMPLEMENTED
 - **Core:** enrollment, telemetry, releases, deployments, commands.
@@ -75,3 +78,44 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 - **Core:** CI, container builds, health checks, role enforcement, private storage.
 - **Limitations:** live Coolify, Cloudflare, backup restore and alerting are unverified. The development dependency audit reports moderate advisories; production dependencies audit clean at the last run.
 - **Remaining:** verify staging end to end before any production release.
+
+## Requirements that hold across the platform
+
+- Driver App and Screen Player use separate authenticated identities; roles and field access are enforced by the API, deny by default.
+- One vehicle can have several authorized drivers, with the active driver explicit. Assignment changes are authorized, audited and keep history. Proximity alone never pairs a vehicle.
+- Phone and screen GPS are independent. Each sample carries source, observed and received time, accuracy and freshness. Missing or stale means unknown.
+- Playback and money: deduplicate events, debit from validated playback on the server, and stop paid radius delivery when position or funding cannot be established.
+- Passenger QR actions are scoped and cannot control hardware directly or expose driver contacts.
+- Apps queue offline and clear only after per-record acknowledgement. Status shown to users comes from real backend or device results.
+- A rendered screen is not completion. Release needs full journeys on physical devices with real roles.
+
+## Driver App status
+
+`apps/driver-android` is the proposed canonical Driver App. A newer interface exists only as a debug-signed APK whose source is not available; it is not a build input. Checked by reading the code on 25 December 2026; nothing is verified on a physical device.
+
+| Requirement | State | What is missing |
+|---|---|---|
+| English | Implemented, not verified | |
+| Kannada, Telugu, Hindi | Not implemented | Five-string resource files exist, but no screen reads them |
+| Onboarding and KYC | Partially implemented | Typical driving days and hours are not collected |
+| Vehicle association | Partially implemented | Pairing sends a placeholder vehicle ID, which the API rejects |
+| Rental-driver switching | Partially implemented | API supports it; the app has no switch or shift-start screen |
+| Duty sessions and duty location | Implemented, not verified | |
+| Ride detection | Partially implemented | Opt-in notification reading only; needs privacy review. No manual start, stop or platform choice |
+| Trip capture | Partially implemented | Per-ride capture API is not used by the app |
+| Earnings and payouts | Partially implemented | Balances and history shown; no payout request or dispute screen |
+| Brightness request | Partially implemented | Needs an active shift, which the app cannot start |
+| Emergency assistance | Not implemented | No SOS or direct emergency call |
+| Road-rage and accident assistance | Not implemented | |
+| Breakdown and screen repair | Partially implemented | General support categories only |
+| Support tickets | Partially implemented | Creation only; no status tracking |
+
+## Other open gaps
+
+| Requirement | Priority | State | Release note |
+|---|---|---|---|
+| MFA for admin privilege changes | P0, security | Not implemented | A stolen admin password is enough to take over admin functions, including screen control. Needs an explicit risk decision before production |
+| SF partner view with restricted location fields | P0, security | Blocked by missing requirements | No such role exists, so it exposes nothing. Do not give SF partners an admin account |
+| Passenger widgets: polls, scores, music, nearby listings | Per widget | Not confirmed | Needs a widget inventory audit |
+
+Pairing method, launch languages, field permissions, eligibility approval, billing events, location thresholds, emergency response model and data retention still need product decisions.
