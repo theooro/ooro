@@ -3,7 +3,7 @@ import { requireDocumentUploads } from './document-uploads.js'
 import { driverBalance, requestPayout } from './domain/payout-balance.js'
 import {registerScreenEvents} from './screen-events.js'
 import {registerRadius, radiusManifest} from "./radius.js"
-import {registerAssignments} from "./assignments.js"
+import {registerAssignments, revokeDriverAccess} from "./assignments.js"
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import Fastify from 'fastify'
 import { deliverOtp } from './domain/otp-delivery.js'
@@ -154,8 +154,8 @@ async function checkPairingRateLimit(ip: string) {
   if (bucket?.blockedUntil && bucket.blockedUntil > now) throw new ApiError('PAIRING_RATE_LIMITED', 'Too many pairing attempts. Wait before trying again.', 429)
 }
 
-async function recordPairingFailure(ip: string) {
-  const key = hashSecret(`screen-pair:${ip || 'unknown'}`)
+async function recordPairingFailure(subject: string) {
+  const key = hashSecret(subject)
   const now = new Date()
   const bucket = await prisma.pairingAttemptBucket.findUnique({ where: { key } })
   const reset = !bucket || now.getTime() - bucket.windowStart.getTime() >= 15 * 60_000
@@ -950,8 +950,9 @@ app.post('/api/admin/displays/:displayId/driver-pairing-code', async (request, r
   const auth = await requirePermission(request, 'device:write')
   const { displayId } = request.params as { displayId: string }
   if (!z.string().uuid().safeParse(displayId).success) throw new ApiError('VALIDATION_ERROR', 'A valid screen ID is required', 422)
-  const display = await prisma.display.findFirst({ where: { id: displayId, state: { not: 'DELETED' } }, select: { id: true } })
+  const display = await prisma.display.findFirst({ where: { id: displayId, state: { not: 'DELETED' } }, select: { id: true, vehicleId: true } })
   if (!display) throw notFound('OORO screen not found')
+  if (!display.vehicleId) throw new ApiError('SCREEN_NOT_ASSIGNED', 'Assign this screen to a vehicle before issuing a driver code.', 409)
   const pairingCode = generatePairingCode()
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000)
   await prisma.$transaction(async (tx) => {
@@ -966,9 +967,13 @@ app.post('/api/displays/pair', async (request, reply) => {
   if (d.onboardingStatus !== 'APPROVED' || d.user.accountStatus !== 'ACTIVE') throw forbidden('Approved driver account required')
   const input = bodyOf(request, z.object({ pairingCode: z.string().trim().min(6).max(32), vehicleId: z.string().uuid(), ownershipType: z.string().optional() }))
   const v = await prisma.vehicle.findFirst({ where: { id: input.vehicleId, driverId: d.id, status: { in: ['VERIFIED', 'ACTIVE'] } } }); if (!v) throw notFound('Verified vehicle not found')
+  const attempts = `driver-pair:${d.id}`
+  const bucket = await prisma.pairingAttemptBucket.findUnique({ where: { key: hashSecret(attempts) } })
+  if (bucket?.blockedUntil && bucket.blockedUntil > new Date()) throw new ApiError('RATE_LIMIT', 'Too many incorrect codes. Try again later.', 429)
   const p = await prisma.displayPairingCode.findFirst({ where: { codeHash: hashSecret(input.pairingCode.toUpperCase()), purpose: 'DRIVER', consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, include: { display: { select: { id: true, vehicleId: true, state: true, deviceTokenHash: true } } } })
-  if (!p) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or expired', 400)
-  if (p.display.vehicleId && p.display.vehicleId !== v.id) throw forbidden('Display is assigned to another vehicle')
+  if (!p) { await recordPairingFailure(attempts); throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or expired', 400) }
+  // Only the vehicle the administrator put the screen on may claim it.
+  if (p.display.vehicleId !== v.id) throw forbidden('Display is assigned to another vehicle')
   const display = await prisma.$transaction(async (tx) => {
     const consumed = await tx.displayPairingCode.updateMany({ where: { id: p.id, consumedAt: null, revokedAt: null }, data: { consumedAt: new Date() } })
     if (consumed.count !== 1) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or expired', 400)
@@ -990,7 +995,7 @@ app.post('/api/device/pair', async (request, reply) => {
   const recovery = await prisma.displayRecoveryCode.findFirst({ where: { codeHash: submittedCodeHash, revokedAt: null }, select: { displayId: true } })
   const legacy = recovery ? null : await prisma.displayPairingCode.findFirst({ where: { codeHash: submittedCodeHash, purpose: 'SCREEN_PLAYER', consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, select: { id: true, displayId: true } })
   const displayId = recovery?.displayId ?? legacy?.displayId
-  if (!displayId) { await recordPairingFailure(request.ip); throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or revoked', 400) }
+  if (!displayId) { await recordPairingFailure(`screen-pair:${request.ip || 'unknown'}`); throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or revoked', 400) }
   const token = recovery ? createHmac('sha256', config.documentStorageKey).update(JSON.stringify(['screen-recovery-v1', displayId, submittedCodeHash, input.deviceId])).digest('base64url') : randomSecret()
   const display = await prisma.$transaction(async tx => {
     if (recovery) { const stillActive = await tx.displayRecoveryCode.findFirst({ where: { displayId, codeHash: submittedCodeHash, revokedAt: null }, select: { id: true } }); if (!stillActive) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or revoked', 400) }
@@ -1831,6 +1836,7 @@ app.patch('/api/admin/displays/:displayId/assignment', async (request, reply) =>
   if (input.vehicleId && (!vehicle || vehicle.driver.onboardingStatus !== 'APPROVED' || vehicle.driver.user.accountStatus !== 'ACTIVE')) throw new ApiError('DRIVER_NOT_ELIGIBLE', 'Only an approved active driver vehicle may receive a display', 409)
   const saved = await prisma.$transaction(async (tx) => {
     await tx.displayPairingCode.updateMany({ where: { displayId, consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } })
+    if (input.vehicleId !== display.vehicleId) await revokeDriverAccess(tx, { displayId }, auth, request.id)
     const updated = await tx.display.update({ where: { id: displayId }, data: { vehicleId: input.vehicleId, deviceTokenHash: null, state: 'UNPAIRED', pairingStatus: 'UNPAIRED', pairedAt: null } })
     await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: input.vehicleId ? 'DISPLAY_ASSIGNED' : 'DISPLAY_UNASSIGNED', entityType: 'Display', entityId: displayId, before: { vehicleId: display.vehicleId, state: display.state }, after: { vehicleId: input.vehicleId, state: updated.state }, requestId: request.id } })
     return updated
@@ -1844,6 +1850,7 @@ app.delete('/api/admin/displays/:displayId', async (request, reply) => {
   if (!display) throw notFound('Screen not found')
   if (display.state === 'DELETED') return ok(request, { displayId, state: 'DELETED', pendingUnpair: false }, reply)
   const result = await prisma.$transaction(async (tx) => {
+    await revokeDriverAccess(tx, { displayId }, auth, request.id)
     const assignments = await tx.displayCampaignAssignment.findMany({ where: { displayId, active: true }, select: { campaignId: true } })
     await tx.displayCampaignAssignment.updateMany({ where: { displayId }, data: { active: false } })
     await tx.inventoryAllocation.updateMany({ where: { screenId: displayId, status: { in: ['RESERVED', 'ACTIVE'] } }, data: { status: 'CANCELLED' } })
@@ -1872,6 +1879,7 @@ app.post('/api/admin/displays/:displayId/unpair', async (request, reply) => {
   const display = await prisma.display.findUnique({ where: { id: displayId }, select: { id: true, state: true, deviceTokenHash: true } })
   if (!display || display.state === 'DELETED') throw notFound('Screen not found')
   const result = await prisma.$transaction(async (tx) => {
+    await revokeDriverAccess(tx, { displayId }, auth, request.id)
     await tx.displayCampaignAssignment.updateMany({ where: { displayId }, data: { active: false } })
     await tx.inventoryAllocation.updateMany({ where: { screenId: displayId, status: { in: ['RESERVED', 'ACTIVE'] } }, data: { status: 'CANCELLED' } })
     await tx.displayCommand.updateMany({ where: { displayId, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: ['QUEUED', 'DELIVERED'] } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_UNPAIR' } })

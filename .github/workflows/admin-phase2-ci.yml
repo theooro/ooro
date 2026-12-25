@@ -82,6 +82,8 @@ jobs:
         run: pnpm --filter @ooro/api test
       - name: DeviceOS service tests
         run: pnpm --filter @ooro/deviceos-api test
+      - name: Driver pairing, shifts and access
+        run: OORO_DELIVERY_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/driver-pairing.integration.test.ts
       - name: DeviceOS deployment form validation tests
         run: pnpm --filter @ooro/api exec node --test --import tsx ../../lib/admin/deviceos-deployment-form.test.ts
       - name: Unpair status

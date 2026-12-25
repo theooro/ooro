@@ -32,6 +32,7 @@ test('driver pairs a running screen, takes a shift, dims it and hands the vehicl
   const ops = await makeAdmin()
   const owner = await makeDriver(), rental = await makeDriver(), stranger = await makeDriver()
   const screen = await makeScreen()
+  await db.display.update({ where: { id: screen.id }, data: { vehicleId: owner.vehicle.id } })
   const issue = () => call(ops, `/api/admin/displays/${screen.id}/driver-pairing-code`, {})
 
   const superseded = await issue()
@@ -73,6 +74,61 @@ test('driver pairs a running screen, takes a shift, dims it and hands the vehicl
   assert.deepEqual(grants.map((grant: { driverId: string }) => grant.driverId).sort(), [owner.driverId, rental.driverId].sort())
   await call(owner.token, '/api/admin/v1/access?displayId=' + screen.id, undefined, 403)
   await call(owner.token, `/api/admin/displays/${screen.id}/driver-pairing-code`, {}, 403)
+})
+
+test('driver access follows the administrator assignment and is withdrawn with it', { skip: !enabled }, async () => {
+  const ops = await makeAdmin()
+  const owner = await makeDriver(), stranger = await makeDriver()
+  const unassigned = await makeScreen()
+  const issue = (id: string, status = 200) => call(ops, `/api/admin/displays/${id}/driver-pairing-code`, {}, status)
+  await issue(unassigned.id, 409)
+
+  const assigned = async () => {
+    const screen = await makeScreen()
+    await db.display.update({ where: { id: screen.id }, data: { vehicleId: owner.vehicle.id } })
+    const { pairingCode } = await issue(screen.id)
+    await call(stranger.token, '/api/displays/pair', { pairingCode, vehicleId: stranger.vehicle.id }, 403)
+    await call(owner.token, '/api/displays/pair', { pairingCode, vehicleId: owner.vehicle.id })
+    const access = await db.driverAccess.findFirstOrThrow({ where: { displayId: screen.id, revokedAt: null } })
+    const shift = await call(owner.token, '/api/v1/driver/switch', { accessId: access.id, expectedShiftId: null })
+    assert.equal(await db.auditLog.count({ where: { action: 'DRIVER_SHIFT_STARTED', entityId: shift.id } }), 1)
+    return { id: screen.id, shiftId: shift.id as string }
+  }
+  const withdrawn = async (screen: { id: string; shiftId: string }, how: string) => {
+    assert.equal(await db.driverAccess.count({ where: { displayId: screen.id, revokedAt: null } }), 0, how)
+    assert.ok((await db.driverShift.findUniqueOrThrow({ where: { id: screen.shiftId } })).endedAt, how)
+    assert.equal(await db.auditLog.count({ where: { action: 'DRIVER_SHIFT_ENDED', entityId: screen.shiftId } }), 1, how)
+    await call(owner.token, '/api/v1/driver/dim', { shiftId: screen.shiftId }, 409)
+  }
+  const admin = async (method: 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) => {
+    const res = await app.inject({ method, url, payload, headers: { authorization: 'Bearer ' + ops } })
+    assert.equal(res.statusCode, 200, url + ' ' + res.body)
+  }
+
+  const unpaired = await assigned()
+  await admin('POST', `/api/admin/displays/${unpaired.id}/unpair`)
+  await withdrawn(unpaired, 'unpair')
+  const removed = await assigned()
+  await admin('DELETE', `/api/admin/displays/${removed.id}`)
+  await withdrawn(removed, 'delete')
+  const moved = await assigned()
+  await admin('PATCH', `/api/admin/displays/${moved.id}/assignment`, { vehicleId: null })
+  await withdrawn(moved, 'assignment')
+  const rewired = await assigned()
+  await admin('POST', '/api/admin/network', { kind: 'screen', id: rewired.id, vehicleId: stranger.vehicle.id, tags: ['dim-floor-40'] })
+  await withdrawn(rewired, 'network screen move')
+  const handedOver = await assigned()
+  await admin('POST', '/api/admin/network', { kind: 'vehicle', id: owner.vehicle.id, registrationNumber: owner.vehicle.registrationNumber, driverId: stranger.driverId, type: 'AUTO', city: 'Test' })
+  await withdrawn(handedOver, 'vehicle handed to another driver')
+})
+
+test('repeated wrong driver codes are blocked', { skip: !enabled }, async () => {
+  const driver = await makeDriver()
+  const guess = async () => (await app.inject({ method: 'POST', url: '/api/displays/pair', headers: { authorization: 'Bearer ' + driver.token }, payload: { pairingCode: 'WRONG2', vehicleId: driver.vehicle.id } })).statusCode
+  const statuses: number[] = []
+  for (let attempt = 0; attempt < 12; attempt++) statuses.push(await guess())
+  assert.equal(statuses[0], 400)
+  assert.equal(statuses.at(-1), 429)
   await app.close()
   await db.$disconnect()
 })
