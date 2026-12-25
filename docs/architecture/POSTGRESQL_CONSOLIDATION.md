@@ -42,9 +42,11 @@ customer email/status indexes and package data is retained as a snapshot.
 The isolated utility is `apps/api/scripts/reconcile-guest-orders.ts`. It reads
 an operator-provided JSON export and never connects to MongoDB. Dry-run is the
 default. It reports source/destination counts, duplicate legacy ids and order
-numbers, missing ids, conflicts in all mapped fields, fractional amounts that
-cannot be represented by the current integer monetary columns, and totals per
-currency. Import requires both
+numbers, missing ids, malformed source records, conflicts in all mapped fields,
+and exact financial totals per currency. Guest order major-unit columns use
+PostgreSQL `DECIMAL(20,6)`: existing whole-rupee values convert without change,
+while fractional source values remain exact. API paise conversions use integer
+minor units. Import requires both
 `--execute` and `--authorize-import=<approved-change-id>`, is transactional,
 and retains Mongo `_id` in `legacyId`. Existing `legacyId` and order number
 checks make repeated imports idempotent; conflicting records stop the import.
