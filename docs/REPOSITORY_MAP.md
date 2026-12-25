@@ -61,6 +61,7 @@ Team means engineering area, not a named person.
 | OTA updates | `apps/api/src/domain/deviceos-deployment.ts`, `apps/deviceos-android/app/src/main/java/com/ooro/deviceagent/install` | admin DeviceOS page | `apps/api/src/deviceos-release.integration.test.ts` | signing | DeviceOS |
 | Media playback | `apps/screen-android/app/src/main/java/com/ooro/screenplayer/player` | `Media3CreativePlayer.kt` | `apps/screen-android/app/src/test` | manifest | Android |
 | Layout Studio | `apps/api/src/domain/layout-studio.ts`, `components/admin/layout-studio.tsx` | `app/admin/(protected)/layout-studio` | `tests/layout-studio` | player | Backend, Frontend |
+| Live layout delivery and brightness | `apps/api/src/live-layout.ts`, `components/admin/layout-delivery-control.tsx`, `apps/screen-android/app/src/main/java/com/ooro/screenplayer/LiveLayout.kt`, `apps/screen-android/app/src/main/java/com/ooro/screenplayer/Brightness.kt` | `apps/api/src/live-layout.ts` | `apps/api/src/live-layout.integration.test.ts` | Layout Studio, Screen Player | Backend, Android |
 | Proof of play | `apps/api/src/domain/proof-policy.ts` | `ProofOfPlayRepository.kt` | `apps/api/src/domain/proof-policy.test.ts` | manifest | Backend, Android |
 | Analytics | `app/api/analytics`, `components/admin/campaign-analytics.tsx` | `app/(app)/analytics` | — | proofs | Backend |
 | Notifications | `apps/api/src/domain/transactional-email.ts`, `apps/api/src/domain/otp-delivery.ts` | Email and OTP | `apps/api/src/domain/otp-delivery.test.ts` | providers | Backend |

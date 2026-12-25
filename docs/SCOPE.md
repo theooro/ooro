@@ -59,7 +59,7 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 
 ## 10. Hardware integration — PARTIALLY IMPLEMENTED
 - **Core:** Android boards, kiosk, GPS, layout profiles.
-- **Limitations:** Device Owner, boot behaviour and OEM support vary and are unverified. Screen brightness control and live layout delivery are **not in this codebase**: that work exists only uncommitted in a separate reconciliation worktree.
+- **Limitations:** Device Owner, boot behaviour and OEM support vary and are unverified. Screen brightness control and live layout delivery are PARTIALLY IMPLEMENTED: covered by API and unit tests, not accepted on physical hardware. Live layout assignment stays off unless `OORO_LIVE_LAYOUTS_ENABLED=true`.
 
 ## 11. Payments and commercial operations — PARTIALLY IMPLEMENTED
 - **Core:** payment-free guest requests, historical orders and receipts, Radius recharge, driver earnings and payouts.
