@@ -77,3 +77,29 @@ test('deleting a group keeps its screens and is refused while a software rollout
   assert.equal(await db.display.count({ where: { id: screen.id } }), 1)
   assert.equal(await db.auditLog.count({ where: { action: 'SCREEN_GROUP_DELETED', entityId: group.id } }), 1)
 })
+
+test('a vehicle can be created, edited, linked to a screen and assigned to a driver, and unlinking revokes access', { skip: !enabled }, async () => {
+  const token = await makeAdmin()
+  const makeDriver = async () => db.driver.create({ data: { onboardingStatus: 'APPROVED', user: { create: { role: 'DRIVER', accountStatus: 'ACTIVE', phone: randomUUID(), name: 'Driver' } } } })
+  const [driver, replacement] = [await makeDriver(), await makeDriver()]
+  const screen = await db.display.create({ data: { deviceId: randomUUID(), name: 'Linked', state: 'READY', deviceTokenHash: randomUUID() } })
+  const registration = 'KA-' + randomUUID().slice(0, 8)
+  const vehicle = { kind: 'vehicle', registrationNumber: registration, driverId: driver.id, type: 'AUTO', city: 'Bengaluru' }
+  const { id } = (await call(token, '/api/admin/network', vehicle)).data
+  await call(token, '/api/admin/network', { ...vehicle, id, area: 'Indiranagar' })
+  assert.equal((await db.vehicle.findUniqueOrThrow({ where: { id } })).area, 'Indiranagar')
+
+  const grant = { driverId: driver.id, vehicleId: id, displayId: screen.id, grant: true }
+  await call(token, '/api/admin/v1/access', grant, 403) // not linked yet
+  await call(token, '/api/admin/network', { kind: 'screen', id: screen.id, vehicleId: id, tags: [] })
+  await call(token, '/api/admin/v1/access', grant)
+  const live = () => db.driverAccess.count({ where: { vehicleId: id, revokedAt: null } })
+  assert.equal(await live(), 1)
+
+  // Handing the vehicle to another driver withdraws the previous driver's access.
+  await call(token, '/api/admin/network', { ...vehicle, id, driverId: replacement.id })
+  assert.equal(await live(), 0)
+  await call(token, '/api/admin/v1/access', { ...grant, driverId: replacement.id })
+  await call(token, '/api/admin/network', { kind: 'screen', id: screen.id, vehicleId: null, tags: [] })
+  assert.equal(await live(), 0)
+})

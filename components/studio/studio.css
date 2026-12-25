@@ -33,6 +33,9 @@
  .studio-view-dock::after{content:"";flex:0 0 8px}
  .studio-viewport .studio-enable{bottom:34px}
  .studio-viewport .studio-stage-bottom{bottom:6px}
+ /* The preset buttons sit on the preview so the sticky stage stays under 42% of a phone screen. */
+ .studio-stage-frame{position:relative}
+ .studio-stage-frame>.studio-preset-row{position:absolute;top:6px;right:8px;left:8px;justify-content:flex-end;margin:0;padding:0}
  .studio-controls{padding-bottom:104px}
  .studio-controls :is(input,select,button,a){scroll-margin-top:calc(27svh + 120px);scroll-margin-bottom:104px}
  .studio-action-bar{min-height:52px;padding:2px 12px max(2px,env(safe-area-inset-bottom));gap:8px}

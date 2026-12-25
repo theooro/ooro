@@ -38,7 +38,15 @@ export async function describeAuditEvents(rows: Summary[]) {
 
 export async function matchingAuditActions(search: string) {
   const term = search.toLowerCase()
-  const actions = await prisma.auditLog.groupBy({ by: ['action'] })
+  // Distinct actions by hopping along the action index: a GROUP BY would read every audit row.
+  const actions = await prisma.$queryRaw<{ action: string }[]>`
+    WITH RECURSIVE distinct_action AS (
+      (SELECT "action" FROM "AuditLog" ORDER BY "action" LIMIT 1)
+      UNION ALL
+      SELECT (SELECT "action" FROM "AuditLog" WHERE "action" > d."action" ORDER BY "action" LIMIT 1)
+      FROM distinct_action d WHERE d."action" IS NOT NULL
+    )
+    SELECT "action" FROM distinct_action WHERE "action" IS NOT NULL`
   return actions.map((row) => row.action).filter((action) => action.toLowerCase().includes(term) || auditActionLabel(action).toLowerCase().includes(term))
 }
 

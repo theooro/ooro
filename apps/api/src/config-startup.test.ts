@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 
 const requiredProductionEnv = {
+  // config.ts loads dotenv: a developer's apps/api/.env must not refill what a case removes.
+  DOTENV_CONFIG_PATH: '/nonexistent/ooro-config-test.env',
   NODE_ENV: 'production',
   DATABASE_URL: 'postgresql://test:test@db.example.test:5432/test',
   JWT_SECRET: 'x'.repeat(40),
@@ -90,7 +92,7 @@ test('production refuses missing database, authentication, storage, scanner and 
   for (const name of ['DATABASE_URL', 'JWT_SECRET', 'EMAIL_PROVIDER_API_KEY', 'DOCUMENT_STORAGE_KEY',
     'DOCUMENT_STORAGE_ACCESS_KEY_ID', 'DOCUMENT_STORAGE_SECRET_ACCESS_KEY', 'DOCUMENT_SCANNER_HOST', 'OORO_OTP_DELIVERY_TOKEN']) {
     const result = loadConfig({
-      DOTENV_CONFIG_PATH: '/dev/null', OTP_PROVIDER: 'webhook', DRIVER_AUTH_PHONE_ENABLED: 'true',
+      OTP_PROVIDER: 'webhook', DRIVER_AUTH_PHONE_ENABLED: 'true',
       OORO_OTP_DELIVERY_URL: 'https://otp.example.test', OORO_OTP_DELIVERY_TOKEN: 'fixture', [name]: undefined,
     })
     assert.notEqual(result.status, 0, name)
@@ -100,7 +102,7 @@ test('production refuses missing database, authentication, storage, scanner and 
 
 test('staging accepts disabled or complete test payments and rejects mixed or live settings', () => {
   const disabled = {
-    DOTENV_CONFIG_PATH: '/dev/null', DRIVER_AUTH_PHONE_ENABLED: 'false', OORO_DEPLOYMENT_ENV: 'staging',
+    DRIVER_AUTH_PHONE_ENABLED: 'false', OORO_DEPLOYMENT_ENV: 'staging',
     RAZORPAY_MODE: '', RAZORPAY_KEY_ID: '', RAZORPAY_KEY_SECRET: '', RAZORPAY_WEBHOOK_SECRET: '',
   }
   const fixture = {

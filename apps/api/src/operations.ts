@@ -110,8 +110,8 @@ export function registerOperations(app: FastifyInstance) {
  app.get('/api/admin/audit-log/options',async(request,reply)=>{
   await requirePermission(request,'operations:write')
   const {entity}=z.object({entity:z.string().trim().max(80).optional()}).parse(request.query)
-  const actorIds=(await prisma.auditLog.groupBy({by:['actorId'],where:{actorId:{not:null}}})).flatMap(row=>row.actorId?[row.actorId]:[])
-  const users=await prisma.user.findMany({where:{id:{in:actorIds},role:{in:[...adminRoles,'HR']}},select:{id:true,name:true,email:true,role:true},orderBy:{name:'asc'},take:200})
+  // Probe the audit index per staff member instead of listing every actor who ever wrote an event.
+  const users=await prisma.user.findMany({where:{auditLogs:{some:{}},role:{in:[...adminRoles,'HR']}},select:{id:true,name:true,email:true,role:true},orderBy:{name:'asc'},take:200})
   const actors=users.flatMap(user=>{const name=auditUserName(user);return name?[{id:user.id,name,role:user.role}]:[]})
   return reply.send(response(request,{actors,entities:entity&&entity.length>=2?await searchAuditEntities(entity):[]}))
  })

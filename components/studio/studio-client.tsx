@@ -107,6 +107,7 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
     <div className="studio-stage-column">
       <div className="studio-sticky-stage">
       <div className="studio-toolbar"><div className="studio-segment" aria-label="Vehicle type">{(["auto", "cab"] as const).map(key => <button key={key} aria-pressed={vehicle === key} onClick={() => { if (key !== vehicle) setModelState("fallback"); setVehicle(key); setView("overview"); if (key === "cab" && color === paints[0].color) setColor(paints[1].color); if (key === "auto" && color === paints[1].color) setColor(paints[0].color); }}> {key === "auto" ? "Auto-rickshaw" : "City cab"}</button>)}</div>{!loaded ? <button className="studio-primary open-model" onClick={enable} aria-label="Open interactive 3D">Open 3D ↗</button> : <button className="open-model" onClick={unavailable}>Exit 3D</button>}</div>
+      <div className="studio-stage-frame">
       <div className="studio-viewport" ref={host} data-state={previewReady ? "ready" : "fallback"} data-model-state={loaded ? modelState : "fallback"}>
         {cabinPreview && <div className={"ride-static "+(closeUp?"inspection ":"")+lighting} style={{backgroundImage:"url("+cabin.src+")"}}>
         {artwork?.kind==="video"?<video muted playsInline controls src={artwork.url} ref={node=>{if(node){if(playing)void node.play().catch(()=>{});else node.pause()}}}/>:artwork?<Image unoptimized width={1024} height={576} src={artwork.url} alt={artwork.name}/>:<Print art={{index:example,offer:false,fill:false,place:""}}/>}</div>}
@@ -117,6 +118,7 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
         <div className="studio-stage-bottom"><span>01 / {vehicle === "auto" ? "AUTO-RICKSHAW" : "CITY CAB"}</span></div>
       </div>
       {!loaded&&vehicle==="auto"&&<div className="studio-preset-row"><button onClick={()=>{select("screen");zoom(false)}}>Passenger</button><button onClick={()=>{select("screen");zoom(true)}}>Screen close-up</button></div>}
+      </div>
       <div className="studio-view-dock" aria-label="Camera views"><button aria-label="Overview" aria-pressed={view === "overview"} onClick={() => { setView("overview"); if (!loaded) enable(); }}>Overview</button>{placements.map(key => <button key={key} aria-label={placementLabels[key]} aria-pressed={view === key} onClick={() => { select(key); if(!loaded) enable(); }}><span className="studio-view-label-full">{placementLabels[key]}</span><span className="studio-view-label-short" aria-hidden="true">{{ screen: "Screen", rear: "Rear", roof: "Roof", side: "Sides" }[key]}</span></button>)}</div>
       </div>
       <details className="studio-comparison"><summary>Compare illustrative concepts</summary><div>{[false,true].map(offer=><figure key={String(offer)}><Print art={{index:example,offer,fill:false,place:""}}/><figcaption>{offer?"Offer and response":"Brand awareness"}</figcaption></figure>)}</div></details>

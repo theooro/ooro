@@ -77,21 +77,23 @@ app.addHook('preHandler', async (request, reply) => {
   const path = routePath(request)
   if (request.method === 'POST' && retiredPaymentRoutes.has(path)) return reply.code(410).send({ data: null, error: { code: 'PAYMENT_PROCESSING_RETIRED', message: 'Online payment processing is no longer available.' }, requestId: request.id })
 })
+// Fastify answers HEAD with the GET handler, so read permissions apply to both.
+const isRead = (request: FastifyRequest) => request.method === 'GET' || request.method === 'HEAD'
 const deviceReadPaths = new Set(['/api/admin/drivers', '/api/admin/vehicles', '/api/admin/displays', '/api/admin/displays/live-map'])
 app.addHook('preHandler', async (request) => {
   const path = routePath(request)
-  if (request.method === 'GET' && (deviceReadPaths.has(path) || /^\/api\/admin\/displays\/[^/]+\/(live-state|location-history|manifest-debug)$/.test(path))) await requirePermission(request, 'device:read')
+  if (isRead(request) && (deviceReadPaths.has(path) || /^\/api\/admin\/displays\/[^/]+\/(live-state|location-history|manifest-debug)$/.test(path))) await requirePermission(request, 'device:read')
 })
 app.addHook('preHandler', async (request) => {
-  if (request.method === 'GET' && routePath(request) === '/api/admin/proof-of-play') await requirePermission(request, 'campaign:read')
-})
-app.addHook('preHandler', async (request) => {
-  const path = routePath(request)
-  if (request.method === 'GET' && (path === '/api/admin/orders' || /^\/api\/admin\/orders\/[^/]+$/.test(path))) await requirePermission(request, 'finance:read')
+  if (isRead(request) && routePath(request) === '/api/admin/proof-of-play') await requirePermission(request, 'campaign:read')
 })
 app.addHook('preHandler', async (request) => {
   const path = routePath(request)
-  if (request.method !== 'GET') return
+  if (isRead(request) && (path === '/api/admin/orders' || /^\/api\/admin\/orders\/[^/]+$/.test(path))) await requirePermission(request, 'finance:read')
+})
+app.addHook('preHandler', async (request) => {
+  const path = routePath(request)
+  if (!isRead(request)) return
   if (path === '/api/admin/rides') await requirePermission(request, 'ride:read')
   else if (path === '/api/admin/verifications') await requirePermission(request, 'verification:read')
   else if (path === '/api/admin/fraud') await requirePermission(request, 'fraud:read')

@@ -388,6 +388,8 @@ html[data-theme=sketch] #network .orbit-map {background:var(--grain),#f8efd9}
 }
 #top .creative-show .art-controls a[href="#creative-lab"] {border:0;padding:0 6px;text-underline-offset:4px}
 html[data-theme=sketch] #top .product-still {content:url(/ride-ink.webp);object-position:center;filter:drop-shadow(0 5px 3px #231c111a)}
+/* Phones get a smaller copy of the ink artwork: it is the largest paint and starts only after the CSS. */
+@media(max-width:700px){html[data-theme=sketch] #top .product-still{content:url(/ride-ink-960.webp)}}
 html[data-theme=sketch] #top .angle0:before {display:none}
 html[data-theme=sketch] .drawing-box .passenger-still {
   aspect-ratio:1.6;background-image:url(/field/cabin-sketch.webp)!important
