@@ -52,7 +52,7 @@ test("campaign draft edits enforce the current minimum after the draft was creat
   let sessionId: string | undefined;
   const authed = await playwrightRequest.newContext({
     baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3137",
-    extraHTTPHeaders: { cookie: `ooro_web_session=${sessionToken}` },
+    extraHTTPHeaders: { cookie: `ooro_web_session=${sessionToken}`, origin: new URL(process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3137").origin },
   });
   try {
     const session = await prisma.webSession.create({ data: { tokenHash: createHash("sha256").update(sessionToken).digest("hex"), ownerEmail: email, expiresAt: new Date(Date.now() + 60_000) } });
@@ -141,7 +141,7 @@ test("verified agency pricing uses the current persisted plan and override for c
   const anonymous = await playwrightRequest.newContext({ baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3137" });
   const authed = await playwrightRequest.newContext({
     baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3137",
-    extraHTTPHeaders: { cookie: `ooro_web_session=${token}` },
+    extraHTTPHeaders: { cookie: `ooro_web_session=${token}`, origin: new URL(process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3137").origin },
   });
   let sessionId: string | undefined;
   let campaignId: string | undefined;
