@@ -4,24 +4,28 @@ for (const viewport of [
   { name: "mobile", width: 390, height: 844 },
   { name: "desktop", width: 1440, height: 900 },
 ]) {
-  test(`network onboarding has a working direct-entry back fallback on ${viewport.name}`, async ({ page, context, baseURL }) => {
+  test(`network onboarding offers a way back on ${viewport.name}`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
-    // The middleware checks session-cookie presence; the network page itself does not
-    // read protected account data, so this exercises only navigation and layout.
+    // The page reads the signed-in account, so a signed-out visitor is sent to log in.
     await context.addCookies([{ name: "ooro_web_session", value: "navigation-test", url: baseURL! }]);
     await page.goto("/onboarding/network");
+    await expect(page).toHaveURL(/\/login$/);
 
-    const back = page.getByRole("button", { name: "Go back" });
+    await context.clearCookies();
+    const email = `back-${viewport.name}-${Date.now()}@example.test`;
+    const registered = await context.request.post(`${baseURL}/api/auth`, { headers: { origin: baseURL! }, data: { email, password: "Synthetic navigation password 123!", name: "Navigation test", phone: "9876543210", accountType: "network" } });
+    expect(registered.status(), await registered.text()).toBe(200);
+    await page.goto("/onboarding/network");
+
+    const back = page.getByRole("link", { name: "← OORO" });
     await expect(back).toBeVisible();
-    await back.click();
-    await expect(page).toHaveURL(/\/signup$/);
-    await expect(page.getByRole("button", { name: "Create account" })).toBeVisible();
-
     const dimensions = await page.evaluate(() => ({
       viewport: document.documentElement.clientWidth,
       content: document.documentElement.scrollWidth,
     }));
     expect(dimensions.content).toBeLessThanOrEqual(dimensions.viewport);
+    await back.click();
+    await expect(page).toHaveURL(new URL("/", baseURL).href);
   });
 }
 

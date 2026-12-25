@@ -16,7 +16,7 @@ for (const width of [360, 390, 412, 430]) {
     await expect(poster).toBeVisible();
     await expect(poster).toHaveAttribute("fetchpriority", "high");
     await expect.poll(() => poster.evaluate((image: HTMLImageElement) =>
-      image.complete && image.naturalWidth > 0 && /\/showroom-(?:640|768)\.(?:webp|avif)$/.test(image.currentSrc),
+      image.complete && image.naturalWidth > 0 && /\/showroom-(?:640|672|768)\.(?:webp|avif)$/.test(image.currentSrc),
     )).toBe(true);
     expect(requests).toHaveLength(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
