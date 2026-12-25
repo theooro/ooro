@@ -81,7 +81,7 @@ function Installation({ art }: { art: Art }) {
   );
 }
 
-function Poster({ art, view }: { art: Art; view: number }) {
+function Poster({ art, view, reducedMotion = false }: { art: Art; view: number; reducedMotion?: boolean }) {
   return (
     <div className={"drawing-box angle" + view}>
       {view === 2 && <Auto view={view} />}
@@ -96,7 +96,7 @@ function Poster({ art, view }: { art: Art; view: number }) {
           sizes="(max-width: 380px) calc(100vw - 32px), (max-width: 700px) calc(100vw - 40px), (max-width: 1050px) calc(100vw - 48px), (max-width: 1440px) 50vw, 730px"
           width={1280}
           height={853}
-          alt=""
+          alt={reducedMotion ? "Illustrative OORO auto-rickshaw with a passenger-facing digital screen" : ""}
           fetchPriority="high"
         />
         </picture>
@@ -208,7 +208,7 @@ function Stage({ art, creative }: { art: Art; creative: boolean }) {
       <div
         className={creative && live ? "vehicle-window live" : "vehicle-window"}
       >
-        {installing ? <Installation art={art} /> : <Poster art={art} view={view} />}
+        {installing ? <Installation art={art} /> : <Poster art={art} view={view} reducedMotion={still} />}
         {creative && !still && !installing && (
           <canvas
             className="showroom"
