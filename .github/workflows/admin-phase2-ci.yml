@@ -81,6 +81,8 @@ jobs:
         run: pnpm --filter @ooro/api test
       - name: DeviceOS deployment form validation tests
         run: pnpm --filter @ooro/api exec node --test --import tsx ../../lib/admin/deviceos-deployment-form.test.ts
+      - name: Unpair status
+        run: pnpm --filter @ooro/api exec node --test --import tsx ../../lib/admin/unpair-response.test.ts
       - name: Layout Studio model and browser workflows (local fixtures only)
         run: |
           pnpm --filter @ooro/api exec node --test --import tsx ../../lib/admin/layout-studio-model.test.ts

@@ -1,4 +1,5 @@
 "use client";
+import { unpairOutcome } from "@/lib/admin/unpair-response";
 import Link from "next/link";
 import { Plus, Search, Unplug } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -54,15 +55,17 @@ export function ScreensPage({ canManage = false }: { canManage?: boolean }) {
     setBusy(true);
     setError("");
     try {
+      let outcome = unpairOutcome({ pendingDeviceCleanup: true });
       if (isMockDeviceData) {
         await deviceCommandRepository.createCommand(unpairing.screenId, "UNPAIR");
       } else {
         const response = await fetch(`/api/admin/screens/${unpairing.screenId}/unpair`, { method: "POST" });
         const payload = await response.json().catch(() => null);
         if (!response.ok) throw new Error(payload?.error?.message ?? "Unable to unpair screen.");
-        setScreens(current => current.map(screen => screen.screenId === unpairing.screenId ? { ...screen, pairingStatus: "UNPAIRED" } : screen));
+        outcome = unpairOutcome(payload?.data);
+        setScreens(current => current.map(screen => screen.screenId === unpairing.screenId ? { ...screen, pairingStatus: outcome.pairingStatus } : screen));
       }
-      setNotice(`${unpairing.screenName} is removed from campaign delivery. Its local credential clears the next time it connects.`);
+      setNotice(`${unpairing.screenName}: ${outcome.message}`);
       setUnpairing(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unable to queue unpair request.");

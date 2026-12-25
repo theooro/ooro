@@ -1,4 +1,5 @@
 "use client";
+import { unpairOutcome } from "@/lib/admin/unpair-response";
 import { ScreenShiftHealth } from "./screen-shift-health";
 import { ScreenDriverAccess } from "./screen-driver-access";
 import Link from "next/link";
@@ -67,16 +68,18 @@ export function ScreenDetailPage({ screenId, canManage = true, canDeploy = false
     try {
       if (confirmAction === "unpair") {
         let queued: DeviceCommand | null = null;
+        let outcome = unpairOutcome({ pendingDeviceCleanup: true });
         if (isMockDeviceData) queued = await deviceCommandRepository.createCommand(screenId, "UNPAIR");
         else {
           const response = await fetch(`/api/admin/screens/${screenId}/unpair`, { method: "POST" });
           const body = await response.json().catch(() => null);
           if (!response.ok) throw new Error(body?.error?.message || "Screen could not be unpaired.");
           queued = body.data?.command ?? null;
+          outcome = unpairOutcome(body.data);
         }
         setCommand(queued);
-        setScreen(current => current ? { ...current, pairingStatus: "UNPAIRED" } : current);
-        setNotice("Unpaired and removed from campaign delivery now. The player clears its local credential the next time it connects.");
+        setScreen(current => current ? { ...current, pairingStatus: outcome.pairingStatus } : current);
+        setNotice(outcome.message);
       } else {
         const response = await fetch(`/api/admin/screens/${screenId}`, { method: "DELETE" });
         const body = await response.json().catch(() => null);
