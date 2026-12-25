@@ -75,7 +75,7 @@ test('HR access is explicitly provisioned, isolated from Admin APIs, and revocab
   const hrCandidate = await prisma.user.create({ data: { phone: `hiring-hr-${suffix}`, email: `hr-${suffix}@example.test`, passwordHash: await hashPassword('synthetic test password 123'), role: 'ADMIN', accountStatus: 'ACTIVE' } })
   const superTokens = await issueTokens(superAdmin.id, superAdmin.role, undefined, { mfaVerifiedAt: new Date() })
   const adminTokens = await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })
-  const hrTokens = await issueTokens(hrCandidate.id, hrCandidate.role)
+  const hrTokens = await issueTokens(hrCandidate.id, hrCandidate.role, undefined, { mfaVerifiedAt: new Date() })
   try {
     const anonymous = await app.inject({ method: 'GET', url: '/api/hr/applications' })
     assert.equal(anonymous.statusCode, 401)

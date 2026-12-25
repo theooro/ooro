@@ -2,6 +2,7 @@ import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { rejects } from "node:assert/strict";
 import { expect, test } from "@playwright/test";
+import { completeAdminMfa } from "./admin-mfa";
 import { hashPassword } from "../../apps/api/src/domain/admin-password-auth";
 import { privateDocumentStorage } from "../../apps/api/src/domain/document-storage";
 
@@ -157,6 +158,7 @@ test("Admin job manager requires a real session and supports job lifecycle on mo
     page.getByRole("button", { name: "Sign in" }).click(),
   ]);
   expect(loginResponse.status()).toBe(200);
+  await completeAdminMfa(page, adminEmail);
   expect((await prisma.user.findUniqueOrThrow({ where: { id: superAdminId! }, select: { role: true } })).role).toBe("SUPER_ADMIN");
   const sessionCookies = await page.context().cookies();
   expect(sessionCookies.some((cookie) => cookie.name === "ooro_session" && cookie.httpOnly)).toBe(true);

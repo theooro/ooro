@@ -114,7 +114,7 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 
 | Requirement | Priority | State | Release note |
 |---|---|---|---|
-| MFA for admin privilege changes | P0, security | Not implemented | A stolen admin password is enough to take over admin functions, including screen control. Needs an explicit risk decision before production |
+| MFA for admin privilege changes | P0, security | Implemented, not verified on staging | TOTP for every admin role; HR accounts are not covered |
 | SF partner view with restricted location fields | P0, security | Blocked by missing requirements | No such role exists, so it exposes nothing. Do not give SF partners an admin account |
 | Passenger widgets: polls, scores, music, nearby listings | Per widget | Not confirmed | Needs a widget inventory audit |
 

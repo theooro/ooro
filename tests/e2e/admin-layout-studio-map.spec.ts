@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
+import { completeAdminMfa } from "./admin-mfa";
 import { hashPassword } from "../../apps/api/src/domain/admin-password-auth";
 
 const enabled = process.env.OORO_ADMIN_UI_BROWSER_TESTS === "true"
@@ -43,6 +44,7 @@ async function signIn(page: Page) {
     page.getByRole("button", { name: "Sign in" }).click(),
   ]);
   expect(login.status()).toBe(200);
+  await completeAdminMfa(page, email);
   expect((await page.context().cookies()).some(cookie => cookie.name === "ooro_session" && cookie.httpOnly)).toBe(true);
   await expect(page).toHaveURL(/\/admin$/);
 }

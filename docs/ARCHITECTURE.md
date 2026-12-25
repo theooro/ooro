@@ -57,13 +57,17 @@ Next.js App Router with React, Tailwind and route-scoped CSS. Customer routes li
 
 | Principal | Credential |
 | --- | --- |
-| Admin | Email and password (Argon2id), short-lived JWT, rotating database session, login throttling |
+| Admin | Email and password (Argon2id) plus TOTP, short-lived JWT, rotating database session, login throttling |
 | HR | Separate sign-in; an Admin account switched to role `HR` by a Super Admin; no `/api/admin/*` access |
 | Web client | Email and password web account; HttpOnly SameSite cookie |
 | Driver | Phone OTP (optional email or Google), rotating refresh sessions |
 | Screen Player | Device token bound to one display |
 | DeviceOS agent | Separate device credential from a single-use enrollment code |
 | Partner | Environment-bound OAuth client credentials |
+
+**Administrator MFA.** A password alone yields a five-minute challenge, never a session; the API rejects admin tokens whose session did not pass a second factor. Existing administrators enrol at their next sign-in, which also ends their old sessions. Recovery codes are single use. Screen commands, brightness, device releases, layout publication and administrator accounts need a code from the last ten minutes (`sensitiveRoute` in `apps/api/src/server.ts`); other admin writes need only an MFA session. Secrets are encrypted with `ADMIN_MFA_ENCRYPTION_KEY`.
+
+First enrolment trusts the password, so enrol every administrator immediately after deploying and check the `ADMIN_MFA_ENROLLED` audit entries. Lost authenticator and recovery codes: another Super Admin uses "Reset MFA"; if there is none, run `node dist/reset-admin-mfa.js <email>` in `apps/api` with database access.
 
 Roles are enforced server-side. Browser mutations require a same-origin check (`lib/auth/request-origin.ts`). Tenant isolation is per organization: advertiser queries go through `lib/advertiser-campaign-scope.ts`, fleet access through `lib/fleet/access.ts`, partner queries are scoped to the authenticated partner and environment.
 
@@ -156,7 +160,7 @@ Names are in `.env.example` and `apps/api/.env.example`. Secrets go in Coolify's
 
 | Scope | Variables |
 | --- | --- |
-| API | `NODE_ENV`, `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `ADMIN_WEB_BASE_URL`, `EMAIL_FROM`, `EMAIL_PROVIDER_API_KEY`, `OTP_PROVIDER` and its settings |
+| API | `NODE_ENV`, `DATABASE_URL`, `JWT_SECRET`, `ADMIN_MFA_ENCRYPTION_KEY`, `CORS_ORIGINS`, `ADMIN_WEB_BASE_URL`, `EMAIL_FROM`, `EMAIL_PROVIDER_API_KEY`, `OTP_PROVIDER` and its settings |
 | Web | `OORO_BACKEND_API_URL`, `OORO_SESSION_SECRET` (32+ characters), `DATABASE_URL` |
 | Creative media (web) | `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `PUBLIC_ASSET_BASE_URL` |
 | Private documents | `DOCUMENT_STORAGE_*`, `DOCUMENT_SCAN_MODE`, `DOCUMENT_SCANNER_HOST`, `DOCUMENT_SCANNER_PORT` |
@@ -175,7 +179,7 @@ Document malware scanning uses a private ClamAV (`ops/staging-clamav/docker-comp
 2. Review every pending migration, including `pnpm --filter @ooro/api exec prisma migrate status`.
 3. Run `pnpm --filter @ooro/api exec prisma migrate deploy` once, as a controlled release job, **before** the new API takes traffic. Never use `migrate reset` or `db push` on a shared database. The Docker images do not migrate on start.
 4. Deploy API, then web, from the same reviewed commit. Keep clients compatible: players update after the backend.
-5. Smoke test: `BASE_URL=… API_URL=… scripts/release/staging-smoke.sh` (set `ADMIN_EMAIL`, `ADMIN_PASSWORD` and `SMOKE_REQUIRE_ADMIN=true` in a protected shell for admin checks).
+5. Smoke test: `BASE_URL=… API_URL=… scripts/release/staging-smoke.sh` (set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_MFA_CODE` and `SMOKE_REQUIRE_ADMIN=true` in a protected shell for admin checks).
 6. Production only after staging acceptance and explicit authorization.
 
 For radius permit migrations, stop new permits and drain holds first. The guest order decimal migration widens integer columns; do not reverse it.

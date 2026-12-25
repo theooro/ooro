@@ -62,7 +62,7 @@ export async function startMfaChallenge(user: { id: string; email: string | null
 }
 
 /** Accepts a TOTP code once. Recovery codes are only offered to enrolled accounts. */
-async function useCode(userId: string, code: string, allowRecovery: boolean) {
+async function claimCode(userId: string, code: string, allowRecovery: boolean) {
   const mfa = await prisma.adminMfa.findUnique({ where: { userId } })
   if (!mfa) return null
   const step = verifyTotp(decrypt(mfa.secretCiphertext), code)
@@ -92,7 +92,7 @@ export async function completeMfaChallenge(challengeToken: string, code: string,
   const user = await prisma.user.findUnique({ where: { id: challenge.userId }, select: { id: true, email: true, name: true, role: true, accountStatus: true } })
   if (!user || user.accountStatus !== 'ACTIVE') throw rejected()
   await consumeAttempt(user.id)
-  const used = await useCode(user.id, code, true)
+  const used = await claimCode(user.id, code, true)
   if (!used) {
     await audit(user.id, user.role, 'ADMIN_MFA_FAILED', requestId)
     throw rejected()
@@ -113,7 +113,7 @@ export async function completeMfaChallenge(challengeToken: string, code: string,
 
 export async function stepUpMfa(userId: string, role: string, sessionId: string, code: string, requestId: string) {
   await consumeAttempt(userId)
-  if (!(await useCode(userId, code, false))) {
+  if (!(await claimCode(userId, code, false))) {
     await audit(userId, role, 'ADMIN_MFA_FAILED', requestId)
     throw rejected()
   }

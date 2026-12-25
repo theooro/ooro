@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { expect, test, type Page } from "@playwright/test";
+import { completeAdminMfa } from "./admin-mfa";
 import { hashPassword } from "../../apps/api/src/domain/admin-password-auth";
 
 const enabled = process.env.OORO_FLEET_BROWSER_TESTS === "true" && /127\.0\.0\.1:55432\/ooro_fleet(?:\?|$)/.test(process.env.DATABASE_URL ?? "");
@@ -30,6 +31,7 @@ async function loginAdmin(page: Page, email: string, password: string) {
   await page.getByLabel("Password").fill(password);
   const [response] = await Promise.all([page.waitForResponse(item => item.url().endsWith("/api/auth/admin/login")), page.getByRole("button", { name: "Sign in" }).click()]);
   expect(response.status()).toBe(200);
+  await completeAdminMfa(page, email);
   await expect(page).toHaveURL(/\/admin$/);
 }
 
