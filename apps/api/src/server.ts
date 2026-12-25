@@ -1,3 +1,4 @@
+import { registerLiveLayoutRoutes, liveLayoutEnabled, recordIssuedLayout } from './live-layout.js'
 import { requireDocumentUploads } from './document-uploads.js'
 import { driverBalance, requestPayout } from './domain/payout-balance.js'
 import {registerScreenEvents} from './screen-events.js'
@@ -196,7 +197,7 @@ app.get('/api/health/db', async (request, reply) => {
 app.get('/api/admin/layout-studio', async (request, reply) => {
   await requirePermission(request, 'device:read')
   const layouts = await prisma.layoutTemplate.findMany({ orderBy: { updatedAt: 'desc' }, include: { revisions: { orderBy: { revision: 'desc' }, take: 1, select: { id: true, revision: true, contractHash: true, publishedAt: true } } } })
-  return ok(request, { templates: [{ key: 'OORO_STANDARD_V3', name: 'OORO Standard V3', mode: 'STANDARD', locked: true, contract: standardV3Draft() }], layouts: asJson(layouts), liveAssignmentEnabled: false, profiles: profileOptions, mboxProfile }, reply)
+  return ok(request, { templates: [{ key: 'OORO_STANDARD_V3', name: 'OORO Standard V3', mode: 'STANDARD', locked: true, contract: standardV3Draft() }], layouts: asJson(layouts), liveAssignmentEnabled: liveLayoutEnabled(), profiles: profileOptions, mboxProfile }, reply)
 })
 app.get('/api/admin/layout-studio/content', async (request, reply) => {
   await requirePermission(request, 'campaign:read')
@@ -285,10 +286,7 @@ app.post('/api/admin/layout-studio/:layoutId/publish', async (request, reply) =>
   }, { isolationLevel: 'Serializable' })
   return reply.code(201).send(response(request, asJson(published)))
 })
-app.post('/api/admin/layout-studio/:layoutId/assign', async (request) => {
-  await requireRoles(request, ['SUPER_ADMIN'])
-  throw new ApiError('LAYOUT_ASSIGNMENT_DISABLED', 'Live layout assignments are disabled pending native renderer, compatibility validation and rollout approval.', 409)
-})
+registerLiveLayoutRoutes(app)
 app.post('/api/admin/layout-studio/:layoutId/rollback', async (request, reply) => {
   const auth = await requireRoles(request, ['SUPER_ADMIN'])
   const { layoutId } = request.params as { layoutId: string }
@@ -1458,14 +1456,14 @@ app.post('/api/admin/deviceos/deployments/:campaignId/resume', async (request, r
 app.post('/api/device/heartbeat', async (request, reply) => {
   const display = await authenticateDisplay(request)
   const coordinate = (value: number | undefined, min: number, max: number) => value === undefined ? undefined : Number.isFinite(value) && value >= min && value <= max ? value : undefined
-  const input = bodyOf(request, z.object({ timestamp: z.coerce.date().optional(), appVersion: z.string().optional(), deviceVersion: z.string().optional(), androidVersion: z.string().optional(), manufacturer: z.string().optional(), model: z.string().optional(), storageFree: z.coerce.bigint().optional(), storageTotal: z.coerce.bigint().optional(), networkType: z.string().optional(), networkConnected: z.boolean().optional(), supportsSponsoredSlot: z.boolean().optional(), supportsDeliveryQuota: z.boolean().optional(), manifestVersion: z.number().int().optional(), activeLayout: z.enum(['FULLSCREEN_AD', 'FOUR_ZONE', 'AD_NAV_OFFER', 'SPLIT_50_25_25', 'THREE_ZONE_AD_SPONSOR_QR_V1', 'FULLSCREEN_SERVICE', 'SPECIAL_CAMPAIGN']).optional(), layoutContractVersion: z.number().int().positive().max(100).optional(), currentCampaignId: z.string().optional(), currentCreativeId: z.string().optional(), currentAssetId: z.string().optional(), playbackState: z.enum(['IDLE', 'LOADING', 'PLAYING', 'PAUSED', 'FAILED', 'READY', 'DEGRADED', 'OFFLINE_PLAYBACK']).optional(), screenState: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackPositionMs: z.number().finite().int().nonnegative().optional(), expectedDurationMs: z.number().finite().int().nonnegative().optional(), latitude: z.number().finite().optional(), longitude: z.number().finite().optional(), accuracyMeters: z.number().finite().nonnegative().optional(), speedMps: z.number().finite().nonnegative().optional(), headingDegrees: z.number().finite().optional(), locationOccurredAt: z.coerce.date().optional(), batteryLevel: z.number().int().min(0).max(100).optional(), chargingState: z.string().optional(), temperature: z.number().finite().optional() }))
+  const input = bodyOf(request, z.object({ timestamp: z.coerce.date().optional(), appVersion: z.string().optional(), deviceVersion: z.string().optional(), androidVersion: z.string().optional(), manufacturer: z.string().optional(), model: z.string().optional(), storageFree: z.coerce.bigint().optional(), storageTotal: z.coerce.bigint().optional(), networkType: z.string().optional(), networkConnected: z.boolean().optional(), supportsLiveLayout: z.boolean().optional(), supportsSponsoredSlot: z.boolean().optional(), supportsDeliveryQuota: z.boolean().optional(), manifestVersion: z.number().int().optional(), activeLayout: z.enum(['FULLSCREEN_AD', 'FOUR_ZONE', 'AD_NAV_OFFER', 'SPLIT_50_25_25', 'THREE_ZONE_AD_SPONSOR_QR_V1', 'FULLSCREEN_SERVICE', 'SPECIAL_CAMPAIGN']).optional(), layoutContractVersion: z.number().int().positive().max(100).optional(), currentCampaignId: z.string().optional(), currentCreativeId: z.string().optional(), currentAssetId: z.string().optional(), playbackState: z.enum(['IDLE', 'LOADING', 'PLAYING', 'PAUSED', 'FAILED', 'READY', 'DEGRADED', 'OFFLINE_PLAYBACK']).optional(), screenState: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackPositionMs: z.number().finite().int().nonnegative().optional(), expectedDurationMs: z.number().finite().int().nonnegative().optional(), latitude: z.number().finite().optional(), longitude: z.number().finite().optional(), accuracyMeters: z.number().finite().nonnegative().optional(), speedMps: z.number().finite().nonnegative().optional(), headingDegrees: z.number().finite().optional(), locationOccurredAt: z.coerce.date().optional(), batteryLevel: z.number().int().min(0).max(100).optional(), chargingState: z.string().optional(), temperature: z.number().finite().optional() }))
   const latitude = coordinate(input.latitude, -90, 90); const longitude = coordinate(input.longitude, -180, 180)
   const locationCandidate = { latitude, longitude, accuracyMeters: input.accuracyMeters, occurredAt: input.locationOccurredAt ?? input.timestamp ?? new Date() }
   const hasLocation = latitude !== undefined && longitude !== undefined && validDisplayLocation(locationCandidate)
   const occurredAt = input.timestamp ?? new Date(); const locationOccurredAt = hasLocation ? (input.locationOccurredAt ?? occurredAt) : undefined
   const previousLocation = await prisma.displayLocationEvent.findFirst({ where: { displayId: display.id }, orderBy: { occurredAt: 'desc' } })
   const movedEnough = hasLocation && shouldRecordDisplayLocation(previousLocation ? { latitude: previousLocation.latitude, longitude: previousLocation.longitude, accuracyMeters: previousLocation.accuracyMeters, occurredAt: previousLocation.occurredAt } : null, { latitude: latitude!, longitude: longitude!, accuracyMeters: input.accuracyMeters!, occurredAt: locationOccurredAt! })
-  const { timestamp: _timestamp, latitude: _lat, longitude: _lng, accuracyMeters: _accuracy, speedMps: _speed, headingDegrees: _heading, locationOccurredAt: _locationAt, supportsSponsoredSlot, supportsDeliveryQuota, ...heartbeat } = input
+  const { timestamp: _timestamp, latitude: _lat, longitude: _lng, accuracyMeters: _accuracy, speedMps: _speed, headingDegrees: _heading, locationOccurredAt: _locationAt, supportsLiveLayout, supportsSponsoredSlot, supportsDeliveryQuota, ...heartbeat } = input
   const authenticatedHeartbeatAt = new Date()
   const nextPairingStatus = pairingStateAfterAuthenticatedHeartbeat(display.pairingStatus, display.state)
   const hb = await prisma.$transaction(async (tx) => {
@@ -1475,7 +1473,7 @@ app.post('/api/device/heartbeat', async (request, reply) => {
       const playbackLocation = hasLocation ? { latitude, longitude, locationAccuracy: input.accuracyMeters, locationOccurredAt } : previousLocation ? { latitude: previousLocation.latitude, longitude: previousLocation.longitude, locationAccuracy: previousLocation.accuracyMeters, locationOccurredAt: previousLocation.occurredAt } : {}
       await tx.playbackEvent.create({ data: { eventId: randomSecret(16), displayId: display.id, campaignId: input.currentCampaignId, creativeId: input.currentCreativeId, assetId: input.currentAssetId, eventType: input.playbackState === 'PLAYING' ? 'PLAY_STARTED' : 'PLAY_FAILED', occurredAt: input.playbackStartedAt ?? occurredAt, position: input.playbackPositionMs, duration: input.expectedDurationMs, manifestVersion: input.manifestVersion, playerVersion: input.appVersion, errorCode: input.playbackState === 'FAILED' ? 'DEVICE_PLAYBACK_FAILED' : undefined, ...playbackLocation } as any })
     }
-      await tx.display.update({ where: { id: display.id }, data: { appVersion: input.appVersion, manifestVersion: input.manifestVersion, ...(supportsSponsoredSlot !== undefined ? { supportsSponsoredSlot } : {}), ...(supportsDeliveryQuota === true ? { supportsDeliveryQuota: true } : {}), state: ['DISABLED','BLOCKED','MAINTENANCE','UNPAIRED'].includes(display.state) ? display.state : input.screenState ?? input.playbackState ?? 'READY', pairingStatus: nextPairingStatus, pairedAt: nextPairingStatus === 'PAIRED' ? (display.pairedAt ?? authenticatedHeartbeatAt) : null, lastHeartbeatAt: authenticatedHeartbeatAt, ...(hasLocation ? { lastLatitude: latitude, lastLongitude: longitude, lastLocationAccuracy: input.accuracyMeters, lastLocationAt: locationOccurredAt } : {}), currentCampaignId: input.currentCampaignId, currentCreativeId: input.currentCreativeId, currentAssetId: input.currentAssetId, currentPlaybackState: input.playbackState, currentPlaybackStartedAt: input.playbackStartedAt, currentPlaybackPositionMs: input.playbackPositionMs, currentExpectedDurationMs: input.expectedDurationMs, manufacturer: input.manufacturer, model: input.model, androidVersion: input.androidVersion ?? input.deviceVersion, batteryLevel: input.batteryLevel, chargingState: input.chargingState, lastNetworkType: input.networkType } })
+      await tx.display.update({ where: { id: display.id }, data: { tags: [...display.tags.filter(tag => tag !== 'cap:live-layout-v1'), ...(supportsLiveLayout === true ? ['cap:live-layout-v1'] : [])], appVersion: input.appVersion, manifestVersion: input.manifestVersion, ...(supportsSponsoredSlot !== undefined ? { supportsSponsoredSlot } : {}), ...(supportsDeliveryQuota === true ? { supportsDeliveryQuota: true } : {}), state: ['DISABLED','BLOCKED','MAINTENANCE','UNPAIRED'].includes(display.state) ? display.state : input.screenState ?? input.playbackState ?? 'READY', pairingStatus: nextPairingStatus, pairedAt: nextPairingStatus === 'PAIRED' ? (display.pairedAt ?? authenticatedHeartbeatAt) : null, lastHeartbeatAt: authenticatedHeartbeatAt, ...(hasLocation ? { lastLatitude: latitude, lastLongitude: longitude, lastLocationAccuracy: input.accuracyMeters, lastLocationAt: locationOccurredAt } : {}), currentCampaignId: input.currentCampaignId, currentCreativeId: input.currentCreativeId, currentAssetId: input.currentAssetId, currentPlaybackState: input.playbackState, currentPlaybackStartedAt: input.playbackStartedAt, currentPlaybackPositionMs: input.playbackPositionMs, currentExpectedDurationMs: input.expectedDurationMs, manufacturer: input.manufacturer, model: input.model, androidVersion: input.androidVersion ?? input.deviceVersion, batteryLevel: input.batteryLevel, chargingState: input.chargingState, lastNetworkType: input.networkType } })
     return row
   })
   const latest = await buildDisplayManifest(display.id); if (!['UNPAIRED','DISABLED'].includes(display.state) && latest.manifest.version !== (input.manifestVersion ?? -1)) { try { await prisma.$transaction(async (tx) => { const pending = await tx.displayCommand.findFirst({ where: { displayId: display.id, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: ['QUEUED', 'DELIVERED'] } }, select: { id: true } }); if (!pending) await tx.displayCommand.create({ data: { displayId: display.id, commandType: 'REFRESH_MANIFEST', payload: { manifestVersion: latest.manifest.version }, expiresAt: null } }); }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }); } catch (error) { if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2034') throw error } }
@@ -1493,9 +1491,10 @@ app.get('/api/device/manifest', async (request, reply) => {
   })
   const serverInstanceId = trustedServerInstanceId()
   const { manifest, reasons } = await buildDisplayManifest(display.id, authenticatedServerTime)
+  if (manifest.layoutDelivery) await recordIssuedLayout(display.id, manifest.layoutDelivery.assignmentId, manifest.version)
   reply.header('x-server-instance-id', serverInstanceId).header('cache-control', 'private, no-store')
   request.log.info({ requestId: request.id, displayId: display.id, serverInstanceId, authenticatedServerTime: authenticatedServerTime.toISOString(), generatedAt: manifest.generatedAt, reasons, itemCount: manifest.items.length, hasSponsoredItem: Boolean(manifest.sponsoredItem), hasCustomLayout: Boolean(manifest.layoutStudioContract) }, 'display manifest evaluated')
-  return ok(request, { ...radiusManifest(display.tags, manifest), version: manifest.version, manifestId: manifest.manifestId, screenId: display.id, generatedAt: manifest.generatedAt, authenticatedServerTime: authenticatedServerTime.toISOString(), serverInstanceId, validUntil: manifest.expiresAt, deliveryReasons: reasons, layoutVersion: manifest.layoutVersion, sponsorSlot: manifest.sponsorSlot, timezone: 'Asia/Kolkata', layout: manifest.layout, ...(manifest.layoutStudioContract ? { layoutStudioContract: manifest.layoutStudioContract } : {}), news: manifest.news, items: manifest.items, ...(manifest.sponsoredItem ? { sponsoredItem: manifest.sponsoredItem } : {}), sponsoredSlotDiagnostic: manifest.sponsoredSlotDiagnostic }, reply)
+  return ok(request, { ...radiusManifest(display.tags, manifest), version: manifest.version, manifestId: manifest.manifestId, screenId: display.id, generatedAt: manifest.generatedAt, authenticatedServerTime: authenticatedServerTime.toISOString(), serverInstanceId, validUntil: manifest.expiresAt, deliveryReasons: reasons, layoutVersion: manifest.layoutVersion, sponsorSlot: manifest.sponsorSlot, timezone: 'Asia/Kolkata', layout: manifest.layout, ...(manifest.layoutDelivery ? { layoutDelivery: manifest.layoutDelivery } : {}), ...(manifest.layoutStudioContract ? { layoutStudioContract: manifest.layoutStudioContract } : {}), news: manifest.news, items: manifest.items, ...(manifest.sponsoredItem ? { sponsoredItem: manifest.sponsoredItem } : {}), sponsoredSlotDiagnostic: manifest.sponsoredSlotDiagnostic }, reply)
 })
 
 app.get('/api/admin/displays/:displayId/manifest-debug', async (request, reply) => { await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS']); const { displayId } = request.params as { displayId: string }; const { manifest, reasons } = await buildDisplayManifest(displayId); return ok(request, { displayId, reasons, selected: manifest.items, manifestVersion: manifest.version }, reply) })
@@ -1656,12 +1655,8 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, timingVerified: e.timingVerified, status: canonicalProofStatus(succeeded, actual, expected, e.timingVerified), invalidReason: e.timingVerified ? e.failureReason : 'OFFLINE_TIME_UNVERIFIED', slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any
     try {
       await prisma.$transaction(async (tx) => {
-        const existing = await tx.proofOfPlay.findUnique({ where: { proofId } })
-        if (existing) {
-          const sameIdentity = existing.displayId === display.id && existing.campaignId === proofData.campaignId && existing.creativeId === proofData.creativeId && existing.scheduleItemId === proofData.scheduleItemId && existing.assetId === proofData.assetId && existing.slot === slot && existing.playbackCompleted === proofData.playbackCompleted && existing.expectedDuration === proofData.expectedDuration && existing.actualDuration === proofData.actualDuration && existing.timingVerified === proofData.timingVerified
-          if (!sameIdentity) throw new ApiError('PROOF_IDEMPOTENCY_CONFLICT', 'Proof identity already exists with different playback data', 409)
-          return
-        }
+        // The unique proofId index arbitrates concurrent inserts. A serializable
+        // check for a missing key here causes unrelated inserts to abort under load.
         if (e.campaignId) {
           const grant = await tx.displayCampaignAssignment.findUnique({
             where: { displayId_campaignId: { displayId: display.id, campaignId: e.campaignId } },
@@ -1679,7 +1674,18 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     } catch (error: any) {
       if (error?.code !== 'P2002' && error?.code !== 'P2034') throw error
       const existing = await prisma.proofOfPlay.findUnique({ where: { proofId } })
-      const sameIdentity = existing && existing.displayId === display.id && existing.campaignId === proofData.campaignId && existing.creativeId === proofData.creativeId && existing.scheduleItemId === proofData.scheduleItemId && existing.assetId === proofData.assetId && existing.slot === slot && existing.playbackCompleted === proofData.playbackCompleted && existing.expectedDuration === proofData.expectedDuration && existing.actualDuration === proofData.actualDuration && existing.timingVerified === proofData.timingVerified
+      if (!existing && error.code === 'P2034')
+        throw new ApiError('PROOF_RETRY', 'Concurrent write. Retry the same proof.', 503)
+      const sameIdentity = existing && existing.displayId === display.id &&
+        existing.campaignId === (e.campaignId ?? null) && existing.creativeId === (e.creativeId ?? null) &&
+        existing.scheduleItemId === (e.scheduleItemId ?? null) && existing.assetId === (assetId ?? null) &&
+        existing.rideId === (e.rideId ?? null) && existing.campaignSessionId === (e.campaignSessionId ?? null) &&
+        existing.manifestVersion === (e.manifestVersion ?? null) &&
+        (!(e.startedAt || e.playbackStartedAt) || +existing.playbackStartedAt === +started) &&
+        existing.playbackEndedAt?.getTime() === ended?.getTime() &&
+        existing.slot === slot && existing.playbackCompleted === succeeded &&
+        existing.expectedDuration === expected && existing.actualDuration === (actual ?? null) &&
+        existing.timingVerified === e.timingVerified
       if (!sameIdentity) throw new ApiError('PROOF_IDEMPOTENCY_CONFLICT', 'Proof could not be accepted because its identity conflicts with another event', 409)
       request.log.info({ proofId }, 'proof duplicate acknowledged idempotently')
     }

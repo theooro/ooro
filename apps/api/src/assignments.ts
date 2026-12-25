@@ -521,6 +521,47 @@ export function registerAssignments(app: FastifyInstance) {
       ),
     )
   })
+  app.post('/api/admin/v1/brightness', async (r) => {
+    const actor = await requirePermission(r, 'device:write')
+    const percent = z.number().int().min(1).max(100)
+    const minute = z.number().int().min(0).max(1439)
+    const { displayId, requestId, ...plan } = z.object({
+      displayId: uuid, requestId: uuid, day: percent, night: percent, start: minute, end: minute,
+    }).strict().parse(r.body)
+    const commandType = 'WINDOW_SCHEDULE'
+    const idempotencyKey = 'window:' + requestId
+    return response(r, await prisma.$transaction(async tx => {
+      const display = await tx.display.findUnique({ where: { id: displayId } })
+      if (!display || !display.deviceTokenHash || ['DISABLED', 'DELETED', 'UNPAIRED'].includes(display.state))
+        throw conflict()
+      const tags = display.tags
+      const minimumPercent = Number(tags.find(t => /^dim-floor-[1-9][0-9]?$/.test(t))?.slice(10))
+      const maximumPercent = Number(tags.find(t => /^dim-max-([1-9][0-9]?|100)$/.test(t))?.slice(8))
+      if (!minimumPercent || !maximumPercent || plan.start === plan.end ||
+          [plan.day, plan.night].some(n => n < minimumPercent || n > maximumPercent))
+        throw new ApiError('INVALID_BRIGHTNESS', 'Check calibrated floor, maximum and schedule', 409)
+      const prior = await tx.displayCommand.findUnique({ where: { displayId_idempotencyKey: { displayId, idempotencyKey } } })
+      if (prior) {
+        const payload = prior.payload as Prisma.JsonObject
+        if (prior.commandType !== commandType || Object.entries(plan).some(([k,v]) => payload[k] !== v)) throw conflict()
+        return prior
+      }
+      const previous = await tx.displayCommand.findFirst({ where: { displayId, commandType }, orderBy: { createdAt: 'desc' } })
+      const version = Math.max(Date.now(), Number((previous?.payload as Prisma.JsonObject)?.version ?? 0) + 1)
+      await tx.displayCommand.updateMany({
+        where: { displayId, commandType: { in: [commandType, 'TEMPORARY_DIM'] }, status: { in: ['QUEUED','DELIVERED'] } },
+        data: { status: 'CANCELLED', cancelledAt: new Date() },
+      })
+      const command = await tx.displayCommand.create({ data: {
+        displayId, commandType, idempotencyKey, expiresAt: new Date(Date.now() + 900000),
+        payload: { ...plan, minimumPercent, maximumPercent, version },
+      } })
+      await tx.auditLog.create({ data: { actorId: actor.userId, actorRole: actor.role,
+        entityId: displayId, entityType: 'Display', action: 'WINDOW_SCHEDULE_QUEUED',
+        after: { commandId: command.id, version }, requestId: r.id } })
+      return command
+    }, { isolationLevel: 'Serializable' }))
+  })
   app.post('/api/v1/driver/dim', async (r) => {
     const driverId = await driver(r)
     const { shiftId } = z.object({ shiftId: uuid }).parse(r.body)
@@ -626,6 +667,11 @@ export function registerAssignments(app: FastifyInstance) {
     if (z.object({ summary: z.string().optional() }).parse(r.query).summary === '1') {
       return response(r, {
         connectivity: getDisplayConnectivity(screen?.lastHeartbeatAt ?? undefined),
+        brightness: await prisma.displayCommand.findFirst({
+          where: { displayId, commandType: { in: ['TEMPORARY_DIM', 'WINDOW_SCHEDULE'] } },
+          orderBy: { createdAt: 'desc' },
+          select: { commandType: true, status: true, acknowledgedAt: true, expiresAt: true, payload: true },
+        }),
         shifts: shifts.map(({ id, vehicleId, startedAt, endedAt }) => ({ id, vehicleId, startedAt, endedAt })),
         screenGps: { status: health(latest), captured: latest?.occurredAt, received: latest?.receivedAt, accuracy: latest?.accuracyMeters },
         phoneGps: { status: health(phone), captured: phone?.occurredAt, received: phone?.receivedAt, accuracy: phone?.accuracy },

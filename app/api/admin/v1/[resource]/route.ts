@@ -2,7 +2,7 @@ import { AdminAuthError, proxyAdminRequest } from "@/lib/auth/backend-session";
 
 async function forward(request: Request, context: { params: Promise<{ resource: string }> }) {
   const { resource } = await context.params;
-  if (!["access", "location-grants", "shifts", "radius", "passenger"].includes(resource)) return new Response(null, { status: 404 });
+  if (!["brightness", "access", "location-grants", "shifts", "radius", "passenger"].includes(resource)) return new Response(null, { status: 404 });
   const url = new URL(request.url);
   const post = request.method === "POST";
   if (post && request.headers.get("origin") !== url.origin) return new Response(null, { status: 403 });

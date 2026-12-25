@@ -38,7 +38,13 @@ test('state-based delivery: unmetered manifest grant, idempotent proofs, pause a
   await prisma.displayCampaignAssignment.create({data:{campaignId:legacy.id,displayId:screen.id,active:true,offlinePlaysAuthorized:10}})
   assert.equal((await buildDisplayManifest(screen.id)).manifest.items.some(item=>item.campaignId===legacy.id),false)
   assert.equal((await prisma.campaign.findUniqueOrThrow({where:{id:legacy.id}})).status,'SCHEDULED')
-  const sendProof=async(eventId:string,timingVerified=true)=>app.inject({method:'POST',url:'/api/device/proof-of-play',headers:deviceHeaders,payload:{events:[{eventId,campaignId:campaign.id,creativeId:campaign.creatives[0].id,assetId:(await prisma.asset.findFirstOrThrow({where:{creativeId:campaign.creatives[0].id}})).id,scheduleItemId:campaign.creatives[0].id,deliveryGrantId:`${campaign.id}:${screen.id}`,deliveryQuotaRevision:assignment.offlineQuotaRevision,startedAt:new Date().toISOString(),endedAt:new Date(Date.now()+10000).toISOString(),expectedDuration:10,actualDuration:10,success:true,timingVerified}]}})
+  // A retry must resend the original playback evidence, including timestamps.
+  const eventTimes = new Map<string, number>()
+  const sendProof=async(eventId:string,timingVerified=true)=>{
+    const started = eventTimes.get(eventId) ?? Date.now()
+    eventTimes.set(eventId, started)
+    return app.inject({method:'POST',url:'/api/device/proof-of-play',headers:deviceHeaders,payload:{events:[{eventId,campaignId:campaign.id,creativeId:campaign.creatives[0].id,assetId:(await prisma.asset.findFirstOrThrow({where:{creativeId:campaign.creatives[0].id}})).id,scheduleItemId:campaign.creatives[0].id,deliveryGrantId:`${campaign.id}:${screen.id}`,deliveryQuotaRevision:assignment.offlineQuotaRevision,startedAt:new Date(started).toISOString(),endedAt:new Date(started+10000).toISOString(),expectedDuration:10,actualDuration:10,success:true,timingVerified}]}})
+  }
   const firstId=randomUUID()
   const first=await sendProof(firstId,false);assert.equal(first.statusCode,200,first.body)
   assert.deepEqual(first.json().data.acceptedEventIds,[firstId])
@@ -48,6 +54,7 @@ test('state-based delivery: unmetered manifest grant, idempotent proofs, pause a
   assert.equal(unverified.invalidReason,'OFFLINE_TIME_UNVERIFIED')
   assert.equal(await prisma.proofOfPlay.count({where:{campaignId:campaign.id,playbackCompleted:true,status:'VALID'}}),0)
   const retry=await sendProof(firstId,false);assert.equal(retry.statusCode,200,retry.body)
+  const conflictingRetry=await sendProof(firstId,true);assert.equal(conflictingRetry.statusCode,409,conflictingRetry.body)
   assert.equal((await prisma.displayCampaignAssignment.findUniqueOrThrow({where:{id:assignment.id}})).offlinePlaysConsumed,0)
   const second=await sendProof(randomUUID());assert.equal(second.statusCode,200,second.body)
   assert.equal((await prisma.displayCampaignAssignment.findUniqueOrThrow({where:{id:assignment.id}})).offlinePlaysConsumed,0)

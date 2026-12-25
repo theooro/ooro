@@ -76,47 +76,33 @@ summary::-webkit-details-marker { display: none; }
 
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; } .ooro-route-sweep { display: none; } .public-site [data-reveal], .public-site main section, .calm-site [data-reveal], .calm-site main section { opacity: 1 !important; transform: none !important; } }
 
-/* Admin workspace: one restrained surface system, shared by every protected page. */
-.ooro-admin { background: var(--admin-bg); color: var(--admin-text); }
-.ooro-admin main { background: transparent; }
-.ooro-admin aside { background: #0c1013; border-color: var(--admin-border); }
-.ooro-admin header { background: var(--admin-surface); border-color: var(--admin-border); }
-.ooro-admin main > div { max-width: 1440px; }
-.ooro-admin .bg-white, .ooro-admin .bg-neutral-50, .ooro-admin .bg-\[\#fafaf8\], .ooro-admin .bg-\[\#f2f4ec\], .ooro-admin .bg-\[\#f7f7f4\], .ooro-admin .bg-\[\#f7fadf\] { background-color: var(--admin-surface) !important; }
-.ooro-admin .bg-neutral-100, .ooro-admin .bg-neutral-200 { background-color: var(--admin-surface-raised) !important; }
-.ooro-admin .border-neutral-100, .ooro-admin .border-neutral-200, .ooro-admin .border-neutral-300, .ooro-admin .divide-neutral-100 > :not([hidden]) ~ :not([hidden]), .ooro-admin .divide-neutral-200 > :not([hidden]) ~ :not([hidden]) { border-color: var(--admin-border) !important; }
-.ooro-admin .text-neutral-900, .ooro-admin .text-neutral-800, .ooro-admin .text-neutral-700 { color: #e7ece8 !important; }
-.ooro-admin .text-neutral-600, .ooro-admin .text-neutral-500 { color: var(--admin-muted) !important; }
-.ooro-admin .text-neutral-400 { color: #8e999f !important; }
-.ooro-admin .text-neutral-300 { color: #c4cbc8 !important; }
-.ooro-admin .app-eyebrow { color: #c5d875; }
-.ooro-admin input:not([type="checkbox"]), .ooro-admin textarea, .ooro-admin select { color: var(--admin-text); border-color: #46515a; background-color: #11171a; }
-.ooro-admin input::placeholder, .ooro-admin textarea::placeholder { color: #9aa4aa; }
-.ooro-admin input:focus, .ooro-admin textarea:focus, .ooro-admin select:focus { border-color: var(--brand-yellow); outline-color: var(--brand-yellow); }
-.ooro-admin input[type="checkbox"], .ooro-admin input[type="radio"] { accent-color: var(--brand-yellow); }
-.ooro-admin button.bg-black, .ooro-admin a.bg-black { background-color: var(--brand-yellow) !important; color: var(--black) !important; }
-.ooro-admin button.bg-black:hover, .ooro-admin a.bg-black:hover { background-color: #c9e600 !important; }
-.ooro-admin .bg-red-50 { background-color: #321d1d !important; }
-.ooro-admin .border-red-200 { border-color: #773b3b !important; }
-.ooro-admin .text-red-950, .ooro-admin .text-red-900, .ooro-admin .text-red-800 { color: #ffd1ca !important; }
-.ooro-admin .text-red-700, .ooro-admin [role="alert"] { color: #ffaaa1; }
-.ooro-admin .bg-lime-50, .ooro-admin .bg-lime-100, .ooro-admin .bg-\[\#f5facf\], .ooro-admin .bg-\[\#f8fbdc\] { background-color: #28311a !important; }
-.ooro-admin .border-lime-200 { border-color: #42551f !important; }
-.ooro-admin .text-lime-950, .ooro-admin .text-lime-900, .ooro-admin .text-\[\#3f6d1d\] { color: #d6ef9e !important; }
-.ooro-admin .bg-amber-50, .ooro-admin .bg-amber-100 { background-color: #342817 !important; }
-.ooro-admin .border-amber-200 { border-color: #6d5525 !important; }
-.ooro-admin .text-amber-950, .ooro-admin .text-amber-900, .ooro-admin .text-\[\#9a6500\], .ooro-admin .text-\[\#a06b00\] { color: #f4d487 !important; }
-.ooro-admin .hover\:bg-neutral-50:hover { background-color: #20272c !important; }
-.ooro-admin .hover\:bg-neutral-100:hover, .ooro-admin .hover\:bg-neutral-200:hover { background-color: #262e33 !important; }
-.ooro-admin :where(table) thead { color: #bdc6c3; background: #11171a; }
-.ooro-admin :where(table) tbody tr { border-color: rgba(255,255,255,.08); }
-.ooro-admin :where(table) tbody tr:hover { background-color: rgba(255,255,255,.035); }
-.ooro-admin :where(details) summary { cursor: pointer; color: var(--admin-text); }
-.ooro-admin :where(pre) { color: #d8ded9; }
-.ooro-admin :where(a, button, input, textarea, select):focus-visible { outline: 2px solid var(--brand-yellow); outline-offset: 2px; }
-.ooro-admin :where(input:not([type="checkbox"]), textarea, select) { border-radius: 10px; min-height: 44px; }
-.ooro-admin :where(button, a) { transition-duration: .18s; }
-.ooro-admin :where(h1) { letter-spacing: -.04em; }
+/* Keep operational controls independent of public theme colors and preview media. */
+.ooro-admin { background: #f4f6f5; color: #17221e; color-scheme: light; }
+.ooro-admin > div:first-child { height: 100dvh; }
+@media (min-width: 1024px) {
+  .ooro-admin > div:first-child { position: sticky; top: 0; align-self: flex-start; }
+}
+.ooro-admin aside .text-neutral-500 { color: #a4afa9; }
+.ooro-admin aside a:hover svg { color: currentColor; }
+.ooro-admin header > div.absolute.bg-white { color: #17221e; border-radius: 14px; }
+.ooro-admin main h1 { font-size: clamp(1.65rem, 3vw, 2.15rem); letter-spacing: -.04em; line-height: 1.15; }
+.ooro-admin .app-eyebrow { color: #52645b; }
+.ooro-admin main section.bg-white { box-shadow: 0 2px 4px #12241b05; }
+.ooro-admin main :where(input:not([type=checkbox],[type=radio],[type=range]),select,textarea) {
+  min-height: 42px; border-radius: 10px;
+}
+.ooro-admin main :where(table) { font-variant-numeric: tabular-nums; }
+.ooro-admin main :where(th) { color: #526159; }
+.ooro-admin main :where(summary) { cursor: pointer; }
+.ooro-admin main :where(input,button,a,summary,select):focus-visible {
+  outline: 2px solid #366c52; outline-offset: 3px;
+}
+.fleet-metrics { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 1px; background: #35413e; }
+.fleet-metrics > div { background: #15211d; padding: 1.25rem; }
+@media (max-width: 1200px) { .fleet-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); } .fleet-metrics > div:last-child { grid-column: 1 / -1; } }
+@media (max-width: 420px) { .fleet-metrics > div { padding: 1rem; } }
+.fleet-metrics > div:first-child strong { color: #dfff00; }
+.fleet-metrics > div[data-warning=true] strong { color: #ffcf72; }
 .admin-login { background: #0b0e10; color: var(--admin-text); }
 .admin-login .admin-login-card { border-color: var(--admin-border); background: var(--admin-surface); box-shadow: 0 20px 56px rgba(0,0,0,.26); }
 .admin-login input { border-color: #46515a; background: #11171a; color: var(--admin-text); }
