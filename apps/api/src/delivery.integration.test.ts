@@ -206,6 +206,9 @@ test(
       shiftId: shift.id,
     })
     assert.equal(dimCommand.payload.minimumPercent, 40)
+    const dimAudit = await db.auditLog.findFirst({ where: { action: 'TEMPORARY_DIM_QUEUED', entityId: dimCommand.displayId } })
+    assert.equal(dimAudit?.actorRole, 'DRIVER')
+    assert.equal((dimAudit?.after as { commandId?: string } | null)?.commandId, dimCommand.id)
     await call(first.token, '/api/v1/driver/dim', { shiftId: shift.id }, 429)
     const ride = await call(first.token, '/api/v1/driver/rides', {
       shiftId: shift.id,

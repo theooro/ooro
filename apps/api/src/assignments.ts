@@ -564,6 +564,7 @@ export function registerAssignments(app: FastifyInstance) {
   })
   app.post('/api/v1/driver/dim', async (r) => {
     const driverId = await driver(r)
+    const { userId } = await requireAuth(r)
     const { shiftId } = z.object({ shiftId: uuid }).parse(r.body)
     return response(
       r,
@@ -605,7 +606,7 @@ export function registerAssignments(app: FastifyInstance) {
               'Wait five minutes between requests',
               429,
             )
-          return tx.displayCommand.create({
+          const command = await tx.displayCommand.create({
             data: {
               displayId,
               commandType,
@@ -620,6 +621,18 @@ export function registerAssignments(app: FastifyInstance) {
               },
             },
           })
+          await tx.auditLog.create({
+            data: {
+              actorId: userId,
+              actorRole: 'DRIVER',
+              action: 'TEMPORARY_DIM_QUEUED',
+              entityType: 'Display',
+              entityId: displayId,
+              after: { commandId: command.id, shiftId },
+              requestId: r.id,
+            },
+          })
+          return command
         },
         { isolationLevel: 'Serializable' },
       ),
