@@ -21,10 +21,10 @@ export type DeliveryScreen = {
 }
 
 /** One row per assigned screen with its delivery state, derived from what the screen has reported. */
-function screens(campaignId: string, now: Date) {
+function screens(campaign: string | 'ALL_ACTIVE', now: Date) {
   const since = (seconds: number) => new Date(now.getTime() - seconds * 1000)
   return Prisma.sql`
-    SELECT d.id AS "displayId", d.name, d."deviceId", v."registrationNumber" AS vehicle, d."lastHeartbeatAt", d."manifestVersion" AS "appliedManifest",
+    SELECT c.id AS "campaignId", d.id AS "displayId", d.name, d."deviceId", v."registrationNumber" AS vehicle, d."lastHeartbeatAt", d."manifestVersion" AS "appliedManifest",
       CASE WHEN sync.status IN (${Prisma.join(PENDING)}) THEN NULLIF(sync.payload->>'manifestVersion', '')::int ELSE NULL END AS "desiredManifest",
       synced."acknowledgedAt" AS "lastSyncAt",
       CASE WHEN sync.status = 'FAILED' THEN sync.error ELSE NULL END AS "syncError",
@@ -54,7 +54,7 @@ function screens(campaignId: string, now: Date) {
     LEFT JOIN LATERAL (SELECT "playbackStartedAt" FROM "ProofOfPlay" WHERE "displayId" = d.id AND "campaignId" = c.id::text AND status = 'VALID' ORDER BY "playbackStartedAt" DESC LIMIT 1) proof ON TRUE
     LEFT JOIN LATERAL (SELECT count(*)::int AS count FROM "PlaybackEvent" WHERE "displayId" = d.id AND "campaignId" = c.id::text AND "eventType" = 'PLAY_FAILED' AND "occurredAt" >= ${since(3600)}) failed ON TRUE
     LEFT JOIN LATERAL (SELECT "storageFree", "storageTotal" FROM "DisplayHeartbeat" WHERE "displayId" = d.id ORDER BY "receivedAt" DESC LIMIT 1) beat ON TRUE
-    WHERE a."campaignId" = ${campaignId}::uuid AND a.active`
+    WHERE a.active AND ${campaign === 'ALL_ACTIVE' ? Prisma.sql`c.status = 'ACTIVE'` : Prisma.sql`a."campaignId" = ${campaign}::uuid`}`
 }
 
 const stateFilter = (state?: DeliveryState | 'PROBLEMS') => state === 'PROBLEMS' ? Prisma.sql`WHERE s.state IN (${Prisma.join(PROBLEM_STATES)})` : state ? Prisma.sql`WHERE s.state = ${state}` : Prisma.empty
@@ -86,3 +86,7 @@ export async function retryDelivery(db: PrismaClient, campaignId: string, target
       AND s.state <> 'NOT_ELIGIBLE'
       AND NOT EXISTS (SELECT 1 FROM "DisplayCommand" p WHERE p."displayId" = s."displayId" AND p."commandType" IN (${Prisma.join(SYNC_TYPES)}) AND p.status IN (${Prisma.join(PENDING)}) AND (p."expiresAt" IS NULL OR p."expiresAt" > ${now}))`)
 }
+
+/** Screen counts by delivery state for every active campaign, in one query. */
+export const activeDeliveryCounts = (db: PrismaClient, now = new Date()) =>
+  db.$queryRaw<Array<{ campaignId: string; state: DeliveryState; screens: number }>>(Prisma.sql`SELECT s."campaignId", s.state, count(*)::int AS screens FROM (${screens('ALL_ACTIVE', now)}) s GROUP BY s."campaignId", s.state`)
