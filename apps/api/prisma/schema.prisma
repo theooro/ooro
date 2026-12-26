@@ -391,6 +391,7 @@ model AdSchedule {
 
 model Vehicle {
   changeRequests     VehicleChangeRequest[]
+  rcDocumentId       String?         @unique @db.Uuid
   fleetOrganizationId String?         @db.Uuid
   fleetOrganization   Organization?   @relation("FleetVehicles", fields: [fleetOrganizationId], references: [id], onDelete: SetNull)
   id                 String          @id @default(uuid()) @db.Uuid

@@ -22,7 +22,7 @@ test('document pause rejects writes before storage or processing and keeps healt
   const upload = '/api/driver/documents/upload-session'
   assert.equal((await app.inject({ method: 'POST', url: upload })).statusCode, 401)
   for (const url of [
-    upload, '/api/driver/documents/session/complete', '/api/kyc/documents',
+    upload, '/api/driver/documents/session/complete',
     '/api/admin/drivers/driver/kyc/doc/decision', '/api/admin/documents/cleanup',
     '/api/admin/assets/ABC/documents/upload-intent', '/api/admin/assets/ABC/documents/complete',
     '/api/public/careers/applications',

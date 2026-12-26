@@ -38,6 +38,7 @@ class LocalEncryptedDocumentStorage implements PrivateDocumentStorage {
 class S3PrivateDocumentStorage implements PrivateDocumentStorage {
   private readonly client = new S3Client({
     region: config.documentStorageRegion,
+    requestChecksumCalculation: 'WHEN_REQUIRED',
     endpoint: config.documentStorageEndpoint || undefined,
     forcePathStyle: Boolean(config.documentStorageEndpoint),
     credentials: { accessKeyId: config.documentStorageAccessKeyId, secretAccessKey: config.documentStorageSecretAccessKey },

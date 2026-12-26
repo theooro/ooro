@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 
-import { DriverVerification, type ReviewVehicle } from "./driver-verification";
+import { DriverVerification, type ReviewDocument, type ReviewVehicle } from "./driver-verification";
 
 type Driver = {
   id: string;
@@ -11,7 +11,7 @@ type Driver = {
   vehicles: ReviewVehicle[];
   user: { name?: string | null; phone: string | null; accountStatus: string };
   city?: string | null;
-  documents: Array<{ id: string; documentType: string; status: string; rejectionReason?: string | null }>;
+  documents: ReviewDocument[];
 };
 
 type DriverDraft = { name: string; phone: string; city: string };
@@ -121,7 +121,7 @@ export function DriverRegistrationQueue({ canCreate = false, canReview = false, 
         <div><p className="font-medium">{item.user.name || "Unnamed driver"}</p><p className="mt-1 text-xs text-neutral-500">{item.user.phone ?? item.contactPhone} · {item.city || "City pending"}</p></div>
         <span className="text-sm">{item.onboardingStatus.replaceAll("_", " ")}</span>
         <span className="text-xs text-neutral-500">{item.documents.length} document(s) · {item.user.accountStatus}</span>
-        <div className="flex flex-wrap gap-2"><button type="button" className="rounded-lg border border-neutral-300 px-3 py-2 text-xs" onClick={() => setSelected(item)}>Review</button>{item.onboardingStatus !== "APPROVED" && <button type="button" className="rounded-lg bg-black px-3 py-2 text-xs text-white" onClick={() => void decide(item.id, "APPROVE")}>Approve</button>}<button type="button" className="rounded-lg border border-red-200 px-3 py-2 text-xs text-red-700" onClick={() => void decide(item.id, "REJECT")}>Reject</button></div>
+        <div className="flex flex-wrap gap-2"><button type="button" className="rounded-lg border border-neutral-300 px-3 py-2 text-xs" onClick={() => setSelected(item)}>Review</button>{canApproveVehicles && item.onboardingStatus !== "APPROVED" && <button type="button" className="rounded-lg bg-black px-3 py-2 text-xs text-white" onClick={() => void decide(item.id, "APPROVE")}>Approve</button>}{canApproveVehicles && <button type="button" className="rounded-lg border border-red-200 px-3 py-2 text-xs text-red-700" onClick={() => void decide(item.id, "REJECT")}>Reject</button>}</div>
       </div>) : <div className="p-8 sm:p-10">
         <p className="font-medium">No driver registrations yet</p>
         <p className="mt-1 text-sm text-neutral-500">{canCreate ? "Add a pending driver profile here, or wait for a driver to register through the app." : "Driver registrations will appear here when someone signs up through the app."}</p>

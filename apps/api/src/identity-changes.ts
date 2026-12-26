@@ -44,10 +44,11 @@ async function holdersOf(db: Prisma.TransactionClient, kind: Kind, value: string
   const values = kind === 'phone' ? [value, ...await storedDriverPhones(prisma, value)] : [value]
   return db.user.findMany({ where: { [kind]: { in: values }, NOT: { id: userId } }, include: holderInclude })
 }
+const inUse = (kind: Kind) => new ApiError('CONTACT_IN_USE', `That ${kind === 'phone' ? 'number' : 'e-mail address'} belongs to another account`, 409)
+const claimable = (owner: Parameters<typeof squats>[0], kind: Kind, staff: boolean) => squats(owner, kind) || (staff && owner.role === 'DRIVER' && !proven(owner, kind))
 /** A driver can reclaim only from an unused account. Staff can also free a contact nobody proved. */
 async function assertUnclaimed(kind: Kind, value: string, userId: string, staff = false) {
-  const blocking = (await holdersOf(prisma, kind, value, userId)).some(owner => !squats(owner, kind) && !(staff && owner.role === 'DRIVER' && !proven(owner, kind)))
-  if (blocking) throw new ApiError('CONTACT_IN_USE', `That ${kind === 'phone' ? 'number' : 'e-mail address'} belongs to another account`, 409)
+  if ((await holdersOf(prisma, kind, value, userId)).some(owner => !claimable(owner, kind, staff))) throw inUse(kind)
 }
 async function sendCode(channel: Kind, destination: string) {
   const value = channel === 'phone' && config.nodeEnv !== 'production' && config.devMockOtpEnabled ? config.devMockOtp : String(randomInt(100000, 1000000))
@@ -65,7 +66,12 @@ async function spendMessage(request: FastifyRequest, sms: boolean) {
 /** Writes a new login contact, ends other sessions and records who changed it. */
 async function applyContact(request: FastifyRequest, target: { userId: string; driverId: string }, kind: Kind, value: string, actor: { userId: string; role: string }, action: string, extra: Record<string, string> = {}, keepSessionId?: string) {
   await prisma.$transaction(async tx => {
-    for (const holder of await holdersOf(tx, kind, value, target.userId)) await release(tx, holder, kind)
+    // Checked again here: the owner may have proved it since the request.
+    const staff = action === 'DRIVER_CONTACT_CHANGED_BY_STAFF'
+    for (const holder of await holdersOf(tx, kind, value, target.userId)) {
+      if (!claimable(holder, kind, staff)) throw inUse(kind)
+      await release(tx, holder, kind)
+    }
     const before = await tx.user.findUniqueOrThrow({ where: { id: target.userId }, select: { phone: true, email: true } })
     await tx.user.update({ where: { id: target.userId }, data: kind === 'phone' ? { phone: value, phoneVerifiedAt: new Date() } : { email: value, emailVerifiedAt: new Date() } })
     if (kind === 'email') {

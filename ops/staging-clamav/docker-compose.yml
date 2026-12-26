@@ -1,9 +1,13 @@
 services:
   clamav:
-    image: clamav/clamav:1.4.3_base
+    # Not the _base image: that one ships without virus definitions.
+    image: clamav/clamav:1.4.3
     restart: unless-stopped
     networks:
       - ooro-staging-private
+      - clamav-updates   # outbound only, for definition updates; no port is published
+    volumes:
+      - clamav-database:/var/lib/clamav
     expose:
       - "3310"
     healthcheck:
@@ -17,3 +21,7 @@ networks:
   ooro-staging-private:
     name: ooro-staging-private
     internal: true
+  clamav-updates: {}
+
+volumes:
+  clamav-database:

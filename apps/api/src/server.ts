@@ -67,6 +67,7 @@ import { storedDriverPhones, supportedPhone } from './domain/phone-policy.js'
 import { registerIdentityChanges } from './identity-changes.js'
 import { registerDriverConsent } from './driver-consent.js'
 import { lockDriver, missingConsents } from './domain/driver-consent.js'
+import { expired } from './domain/driver-activation.js'
 import { loginAttempt, takeAll, takeToken } from './domain/rate-limit.js'
 
 const app = Fastify({ logger: true, trustProxy: config.trustedProxies.length ? config.trustedProxies : false })
@@ -942,10 +943,14 @@ app.post('/api/driver/documents/:sessionId/complete', async (request, reply) => 
       if (scanOutcome === 'SCANNER_UNAVAILABLE') throw new ApiError('DOCUMENT_SCANNER_UNAVAILABLE', 'Document malware scanner is unavailable', 503)
       throw new ApiError('DOCUMENT_SCAN_FAILED', 'Document malware scanning failed', 503)
     }
+    // The driver's upload URL stays valid for a while, so keep the scanned bytes under a key it cannot write.
+    const reviewKey = `reviewed/${driver.id}/${randomUUID()}`
+    await privateDocumentStorage.put(reviewKey, content, session.contentType)
     const document = await prisma.$transaction(async (tx) => {
-      await tx.documentUploadSession.update({ where: { id: session.id }, data: { status: 'COMPLETED', completedAt: new Date(), scanOutcome } })
-      return tx.kycDocument.create({ data: { driverId: driver.id, documentType: session.documentType, storageKey: session.objectKey, maskedDocumentNumber: input.maskedDocumentNumber, expiresAt: input.expiresAt, scanStatus: 'CLEAN' } })
+      await tx.documentUploadSession.update({ where: { id: session.id }, data: { status: 'COMPLETED', completedAt: new Date(), scanOutcome, objectKey: reviewKey } })
+      return tx.kycDocument.create({ data: { driverId: driver.id, documentType: session.documentType, storageKey: reviewKey, maskedDocumentNumber: input.maskedDocumentNumber, expiresAt: input.expiresAt, scanStatus: 'CLEAN' } })
     })
+    if (privateDocumentStorage.delete) await privateDocumentStorage.delete(session.objectKey).catch(error => request.log.warn({ error }, 'upload original not deleted'))
     return ok(request, { id: document.id, documentType: document.documentType, status: document.status, scanStatus: document.scanStatus, uploadedAt: document.submittedAt }, reply)
   } catch (error) {
     if (privateDocumentStorage.delete && !(error instanceof ApiError && ['DOCUMENT_INFECTED', 'DOCUMENT_SCANNER_UNAVAILABLE', 'DOCUMENT_SCAN_FAILED'].includes(error.code))) await privateDocumentStorage.delete(session.objectKey)
@@ -972,7 +977,6 @@ app.patch('/api/driver/mobility/providers/:provider', async (request, reply) => 
 })
 app.post('/api/fleet/inquiries', async (request, reply) => { const input = bodyOf(request, z.object({ name: z.string(), phone: z.string(), email: z.string().email().optional(), companyName: z.string().optional(), city: z.string().optional(), fleetSize: z.number().int().positive().optional(), vehicleTypes: z.array(z.string()).default([]), message: z.string().optional() })); return ok(request, await prisma.fleetInquiry.create({ data: input }), reply) })
 
-app.post('/api/kyc/documents', async (request, reply) => { const auth = await requireAuth(request); requireDocumentUploads(); const driver = await driverFrom(auth); const input = bodyOf(request, z.object({ documentType: z.string(), storageKey: z.string().min(1), maskedDocumentNumber: z.string().optional(), expiresAt: z.coerce.date().optional() })); const upload = await prisma.documentUploadSession.findFirst({ where: { driverId: driver.id, objectKey: input.storageKey, documentType: input.documentType, status: 'COMPLETED', scanOutcome: 'CLEAN' } }); if (!upload) throw new ApiError('DOCUMENT_UPLOAD_REQUIRED', 'Documents must be uploaded through an issued private upload session', 422); return ok(request, await prisma.kycDocument.create({ data: { driverId: driver.id, ...input, scanStatus: 'CLEAN' } }), reply) })
 app.get('/api/kyc/documents', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); return ok(request, await prisma.kycDocument.findMany({ where: { driverId: driver.id }, orderBy: { submittedAt: 'desc' } }), reply) })
 app.get('/api/kyc/status', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); return ok(request, await prisma.kycDocument.groupBy({ by: ['status'], where: { driverId: driver.id }, _count: true }), reply) })
 
@@ -1994,7 +1998,7 @@ app.post('/api/admin/displays/:displayId/unpair', async (request, reply) => {
 // Credential hashes never leave the server.
 const responseUser = { omit: { passwordHash: true, passwordSetupTokenHash: true, passwordResetTokenHash: true } } as const
 const responseDisplay = { omit: { deviceTokenHash: true } } as const
-app.get('/api/admin/drivers', async (request, reply) => { await requirePermission(request, 'driver:read'); return ok(request, asJson(await prisma.driver.findMany({ include: { user: responseUser, vehicles: true, documents: { select: { id: true, documentType: true, status: true, rejectionReason: true } } }, orderBy: { createdAt: 'desc' } })), reply) })
+app.get('/api/admin/drivers', async (request, reply) => { await requirePermission(request, 'driver:read'); return ok(request, asJson(await prisma.driver.findMany({ include: { user: responseUser, vehicles: true, documents: { select: { id: true, documentType: true, status: true, scanStatus: true, rejectionReason: true, submittedAt: true, expiresAt: true } } }, orderBy: { createdAt: 'desc' } })), reply) })
 app.post('/api/admin/drivers', async (request, reply) => {
   const actor = await requireRoles(request, ['SUPER_ADMIN'])
   const input = bodyOf(request, z.object({ name: z.string().trim().min(2).max(120), phone: z.string().trim().min(7).max(20), city: z.string().trim().max(120).optional() }))
@@ -2036,8 +2040,9 @@ app.get('/api/admin/otp/provider-health', async (request, reply) => {
 })
 app.get('/api/admin/drivers/:driverId/documents/:documentId/access', async (request, reply) => {
   const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS']); const { driverId, documentId } = request.params as { driverId: string; documentId: string }
-  const document = await prisma.kycDocument.findFirst({ where: { id: documentId, driverId }, select: { id: true, storageKey: true, status: true, documentType: true } })
+  const document = await prisma.kycDocument.findFirst({ where: { id: documentId, driverId }, select: { id: true, storageKey: true, status: true, documentType: true, scanStatus: true } })
   if (!document) throw notFound('KYC document not found')
+  if (document.scanStatus !== 'CLEAN') throw new ApiError('DOCUMENT_NOT_SCANNED', 'Only malware-scanned documents can be opened', 409)
   const expiresAt = new Date(Date.now() + config.documentStorageReadTtlSeconds * 1000)
   const url = await privateDocumentStorage.signedReadUrl(document.storageKey, expiresAt)
   await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'KYC_DOCUMENT_ACCESSED', entityType: 'KycDocument', entityId: document.id, after: { documentType: document.documentType, status: document.status, expiresAt }, requestId: request.id } })
@@ -2051,8 +2056,23 @@ app.post('/api/admin/drivers/:driverId/kyc/:documentId/decision', async (request
   if (document.documentType === 'RC' && !['ADMIN', 'SUPER_ADMIN'].includes(auth.role)) throw forbidden('Only an administrator can decide a registration certificate')
   if (input.status === 'REJECTED' && !input.rejectionReason) throw new ApiError('REJECTION_REASON_REQUIRED', 'A rejection reason is required', 422)
   if (input.status === 'VERIFIED' && document.scanStatus !== 'CLEAN') throw new ApiError('DOCUMENT_NOT_SCANNED', 'Only malware-scanned documents can be verified', 409)
-  const updated = await prisma.kycDocument.update({ where: { id: documentId }, data: { status: input.status, verifiedAt: input.status === 'VERIFIED' ? new Date() : null, verifiedBy: auth.userId, rejectionReason: input.status === 'REJECTED' ? input.rejectionReason : null } })
-  await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: `KYC_DOCUMENT_${input.status}`, entityType: 'KycDocument', entityId: documentId, before: { status: document.status }, after: { status: updated.status, rejectionReason: updated.rejectionReason }, requestId: request.id } })
+  if (input.status === 'VERIFIED' && expired(document)) throw new ApiError('DOCUMENT_EXPIRED', 'This document has expired', 409)
+  const updated = await prisma.$transaction(async tx => {
+    await lockDriver(tx, driverId)
+    const current = await tx.kycDocument.findUniqueOrThrow({ where: { id: documentId }, select: { status: true } })
+    // Operations makes the first decision only; an administrator can also reverse one.
+    if (current.status !== document.status || (current.status !== 'PENDING' && (current.status === input.status || !['ADMIN', 'SUPER_ADMIN'].includes(auth.role)))) throw new ApiError('ALREADY_DECIDED', 'This document has already been decided. Refresh and check.', 409)
+    const saved = await tx.kycDocument.update({ where: { id: documentId }, data: { status: input.status, verifiedAt: input.status === 'VERIFIED' ? new Date() : null, verifiedBy: auth.userId, rejectionReason: input.status === 'REJECTED' ? input.rejectionReason : null } })
+    await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: `KYC_DOCUMENT_${input.status}`, entityType: 'KycDocument', entityId: documentId, before: { status: current.status }, after: { status: saved.status, rejectionReason: saved.rejectionReason }, requestId: request.id } })
+    if (input.status === 'REJECTED' && document.documentType === 'RC') {
+      // A vehicle approved on this certificate is no longer approved.
+      for (const vehicle of await tx.vehicle.findMany({ where: { rcDocumentId: documentId }, select: { id: true, status: true } })) {
+        await tx.vehicle.update({ where: { id: vehicle.id }, data: { status: 'REJECTED', rcDocumentId: null } })
+        await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'VEHICLE_APPROVAL_REVOKED', entityType: 'Vehicle', entityId: vehicle.id, before: { status: vehicle.status }, after: { status: 'REJECTED', rcDocumentId: documentId }, requestId: request.id } })
+      }
+    }
+    return saved
+  })
   return ok(request, { id: updated.id, status: updated.status, rejectionReason: updated.rejectionReason }, reply)
 })
 app.post('/api/admin/drivers/:driverId/approval', async (request, reply) => {
@@ -2062,7 +2082,7 @@ app.post('/api/admin/drivers/:driverId/approval', async (request, reply) => {
   const driver = await prisma.driver.findUnique({ where: { id: driverId }, include: { user: true, documents: true } }); if (!driver) throw notFound('Driver not found')
   if (input.decision === 'APPROVE') {
     const requiredTypes = ['AADHAAR', 'PAN', 'DRIVING_LICENCE', 'RC']
-    const verified = new Set(driver.documents.filter((doc) => doc.status === 'VERIFIED').map((doc) => doc.documentType))
+    const verified = new Set(driver.documents.filter((doc) => doc.status === 'VERIFIED' && !expired(doc)).map((doc) => doc.documentType))
     const missing = requiredTypes.filter((type) => !verified.has(type))
     if (missing.length) throw new ApiError('ONBOARDING_INCOMPLETE', `Required verified documents missing: ${missing.join(', ')}`, 409)
   }
@@ -2082,15 +2102,23 @@ app.post('/api/admin/drivers/:driverId/approval', async (request, reply) => {
 app.post('/api/admin/drivers/:driverId/vehicles/:vehicleId/decision', async (request, reply) => {
   const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN'])
   const { driverId, vehicleId } = z.object({ driverId: z.string().uuid(), vehicleId: z.string().uuid() }).parse(request.params)
-  const input = bodyOf(request, z.object({ decision: z.enum(['VERIFIED', 'REJECTED']), note: z.string().trim().min(5).max(500) }))
+  const input = bodyOf(request, z.object({ decision: z.enum(['VERIFIED', 'REJECTED']), note: z.string().trim().min(5).max(500), registrationNumber: z.string().min(1), rcDocumentId: z.string().uuid().optional() }))
   await prisma.$transaction(async tx => {
+    await lockDriver(tx, driverId)
     const vehicle = await tx.vehicle.findFirst({ where: { id: vehicleId, driverId }, select: { status: true, registrationNumber: true } })
     if (!vehicle) throw notFound('Vehicle not found')
-    if (input.decision === 'VERIFIED' && !await tx.kycDocument.count({ where: { driverId, documentType: 'RC', status: 'VERIFIED' } })) throw new ApiError('RC_NOT_VERIFIED', 'Verify the registration certificate first', 409)
+    if (vehicle.registrationNumber !== input.registrationNumber) throw new ApiError('VEHICLE_CHANGED', 'The registration changed. Refresh and check again.', 409)
+    let rcDocumentId: string | null = null
+    if (input.decision === 'VERIFIED') {
+      const rc = input.rcDocumentId ? await tx.kycDocument.findFirst({ where: { id: input.rcDocumentId, driverId, documentType: 'RC', status: 'VERIFIED', scanStatus: 'CLEAN' } }) : null
+      if (!rc || expired(rc)) throw new ApiError('RC_NOT_VERIFIED', 'Verify this vehicle’s registration certificate first', 409)
+      if (await tx.vehicle.count({ where: { rcDocumentId: rc.id, NOT: { id: vehicleId } } })) throw new ApiError('RC_ALREADY_USED', 'That certificate already approved another vehicle', 409)
+      rcDocumentId = rc.id
+    }
     // Only a vehicle still awaiting a decision: an active or retired one is not reopened from here.
-    const decided = await tx.vehicle.updateMany({ where: { id: vehicleId, driverId, status: { in: ['PENDING', 'REJECTED'] } }, data: { status: input.decision } })
+    const decided = await tx.vehicle.updateMany({ where: { id: vehicleId, driverId, status: { in: ['PENDING', 'REJECTED'] } }, data: { status: input.decision, rcDocumentId } })
     if (decided.count !== 1) throw new ApiError('ALREADY_DECIDED', 'This vehicle has already been decided', 409)
-    await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: `VEHICLE_${input.decision}`, entityType: 'Vehicle', entityId: vehicleId, before: { status: vehicle.status, registrationNumber: vehicle.registrationNumber }, after: { status: input.decision, note: input.note }, requestId: request.id } })
+    await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: `VEHICLE_${input.decision}`, entityType: 'Vehicle', entityId: vehicleId, before: { status: vehicle.status, registrationNumber: vehicle.registrationNumber }, after: { status: input.decision, note: input.note, rcDocumentId }, requestId: request.id } })
   })
   return ok(request, { vehicleId, status: input.decision }, reply)
 })

@@ -3,10 +3,12 @@ import { missingConsents } from './driver-consent.js'
 
 export const REQUIRED_DRIVER_DOCUMENTS = ['AADHAAR', 'PAN', 'DRIVING_LICENCE', 'RC']
 
+export const expired = (document: { expiresAt?: Date | null }, now = new Date()) => Boolean(document.expiresAt && document.expiresAt <= now)
+
 export async function getDriverActivationEligibility(prisma: PrismaClient, driverId: string) {
   const driver = await prisma.driver.findUnique({ where: { id: driverId }, include: { user: true, documents: true, vehicles: { include: { displays: true } }, consents: { include: { agreementVersion: true } }, beneficiaries: true } })
   if (!driver) return { eligible: false, reasons: ['DRIVER_NOT_FOUND'], advertisingEligible: false }
-  const verifiedDocuments = new Set(driver.documents.filter((document) => document.status === 'VERIFIED').map((document) => document.documentType))
+  const verifiedDocuments = new Set(driver.documents.filter((document) => document.status === 'VERIFIED' && !expired(document)).map((document) => document.documentType))
   const missingDocuments = REQUIRED_DRIVER_DOCUMENTS.filter((type) => !verifiedDocuments.has(type))
   const requiredAgreements = await prisma.agreementVersion.findMany({ where: { required: true }, select: { id: true, type: true, version: true } })
   const acceptedAgreements = new Set(driver.consents.filter((consent) => !consent.revokedAt).map((consent) => consent.agreementVersionId))

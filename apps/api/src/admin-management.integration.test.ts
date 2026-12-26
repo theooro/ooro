@@ -61,7 +61,7 @@ test('Phase 2: Super Admin directory, invitation, lifecycle and immediately revo
     email: `invited-${unique}@example.test`, name: 'Invited Test Operator', role: 'OPERATIONS',
     tokenHash: passwordTokenHash(token), expiresAt: new Date(Date.now() + 3600000), createdById: primary.id,
   } })
-  const payload = { token, phone: '+919876543210', password: 'correct horse battery staple' }
+  const payload = { token, phone: `+919${String(Date.now()).slice(-9)}`, password: 'correct horse battery staple' }
   // First use creates the account; an exact retry safely returns that account.
   const accepted = await app.inject({ method: 'POST', url: '/api/auth/admin/accept-invitation', payload })
   assert.equal(accepted.statusCode, 200, accepted.body)
@@ -69,7 +69,7 @@ test('Phase 2: Super Admin directory, invitation, lifecycle and immediately revo
   assert.equal(replay.statusCode, 200, replay.body)
   assert.equal(replay.json().data.alreadyAccepted, true)
   assert.equal(replay.json().data.user.id, accepted.json().data.user.id)
-  assert.equal((await app.inject({ method: 'POST', url: '/api/auth/admin/accept-invitation', payload: { ...payload, phone: '+919876543219' } })).statusCode, 400)
+  assert.equal((await app.inject({ method: 'POST', url: '/api/auth/admin/accept-invitation', payload: { ...payload, phone: '+919' + String(Date.now()).slice(-8) + '9' } })).statusCode, 400)
   assert.equal((await app.inject({ method: 'POST', url: '/api/auth/admin/accept-invitation', payload: { ...payload, password: 'different secure password 456' } })).statusCode, 400)
   const invitation = await prisma.adminInvitation.findUniqueOrThrow({ where: { id: invited.id } })
   assert.ok(invitation.acceptedAt)
@@ -82,7 +82,7 @@ test('Phase 2: Super Admin directory, invitation, lifecycle and immediately revo
     tokenHash: passwordTokenHash(expiredToken), expiresAt: new Date(Date.now() - 1000), createdById: primary.id,
   } })
   assert.equal((await app.inject({ method: 'POST', url: '/api/auth/admin/accept-invitation',
-    payload: { token: expiredToken, phone: '+919876543211', password: 'correct horse battery staple' } })).statusCode, 400)
+    payload: { token: expiredToken, phone: '+919' + String(Date.now()).slice(-8) + '1', password: 'correct horse battery staple' } })).statusCode, 400)
 
 
   // Concurrent redemption must produce exactly one account and one successful result.
@@ -92,7 +92,7 @@ test('Phase 2: Super Admin directory, invitation, lifecycle and immediately revo
     email: concurrentEmail, name: 'Concurrent Operator', role: 'OPERATIONS',
     tokenHash: passwordTokenHash(concurrentToken), expiresAt: new Date(Date.now() + 3600000), createdById: primary.id,
   } })
-  const concurrentPayload = { token: concurrentToken, phone: '+919876543213', password: 'correct horse battery staple' }
+  const concurrentPayload = { token: concurrentToken, phone: '+919' + String(Date.now()).slice(-8) + '3', password: 'correct horse battery staple' }
   const concurrentResults = await Promise.all(Array.from({ length: 2 }, () => app.inject({
     method: 'POST', url: '/api/auth/admin/accept-invitation', payload: concurrentPayload,
   })))
