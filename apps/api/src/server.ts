@@ -1925,7 +1925,10 @@ app.post('/api/admin/displays/:displayId/unpair', async (request, reply) => {
   })
   return ok(request, { displayId, ...result }, reply)
 })
-app.get('/api/admin/drivers', async (request, reply) => { await requirePermission(request, 'driver:read'); return ok(request, asJson(await prisma.driver.findMany({ include: { user: true, vehicles: true, documents: { select: { id: true, documentType: true, status: true, rejectionReason: true } } }, orderBy: { createdAt: 'desc' } })), reply) })
+// Credential hashes never leave the server.
+const responseUser = { omit: { passwordHash: true, passwordSetupTokenHash: true, passwordResetTokenHash: true } } as const
+const responseDisplay = { omit: { deviceTokenHash: true } } as const
+app.get('/api/admin/drivers', async (request, reply) => { await requirePermission(request, 'driver:read'); return ok(request, asJson(await prisma.driver.findMany({ include: { user: responseUser, vehicles: true, documents: { select: { id: true, documentType: true, status: true, rejectionReason: true } } }, orderBy: { createdAt: 'desc' } })), reply) })
 app.post('/api/admin/drivers', async (request, reply) => {
   const actor = await requireRoles(request, ['SUPER_ADMIN'])
   const input = bodyOf(request, z.object({ name: z.string().trim().min(2).max(120), phone: z.string().trim().min(7).max(20), city: z.string().trim().max(120).optional() }))
@@ -1945,8 +1948,8 @@ app.post('/api/admin/drivers', async (request, reply) => {
   return reply.code(201).send(response(request, created))
 })
 app.get('/api/admin/drivers/:driverId/review', async (request, reply) => {
-  await requireRoles(request, adminRoles); const { driverId } = request.params as { driverId: string }
-  const driver = await prisma.driver.findUnique({ where: { id: driverId }, include: { user: true, documents: { select: { id: true, documentType: true, status: true, maskedDocumentNumber: true, rejectionReason: true, expiresAt: true, submittedAt: true, verifiedAt: true, verifiedBy: true } }, vehicles: { include: { displays: true } }, consents: { include: { agreementVersion: true } }, integrations: true } })
+  await requirePermission(request, 'driver:read'); const { driverId } = request.params as { driverId: string }
+  const driver = await prisma.driver.findUnique({ where: { id: driverId }, include: { user: responseUser, documents: { select: { id: true, documentType: true, status: true, maskedDocumentNumber: true, rejectionReason: true, expiresAt: true, submittedAt: true, verifiedAt: true, verifiedBy: true } }, vehicles: { include: { displays: responseDisplay } }, consents: { include: { agreementVersion: true } }, integrations: true } })
   if (!driver) throw notFound('Driver not found')
   return ok(request, asJson(driver), reply)
 })
@@ -2008,9 +2011,9 @@ app.post('/api/admin/drivers/:driverId/approval', async (request, reply) => {
   })
   return ok(request, { driverId: updated.id, onboardingStatus: updated.onboardingStatus, accountStatus: input.decision === 'APPROVE' ? 'ACTIVE' : 'PENDING', reason: input.reason }, reply)
 })
-app.get('/api/admin/drivers/:driverId/activation-history', async (request, reply) => { await requireRoles(request, adminRoles); const { driverId } = request.params as { driverId: string }; return ok(request, await prisma.driverActivationReview.findMany({ where: { driverId }, orderBy: { createdAt: 'desc' } }), reply) })
+app.get('/api/admin/drivers/:driverId/activation-history', async (request, reply) => { await requirePermission(request, 'driver:read'); const { driverId } = request.params as { driverId: string }; return ok(request, await prisma.driverActivationReview.findMany({ where: { driverId }, orderBy: { createdAt: 'desc' } }), reply) })
 app.post('/api/admin/drivers/:driverId/beneficiaries/:beneficiaryId/decision', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'FINANCE']); const { driverId, beneficiaryId } = request.params as { driverId: string; beneficiaryId: string }; const input = bodyOf(request, z.object({ status: z.enum(['VERIFIED', 'REJECTED']), reason: z.string().trim().max(500).optional() })); if (input.status === 'REJECTED' && !input.reason) throw new ApiError('REJECTION_REASON_REQUIRED', 'A rejection reason is required', 422); const beneficiary = await prisma.bankBeneficiary.findFirst({ where: { id: beneficiaryId, driverId } }); if (!beneficiary) throw notFound('Beneficiary not found'); const updated = await prisma.bankBeneficiary.update({ where: { id: beneficiaryId }, data: { verificationStatus: input.status, rejectionReason: input.status === 'REJECTED' ? input.reason : null, verifiedAt: input.status === 'VERIFIED' ? new Date() : null } }); await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: `BANK_BENEFICIARY_${input.status}`, entityType: 'BankBeneficiary', entityId: beneficiaryId, before: { verificationStatus: beneficiary.verificationStatus }, after: { verificationStatus: updated.verificationStatus, reason: input.reason }, requestId: request.id } }); return ok(request, { id: updated.id, verificationStatus: updated.verificationStatus, rejectionReason: updated.rejectionReason }, reply) })
-app.get('/api/admin/drivers/:driverId/duty-sessions', async (request, reply) => { await requireRoles(request, adminRoles); const { driverId } = request.params as { driverId: string }; return ok(request, await prisma.dutySession.findMany({ where: { driverId }, orderBy: { startedAt: 'desc' }, take: 200 }), reply) })
+app.get('/api/admin/drivers/:driverId/duty-sessions', async (request, reply) => { await requirePermission(request, 'driver:read'); const { driverId } = request.params as { driverId: string }; return ok(request, await prisma.dutySession.findMany({ where: { driverId }, orderBy: { startedAt: 'desc' }, take: 200 }), reply) })
 app.post('/api/admin/documents/cleanup', async (request, reply) => {
   const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS'])
   requireDocumentUploads()
@@ -2021,7 +2024,7 @@ app.post('/api/admin/documents/cleanup', async (request, reply) => {
   await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DOCUMENT_UPLOAD_CLEANUP', entityType: 'DocumentUploadSession', entityId: 'batch', after: { expired: expired.length, deleted }, requestId: request.id } })
   return ok(request, { expired: expired.length, deleted }, reply)
 })
-app.get('/api/admin/vehicles', async (request, reply) => { await requirePermission(request, 'device:read'); return ok(request, await prisma.vehicle.findMany({ include: { driver: { include: { user: true } }, displays: true } }), reply) })
+app.get('/api/admin/vehicles', async (request, reply) => { await requirePermission(request, 'device:read'); return ok(request, await prisma.vehicle.findMany({ include: { driver: { include: { user: responseUser } }, displays: responseDisplay } }), reply) })
 app.get('/api/admin/displays', async (request, reply) => {
   await requirePermission(request, 'device:read')
   const rows = await prisma.display.findMany({
