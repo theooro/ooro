@@ -138,7 +138,21 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   // Once paid, what was bought cannot be changed by the advertiser.
   const paid = await createCampaign(`Paid ${run}`, brandA);
   await data(await brandA.context.request.patch(`/api/campaigns/${paid}`, { headers, data: { name: `Draft rename ${run}` } }));
-  await data(await pay(paid, `UTR-PAID-${run}`));
+  // Finance records it from their own page, with no access to the campaign workspace.
+  const finance = await browser.newContext();
+  await loginStaff(finance, "FINANCE");
+  expect((await finance.request.get(`/api/admin/campaigns/${paid}`)).status()).toBe(403);
+  const desk = await finance.newPage();
+  await desk.goto("/admin/payments");
+  await desk.getByLabel("Search campaign or client").fill(`Draft rename ${run}`);
+  const due = desk.getByRole("list", { name: "Campaigns awaiting payment" }).getByRole("listitem");
+  await expect(due).toHaveCount(1);
+  await due.getByRole("button", { name: "Record payment" }).click();
+  await due.getByLabel("Bank or UPI reference").fill(`UTR-PAID-${run}`);
+  await due.getByLabel("Amount received (₹)").fill("1500.00");
+  await due.getByRole("button", { name: "Continue" }).click();
+  await due.getByRole("button", { name: "Confirm ₹1500.00 received" }).click();
+  await expect(desk.getByRole("status")).toContainText("Payment recorded");
   expect((await brandA.context.request.patch(`/api/campaigns/${paid}`, { headers, data: { name: "Changed after payment" } })).status()).toBe(409);
 
   // 6. Pause, resume and cancel, with pages loaded before each change refused.

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { prisma } from './prisma.js'
-import { CampaignPaymentError, recordOfflinePayment } from './domain/campaign-payment.js'
+import { CampaignPaymentError, listAwaitingPayment, recordOfflinePayment } from './domain/campaign-payment.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
 
@@ -41,5 +41,18 @@ test('a payment is recorded once, by finance, and only for money not already rec
     await prisma.campaign.deleteMany({ where: { id: { in: ids } } })
     await prisma.auditLog.deleteMany({ where: { actorId: actor.id } })
     await prisma.user.delete({ where: { id: actor.id } })
+  }
+})
+
+test('finance sees the client campaigns still awaiting money, and nothing else', { skip: !enabled }, async () => {
+  const suffix = randomUUID()
+  const make = (name: string, data: object) => prisma.campaign.create({ data: { name: `${name} ${suffix}`, metadata: { advertiser: 'Synthetic Co' }, status: 'DRAFT', ownerEmail: 'client@example.test', ...data } })
+  const items = [await make('due', {}), await make('paid', { commercialFundingStatus: 'PAID' }), await make('house', { ownerEmail: null }), await make('closed', { status: 'ARCHIVED' })]
+  try {
+    const { campaigns, total } = await listAwaitingPayment(prisma, { search: suffix })
+    assert.deepEqual([total, campaigns.map(item => [item.id, item.advertiser])], [1, [[items[0]!.id, 'Synthetic Co']]])
+    assert.deepEqual(Object.keys(campaigns[0]!).sort(), ['advertiser', 'endsAt', 'id', 'name', 'ownerEmail', 'startsAt', 'status'])
+  } finally {
+    await prisma.campaign.deleteMany({ where: { id: { in: items.map(item => item.id) } } })
   }
 })

@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client'
+import type { Prisma, PrismaClient } from '@prisma/client'
 
 // Money received outside the site (bank transfer, UPI, cheque). There is no payment gateway for campaigns,
 // so finance records the receipt; the reference can never fund two campaigns.
@@ -31,4 +31,20 @@ export async function recordOfflinePayment(tx: Prisma.TransactionClient, input: 
   await tx.campaign.update({ where: { id: input.campaignId }, data: { commercialFundingStatus: 'PAID' } })
   await tx.auditLog.create({ data: { actorId: input.actorId, actorRole: input.actorRole, action: 'CAMPAIGN_PAYMENT_RECORDED', entityType: 'Campaign', entityId: input.campaignId, before: { fundingStatus: campaign.commercialFundingStatus }, after: { fundingStatus: 'PAID', reference, amountPaise: input.amountPaise, note: input.note ?? null } } })
   return { alreadyRecorded: false }
+}
+
+/** The client campaigns with no payment recorded: what Finance needs to match a receipt, and no more. */
+export async function listAwaitingPayment(db: PrismaClient, query: { search?: string; skip?: number }) {
+  const search = query.search?.trim()
+  const contains = { contains: search ?? '', mode: 'insensitive' as const }
+  const where: Prisma.CampaignWhereInput = {
+    commercialFundingStatus: 'UNFUNDED',
+    status: { notIn: ['ARCHIVED', 'CANCELLED', 'REJECTED', 'COMPLETED'] },
+    AND: [{ OR: [{ userId: { not: null } }, { ownerEmail: { not: null } }] }, ...(search ? [{ OR: [{ name: contains }, { ownerEmail: contains }] }] : [])],
+  }
+  const [total, campaigns] = await Promise.all([
+    db.campaign.count({ where }),
+    db.campaign.findMany({ where, select: { id: true, name: true, metadata: true, ownerEmail: true, status: true, startsAt: true, endsAt: true }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: query.skip ?? 0, take: 50 }),
+  ])
+  return { total, campaigns: campaigns.map(({ metadata, ...item }) => ({ ...item, advertiser: typeof (metadata as Record<string, unknown> | null)?.advertiser === 'string' ? (metadata as Record<string, unknown>).advertiser as string : null })) }
 }

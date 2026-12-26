@@ -1,3 +1,4 @@
+import { PAYMENT_ROLES } from "@/apps/api/src/domain/campaign-payment";
 import { assertSponsoredPlacement } from "@/apps/api/src/domain/campaign-guards";
 import { canAdmin } from "@/apps/api/src/domain/admin-auth";
 import { NextResponse } from "next/server";
@@ -50,7 +51,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     const assignments = campaign.assignments.map(assignment => ({ ...assignment, display: { ...assignment.display, connectivity: getDisplayConnectivity(assignment.display.lastHeartbeatAt ?? undefined) } }));
     const campaignPublic = withoutCampaignDeliveryDates(campaign);
     const timezone = DEFAULT_CAMPAIGN_TIMEZONE;
-    return NextResponse.json({ data: safe({ ...campaignPublic, startDate: campaignDateInTimezone(campaign.startsAt, timezone), endDate: campaign.endsAt ? campaignDateInTimezone(new Date(campaign.endsAt.getTime() - 1), timezone) : null, timezone, assignments, analytics: { completedPlays, qrScans, scanRate: completedPlays === 0 ? null : (qrScans / completedPlays) * 100 } }) });
+    return NextResponse.json({ data: safe({ canRecordPayment: PAYMENT_ROLES.includes(admin.role), ...campaignPublic, startDate: campaignDateInTimezone(campaign.startsAt, timezone), endDate: campaign.endsAt ? campaignDateInTimezone(new Date(campaign.endsAt.getTime() - 1), timezone) : null, timezone, assignments, analytics: { completedPlays, qrScans, scanRate: completedPlays === 0 ? null : (qrScans / completedPlays) * 100 } }) });
   } catch (error) { return errorResponse(error); }
 }
 
