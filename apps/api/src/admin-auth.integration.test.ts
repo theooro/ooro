@@ -114,9 +114,11 @@ test('admin email/password workflow, generic failures, session revocation, and s
   await prisma.adminLoginAttempt.deleteMany({ where: { key: 'ip:127.0.0.1' } })
   const lockUser = await prisma.user.create({ data: { phone: `lock-auth-${suffix}`, email: `lock-${suffix}@example.test`, passwordHash: await hashPassword('lock password 123'), role: 'ADMIN', accountStatus: 'ACTIVE' } })
   const lockoutResponses = []
-  for (let attempt = 0; attempt < 5; attempt++) lockoutResponses.push((await app.inject({ method: 'POST', url: '/api/auth/admin/login', payload: { email: lockUser.email, password: 'incorrect password 123' } })).statusCode)
+  // Five guesses lock the account only for the address they come from, so it has to be a real one.
+  const lockSource = `45.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.7`
+  for (let attempt = 0; attempt < 5; attempt++) lockoutResponses.push((await app.inject({ method: 'POST', url: '/api/auth/admin/login', remoteAddress: lockSource, payload: { email: lockUser.email, password: 'incorrect password 123' } })).statusCode)
   assert.ok(lockoutResponses.every(status => status === 401 || status === 429))
-  assert.ok([401, 429].includes((await app.inject({ method: 'POST', url: '/api/auth/admin/login', payload: { email: lockUser.email, password: 'lock password 123' } })).statusCode))
+  assert.ok([429].includes((await app.inject({ method: 'POST', url: '/api/auth/admin/login', remoteAddress: lockSource, payload: { email: lockUser.email, password: 'lock password 123' } })).statusCode))
   const expiredToken = createPasswordToken()
   await prisma.user.update({ where: { id: lockUser.id }, data: { passwordResetTokenHash: passwordTokenHash(expiredToken), passwordResetTokenExpiresAt: new Date(Date.now() - 1_000) } })
   assert.equal((await app.inject({ method: 'POST', url: '/api/auth/admin/reset-password', payload: { token: expiredToken, password: 'expired password 123' } })).statusCode, 400)

@@ -1,4 +1,4 @@
-import { isIP } from "node:net";
+import { publicAddress } from "@/apps/api/src/domain/client-ip";
 
 /**
  * The visitor's address as reported by the proxy in front of this web server. Which header to
@@ -13,7 +13,8 @@ export function visitorAddress(headers: Headers): string | null {
   // Entries to the left are whatever the visitor chose to send.
   const hops = Math.max(1, Math.floor(Number(process.env.OORO_CLIENT_IP_HOPS) || 1));
   const value = parts[parts.length - hops];
-  return value && isIP(value) ? value : null;
+  // A proxy or private address is shared by many people and is not a visitor.
+  return publicAddress(value);
 }
 
 /** Headers telling the API whom this server is calling on behalf of. */

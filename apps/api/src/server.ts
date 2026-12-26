@@ -62,8 +62,10 @@ import { readTrustedDatabaseTime, trustedServerInstanceId } from './domain/trust
 import { databaseReady } from './domain/readiness.js'
 import { toMinorUnits } from './domain/money.js'
 import { clientIp } from './domain/client-ip.js'
-import { accountForVerifiedContact } from './domain/driver-identity.js'
-import { loginAttempt, returnToken, takeToken } from './domain/rate-limit.js'
+import { accountForVerifiedContact, holderInclude, release, squats } from './domain/driver-identity.js'
+import { storedDriverPhones, supportedPhone } from './domain/phone-policy.js'
+import { registerIdentityChanges } from './identity-changes.js'
+import { loginAttempt, takeAll, takeToken } from './domain/rate-limit.js'
 
 const app = Fastify({ logger: true, trustProxy: config.trustedProxies.length ? config.trustedProxies : false })
 const visitorIp = (request: FastifyRequest) => clientIp(request, config.internalProxyKey)
@@ -173,12 +175,9 @@ async function getOrCreateDisplayRecoveryCode(displayId: string, rotate = false)
  */
 async function reservePairingAttempt(ip: string | null, deviceId: string) {
   const keys: Array<[string, number]> = [...(ip ? [[`pair:ip:${ip}`, 10] as [string, number]] : []), [`pair:device:${hashSecret(deviceId)}`, 10], ['pair:global', 600]]
-  for (const [index, [key, limit]] of keys.entries()) {
-    if (await takeToken(prisma, key, { limit, windowSeconds: 900, blockSeconds: 1800 })) continue
-    for (const [earlier] of keys.slice(0, index)) await returnToken(prisma, earlier)
-    throw new ApiError('PAIRING_RATE_LIMITED', 'Too many pairing attempts. Wait before trying again.', 429)
-  }
-  return async () => { for (const [key] of keys) await returnToken(prisma, key) }
+  const giveBack = await takeAll(prisma, keys.map(([key, limit]) => ({ key, limit, windowSeconds: 900, blockSeconds: 1800 })))
+  if (!giveBack) throw new ApiError('PAIRING_RATE_LIMITED', 'Too many pairing attempts. Wait before trying again.', 429)
+  return giveBack
 }
 
 async function recordPairingFailure(subject: string) {
@@ -472,22 +471,22 @@ app.get('/api/driver/auth/config', async (request, reply) => {
   return ok(request, { emailEnabled: config.driverAuthEmailEnabled, googleEnabled: config.driverAuthGoogleEnabled, phoneEnabled: config.driverAuthPhoneEnabled, googleWebClientId: config.driverAuthGoogleEnabled ? config.googleWebClientId : undefined }, reply)
 })
 
+async function takeEmailCode(email: string, ip: string | null) {
+  if (!await takeToken(prisma, `email-otp:cooldown:${email}`, { limit: 1, windowSeconds: 30, blockSeconds: 30 })) return false
+  const limits: Array<[string, number, number]> = [...(ip ? [[`email-otp:ip:${ip}`, 100, 3600] as [string, number, number]] : []), [`email-otp:hour:${email}`, 5, 3600], ['email-otp:budget', config.otpDailyBudget, 86_400]]
+  return Boolean(await takeAll(prisma, limits.map(([key, limit, seconds]) => ({ key, limit, windowSeconds: seconds, blockSeconds: Math.min(seconds, 3600) }))))
+}
+
 const genericDriverEmailResponse = { message: 'If this email can be used for OORO Driver, a verification code will be sent.' }
 app.post('/api/driver/auth/email/request-otp', async (request, reply) => {
   if (!config.driverAuthEmailEnabled) throw notFound('Email authentication is unavailable')
   const email = normalizeDriverEmail(bodyOf(request, z.object({ email: z.string().email().max(254) })).email)
   const now = new Date()
-  const existing = await prisma.user.findUnique({ where: { email }, include: { driver: true, authIdentities: { where: { provider: 'email' }, select: { driverId: true } } } })
-  const driverId = existing?.authIdentities[0]?.driverId
+  const existing = await prisma.user.findUnique({ where: { email }, include: holderInclude })
+  const driverId = existing?.authIdentities.find(identity => identity.provider === 'email')?.driverId
   const ip = visitorIp(request)
-  const [latest, emailCount, ipCount, accountCount] = await Promise.all([
-    prisma.driverEmailOtpChallenge.findFirst({ where: { email, consumedAt: null }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
-    prisma.driverEmailOtpChallenge.count({ where: { email, createdAt: { gte: new Date(now.getTime() - 60 * 60_000) } } }),
-    ip ? prisma.driverEmailOtpChallenge.count({ where: { requestedIp: ip, createdAt: { gte: new Date(now.getTime() - 60 * 60_000) } } }) : Promise.resolve(0),
-    driverId ? prisma.driverEmailOtpChallenge.count({ where: { driverId, createdAt: { gte: new Date(now.getTime() - 60 * 60_000) } } }) : Promise.resolve(0),
-  ])
-  const eligible = !existing || Boolean(driverId)
-  const rateLimited = Boolean(latest && now.getTime() - latest.createdAt.getTime() < 30_000) || emailCount >= 5 || ipCount >= 100 || accountCount >= 5
+  const eligible = !existing || Boolean(driverId) || squats(existing, 'email')
+  const rateLimited = eligible && !await takeEmailCode(email, ip)
   if (eligible && !rateLimited) {
     await prisma.driverEmailOtpChallenge.updateMany({ where: { email, consumedAt: null }, data: { consumedAt: now } })
     const code = String(randomInt(100000, 1000000))
@@ -516,7 +515,7 @@ app.post('/api/driver/auth/email/verify-otp', async (request, reply) => {
   }
   const consumed = await prisma.driverEmailOtpChallenge.updateMany({ where: { id: challenge.id, consumedAt: null, attempts: { lte: 5 } }, data: { consumedAt: now } })
   if (consumed.count !== 1) throw unauthorized('Invalid or expired verification code')
-  let user = await prisma.$transaction(tx => accountForVerifiedContact(tx, 'email', [email]))
+  let user: Prisma.UserGetPayload<{ include: { driver: true; authIdentities: true } }> | null = await prisma.$transaction(tx => accountForVerifiedContact(tx, 'email', [email]))
   if (user && !user.authIdentities.some(identity => identity.provider === 'email' && identity.subject === email)) throw unauthorized('Invalid or expired verification code')
   if (user && !user.driver) throw unauthorized('Invalid or expired verification code')
   if (!user) {
@@ -542,6 +541,8 @@ app.post('/api/driver/auth/google', async (request, reply) => {
   try { verified = await verifyGoogleIdToken(idToken) } catch (error) { request.log.warn({ event: 'driver_google_token_rejected', reason: error instanceof Error ? error.message : 'verification_failed' }, 'driver Google token rejected'); throw unauthorized('Google authentication could not be verified') }
   let identity = await prisma.driverAuthIdentity.findUnique({ where: { provider_subject: { provider: 'google', subject: verified.subject } }, include: { user: true, driver: true } })
   if (!identity) {
+    // Google has proved the address, so an account that only typed it does not keep it.
+    await releaseSquatter(verified.email, null)
     const emailOwner = await prisma.user.findUnique({ where: { email: verified.email }, select: { id: true } })
     if (emailOwner) throw new ApiError('GOOGLE_ACCOUNT_LINK_REQUIRED', 'This Google account must be linked from the authenticated driver account', 409)
     try {
@@ -576,12 +577,22 @@ app.post('/api/driver/auth/google/link', async (request, reply) => {
   return ok(request, { linked: true, provider: 'google' }, reply)
 })
 
+/** After someone proves an address, take it off an unused account that only typed it. */
+async function releaseSquatter(email: string, provenBy: string | null) {
+  await prisma.$transaction(async tx => {
+    const holder = await tx.user.findUnique({ where: { email }, include: holderInclude })
+    if (holder && holder.id !== provenBy && squats(holder, 'email')) await release(tx, holder, 'email')
+  })
+}
+
 app.post('/api/driver/auth/email/link/request-otp', async (request, reply) => {
   if (!config.driverAuthEmailEnabled) throw notFound('Email authentication is unavailable')
   const auth = await requireAuth(request); const driver = await driverFrom(auth)
   const email = normalizeDriverEmail(bodyOf(request, z.object({ email: z.string().email().max(254) })).email)
   const owner = await prisma.user.findUnique({ where: { email }, select: { id: true } })
   if (owner && owner.id !== auth.userId) throw new ApiError('EMAIL_ACCOUNT_LINK_REQUIRED', 'This email belongs to another OORO account', 409)
+  if (driver.user.emailVerifiedAt && driver.user.email && normalizeDriverEmail(driver.user.email) !== email) throw new ApiError('VERIFICATION_REQUIRED', 'Change your verified e-mail address from your profile security settings.', 409)
+  if (!await takeToken(prisma, `email-link:driver:${driver.id}`, { limit: 5, windowSeconds: 3600, blockSeconds: 3600 })) throw new ApiError('OTP_RATE_LIMIT', 'Please wait before requesting another code', 429)
   const now = new Date()
   const latest = await prisma.driverEmailOtpChallenge.findFirst({ where: { email, driverId: driver.id, consumedAt: null }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } })
   if (latest && now.getTime() - latest.createdAt.getTime() < 30_000) throw new ApiError('OTP_RESEND_COOLDOWN', 'Please wait before requesting another code', 429)
@@ -601,30 +612,28 @@ app.post('/api/driver/auth/email/link/verify-otp', async (request, reply) => {
   const counted = await prisma.driverEmailOtpChallenge.updateMany({ where: { id: challenge.id, consumedAt: null, attempts: { lt: 5 }, expiresAt: { gt: now } }, data: { attempts: { increment: 1 } } })
   if (counted.count !== 1 || driverEmailOtpHash(email, input.code) !== challenge.codeHash) { if (challenge.attempts + 1 >= 5) await prisma.driverEmailOtpChallenge.updateMany({ where: { id: challenge.id, consumedAt: null }, data: { consumedAt: now } }); throw unauthorized('Invalid or expired verification code') }
   const consumed = await prisma.driverEmailOtpChallenge.updateMany({ where: { id: challenge.id, consumedAt: null, attempts: { lte: 5 } }, data: { consumedAt: now } }); if (consumed.count !== 1) throw unauthorized('Invalid or expired verification code')
+  if (driver.user.emailVerifiedAt && driver.user.email && normalizeDriverEmail(driver.user.email) !== email) throw new ApiError('VERIFICATION_REQUIRED', 'Change your verified e-mail address from your profile security settings.', 409)
+  await releaseSquatter(email, auth.userId)
   const owner = await prisma.user.findUnique({ where: { email }, select: { id: true } }); if (owner && owner.id !== auth.userId) throw new ApiError('EMAIL_ACCOUNT_LINK_REQUIRED', 'This email belongs to another OORO account', 409)
   await prisma.$transaction(async (tx) => { await tx.user.update({ where: { id: auth.userId }, data: { email, emailVerifiedAt: now } }); await tx.driverAuthIdentity.upsert({ where: { driverId_provider: { driverId: driver.id, provider: 'email' } }, update: { subject: email, email, verifiedAt: now }, create: { driverId: driver.id, userId: auth.userId, provider: 'email', subject: email, email, verifiedAt: now } }) })
   return ok(request, { linked: true, provider: 'email' }, reply)
 })
 
-const otpPhone = (input: string) => {
+/** The number a code is kept under. Drivers who already have an account keep signing in wherever they are. */
+async function otpPhone(input: string) {
   if (config.stagingOtpTestMode && input === config.stagingOtpTestPhone) return input
-  const phone = normalizeIndianPhone(input)
-  if (!phone) throw new ApiError('INVALID_PHONE', 'Enter a valid Indian mobile number', 422)
+  const phone = supportedPhone(input) ?? (await storedDriverPhones(prisma, input))[0]
+  if (!phone) throw new ApiError('INVALID_PHONE', 'Enter a mobile number from a supported country', 422)
   return phone
 }
 
 app.post('/api/auth/request-otp', async (request, reply) => {
   if (!config.driverAuthPhoneEnabled) throw notFound('Phone authentication is unavailable')
-  const phone = otpPhone(bodyOf(request, z.object({ phone: z.string().min(7).max(20) })).phone)
-  if (!await takeToken(prisma, `otp:cooldown:${phone}`, { limit: 1, windowSeconds: 30, blockSeconds: 30 })) throw new ApiError('OTP_RESEND_COOLDOWN', 'Please wait before requesting another code', 429)
+  const phone = await otpPhone(bodyOf(request, z.object({ phone: z.string().min(7).max(20) })).phone)
   const ip = visitorIp(request)
-  // Narrowest first, so a refused request does not spend the shared daily budget.
-  const limits: Array<[string, number, number]> = [[`otp:hour:${phone}`, 5, 3600], [`otp:day:${phone}`, 10, 86_400], ...(ip ? [[`otp:ip:${ip}`, 30, 3600] as [string, number, number]] : []), ['otp:budget', config.otpDailyBudget, 86_400]]
-  for (const [key, limit, seconds] of limits) {
-    if (await takeToken(prisma, key, { limit, windowSeconds: seconds, blockSeconds: Math.min(seconds, 3600) })) continue
-    if (key === 'otp:budget') request.log.error({ event: 'otp_daily_budget_exhausted' }, 'daily OTP budget exhausted')
-    throw new ApiError('OTP_RATE_LIMIT', 'Please wait before requesting another code', 429)
-  }
+  if (!await takeToken(prisma, `otp:cooldown:${phone}`, { limit: 1, windowSeconds: 30, blockSeconds: 30 })) throw new ApiError('OTP_RESEND_COOLDOWN', 'Please wait before requesting another code', 429)
+  const limits: Array<[string, number, number]> = [...(ip ? [[`otp:ip:${ip}`, 30, 3600] as [string, number, number]] : []), [`otp:hour:${phone}`, 5, 3600], [`otp:day:${phone}`, 10, 86_400], ['otp:budget', config.otpDailyBudget, 86_400]]
+  if (!await takeAll(prisma, limits.map(([key, limit, seconds]) => ({ key, limit, windowSeconds: seconds, blockSeconds: Math.min(seconds, 3600) })))) throw new ApiError('OTP_RATE_LIMIT', 'Please wait before requesting another code', 429)
   const stagingTestPhone = config.stagingOtpTestMode && phone === config.stagingOtpTestPhone
   const code = stagingTestPhone ? config.stagingOtpTestCode : config.nodeEnv !== 'production' && config.devMockOtpEnabled ? config.devMockOtp : String(randomInt(100000, 1000000))
   const expiresAt = new Date(Date.now() + config.otpTtlSeconds * 1000)
@@ -642,14 +651,15 @@ app.post('/api/auth/request-otp', async (request, reply) => {
 app.post('/api/auth/verify-otp', async (request, reply) => {
   if (!config.driverAuthPhoneEnabled) throw notFound('Phone authentication is unavailable')
   const input = bodyOf(request, z.object({ phone: z.string().min(7).max(20), code: z.string().length(6), name: z.string().min(1).optional() }))
-  const { code, name } = input, phone = otpPhone(input.phone)
+  const { code, name } = input, phone = await otpPhone(input.phone)
+  const stored = await storedDriverPhones(prisma, phone)
   const challenge = await prisma.otpChallenge.findFirst({ where: { phone, consumedAt: null, expiresAt: { gt: new Date() } }, orderBy: { createdAt: 'desc' } })
   if(challenge) await prisma.otpChallenge.update({where:{id:challenge.id},data:{attempts:{increment:1}}})
   if (!challenge || challenge.attempts >= 5 || challenge.codeHash !== hashOtp(phone, code)) throw new ApiError('INVALID_OTP', 'Invalid or expired OTP', 401)
   const consumed = await prisma.otpChallenge.updateMany({ where: { id: challenge.id, consumedAt:null, attempts:{lte:5} }, data: { consumedAt: new Date() } }); if(consumed.count!==1) throw unauthorized('Code already used or too many attempts')
   const user = await prisma.$transaction(async tx => {
     // Older records may hold the number without the country code.
-    const existing = await accountForVerifiedContact(tx, 'phone', [phone, phone.slice(3), input.phone])
+    const existing = await accountForVerifiedContact(tx, 'phone', [phone, input.phone, ...stored])
     if (existing && existing.role !== 'DRIVER') throw unauthorized('Driver authentication not permitted for this account')
     const data = { phone, phoneVerifiedAt: new Date(), ...(name ? { name } : {}) }
     return existing ? tx.user.update({ where: { id: existing.id }, data }) : tx.user.create({ data: { ...data, role: 'DRIVER', accountStatus: 'PENDING' } })
@@ -839,6 +849,8 @@ app.patch('/api/drivers/me', async (request, reply) => {
     if (!same) throw new ApiError('VERIFICATION_REQUIRED', `Your verified ${field === 'phone' ? 'mobile number' : 'e-mail address'} signs you in and cannot be changed here. Contact OORO support.`, 409)
     delete input[field]
   }
+  if (input.phone) input.phone = normalizeIndianPhone(input.phone) ?? input.phone
+  if (input.email) input.email = normalizeDriverEmail(input.email)
   const updated = await prisma.$transaction(async (tx) => { if (input.name !== undefined || input.email !== undefined || input.phone !== undefined) await tx.user.update({ where: { id: driver.userId }, data: { ...(input.name !== undefined ? { name: input.name } : {}), ...(input.email !== undefined ? { email: input.email, emailVerifiedAt: input.email === driver.user.email ? driver.user.emailVerifiedAt : null } : {}), ...(input.phone !== undefined ? { phone: input.phone, phoneVerifiedAt: input.phone === driver.user.phone ? driver.user.phoneVerifiedAt : null } : {}) } }); return tx.driver.update({ where: { id: driver.id }, data: { city: input.city, preferredLanguage: input.preferredLanguage, dateOfBirth: input.dateOfBirth, profilePhotoUrl: input.profilePhotoUrl, emergencyContact: input.emergencyContact as any } }) })
   return ok(request, asJson(updated), reply)
 })
@@ -962,7 +974,7 @@ app.get('/api/vehicles/:vehicleId', async (request, reply) => { const auth = awa
 app.patch('/api/vehicles/:vehicleId', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const { vehicleId } = request.params as { vehicleId: string }; const v = await prisma.vehicle.findFirst({ where: { id: vehicleId, driverId: d.id } }); if (!v) throw notFound('Vehicle not found')
   const input = bodyOf(request, vehicleSchema.partial())
   // Advertisers, screens and play records know a verified vehicle by these.
-  const locked = ['VERIFIED', 'ACTIVE'].includes(v.status) || await prisma.display.count({ where: { vehicleId } }) > 0
+  const locked = d.user.accountStatus === 'ACTIVE' || ['VERIFIED', 'ACTIVE'].includes(v.status) || await prisma.display.count({ where: { vehicleId } }) > 0
   if (locked && (['registrationNumber', 'type', 'cabType'] as const).some(field => input[field] !== undefined && input[field] !== v[field])) throw new ApiError('VEHICLE_IDENTITY_LOCKED', 'This vehicle is verified. Contact OORO support to change its registration or type.', 409)
   return ok(request, await prisma.vehicle.update({ where: { id: vehicleId }, data: input }), reply) })
 
@@ -2364,6 +2376,7 @@ app.register(registerPartnerRuntime)
 registerAssignments(app)
 registerScreenEvents(app)
 registerRadius(app)
+registerIdentityChanges(app)
 
 app.setErrorHandler((error, request, reply) => {
   const prismaCode = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined

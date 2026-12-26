@@ -72,3 +72,31 @@ test('a verified vehicle keeps its identity until staff verify a change', { skip
   assert.equal(harmless.statusCode, 200, harmless.body)
   assert.equal((await prisma.vehicle.findUniqueOrThrow({ where: { id: vehicle.id } })).registrationNumber, `KA-${run}`)
 })
+
+test('an address typed into a profile does not stop its owner getting a code', { skip: !enabled }, async () => {
+  const squatter = await driver({ phone: number(), phoneVerifiedAt: new Date() })
+  const email = `owner-${randomUUID()}@example.test`
+  assert.equal((await app.inject({ method: 'PATCH', url: '/api/drivers/me', headers: squatter.headers, payload: { email } })).statusCode, 200)
+  assert.equal((await app.inject({ method: 'POST', url: '/api/driver/auth/email/request-otp', payload: { email } })).statusCode, 202)
+  assert.equal(await prisma.driverEmailOtpChallenge.count({ where: { email } }), 1)
+})
+
+test('a driver with real records is never split into a new account', { skip: !enabled }, async () => {
+  const address = `records-${randomUUID()}@example.test`, phone = number()
+  const own = await driver({ email: address, emailVerifiedAt: new Date(), phone }, address)
+  await prisma.vehicle.create({ data: { driverId: own.user.driver!.id, type: 'AUTO', registrationNumber: `KA-R-${randomUUID().slice(0, 8)}`, manufacturer: 'Bajaj', model: 'RE' } })
+  const sent = await app.inject({ method: 'POST', url: '/api/auth/request-otp', payload: { phone } })
+  const verified = await app.inject({ method: 'POST', url: '/api/auth/verify-otp', payload: { phone, code: sent.json().data.devOtp } })
+  assert.equal(verified.statusCode, 409, verified.body)
+  assert.equal(verified.json().error.code, 'SIGN_IN_ANOTHER_WAY')
+  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: own.user.id } })).phone, phone)
+  assert.equal(await prisma.user.count({ where: { phone } }), 1)
+})
+
+test('an approved driver cannot rewrite a vehicle even before it is marked verified', { skip: !enabled }, async () => {
+  const run = randomUUID().slice(0, 8)
+  const own = await driver({ phone: number(), phoneVerifiedAt: new Date() })
+  await prisma.user.update({ where: { id: own.user.id }, data: { accountStatus: 'ACTIVE' } })
+  const vehicle = await prisma.vehicle.create({ data: { driverId: own.user.driver!.id, type: 'AUTO', registrationNumber: `KA-A-${run}`, manufacturer: 'Bajaj', model: 'RE' } })
+  assert.equal((await app.inject({ method: 'PATCH', url: `/api/vehicles/${vehicle.id}`, headers: own.headers, payload: { registrationNumber: `KA-B-${run}` } })).statusCode, 409)
+})

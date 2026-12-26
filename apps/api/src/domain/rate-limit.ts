@@ -32,25 +32,35 @@ export async function returnToken(db: PrismaClient, key: string) {
 const WINDOW = { windowSeconds: 900, blockSeconds: 900 }
 
 /**
+ * Count one use against each limit, or none of them: a refused request costs the others nothing.
+ * List the caller's own limits first, so a blocked caller cannot spend someone else's allowance.
+ */
+export async function takeAll(db: PrismaClient, limits: Array<Limit & { key: string }>) {
+  const taken: string[] = []
+  const release = async () => { for (const key of taken) await returnToken(db, key) }
+  for (const { key, ...limit } of limits) {
+    if (!await takeToken(db, key, limit)) { await release(); return null }
+    taken.push(key)
+  }
+  return release
+}
+
+/**
  * Reserve a password attempt before checking the password; call `succeeded` to give it back.
  * The tight limit is per account and address together, so guessing from one place does not lock
  * the account's owner out elsewhere. The wider ones stop distributed guessing and spraying.
+ * Without a trustworthy address only the account ceiling applies: a shared bucket would let a few
+ * wrong guesses lock the owner out.
  */
 export async function loginAttempt(db: PrismaClient, account: string, ip: string | null) {
-  const pair = `login:pair:${account}|${ip ?? '-'}`
-  const limits: Array<[string, number]> = [...(ip ? [[`login:ip:${ip}`, 100] as [string, number]] : []), [pair, 5], [`login:account:${account}`, 30]]
-  const taken: string[] = []
-  for (const [key, limit] of limits) {
-    if (!await takeToken(db, key, { limit, ...WINDOW })) {
-      // A refused attempt never reached the password check, so it costs the other counters nothing.
-      for (const earlier of taken) await returnToken(db, earlier)
-      throw new ApiError('LOGIN_RATE_LIMITED', 'Too many sign-in attempts. Please try again later.', 429)
-    }
-    taken.push(key)
-  }
+  const pair = ip ? `login:pair:${account}|${ip}` : null
+  const total = `login:account:${account}`
+  const limits: Array<[string, number]> = [...(ip ? [[`login:ip:${ip}`, 100], [pair!, 5]] as Array<[string, number]> : []), [total, 100]]
+  const release = await takeAll(db, limits.map(([key, limit]) => ({ key, limit, ...WINDOW })))
+  if (!release) throw new ApiError('LOGIN_RATE_LIMITED', 'Too many sign-in attempts. Please try again later.', 429)
   return {
     async succeeded() {
-      await db.adminLoginAttempt.deleteMany({ where: { key: { in: [pair, `login:account:${account}`] } } })
+      await db.adminLoginAttempt.deleteMany({ where: { key: { in: [...(pair ? [pair] : []), total] } } })
       if (ip) await returnToken(db, `login:ip:${ip}`)
     },
   }

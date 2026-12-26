@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client'
+import { canBecome } from './campaign-status.js'
 
 export const UNASSIGNABLE_DISPLAY_STATES = ['DISABLED', 'BLOCKED', 'MAINTENANCE', 'UNPAIRED', 'DELETED']
 
@@ -40,6 +41,9 @@ export async function applyCampaignScreens(tx: Prisma.TransactionClient, request
   await tx.$queryRaw`SELECT 1 FROM "Campaign" WHERE id = ${campaignId}::uuid FOR UPDATE`
   const campaign = await tx.campaign.findUniqueOrThrow({ where: { id: campaignId }, select: { updatedAt: true, status: true } })
   if (request.expectedUpdatedAt && campaign.updatedAt.getTime() !== request.expectedUpdatedAt.getTime()) throw new CampaignPublishError('CAMPAIGN_CHANGED', 'Someone else saved this campaign. Reload it and apply your change again.')
+
+  // Rechecked under the row lock: the status may have moved since the caller read it.
+  if (request.status && !canBecome(campaign.status, request.status)) throw new CampaignPublishError('CAMPAIGN_CHANGED', 'This campaign changed since you opened it. Reload it and apply your change again.')
 
   // A status or content change keeps the selection, so it runs in the database however large that is.
   if (request.screenIds === undefined && !request.addScreenIds && !request.removeScreenIds && !request.expected?.screenIds) return applyToCurrentScreens(tx, request, campaign.status)

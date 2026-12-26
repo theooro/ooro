@@ -7,6 +7,7 @@ import { runPublishJobs } from './domain/campaign-publish-job.js'
 
 const address = await app.listen({ port: config.port, host: '0.0.0.0' })
 app.log.info(`OORO API listening at ${address}`)
+if (config.nodeEnv === 'production' && (!config.trustedProxies.length || !config.internalProxyKey)) app.log.warn('OORO_TRUSTED_PROXIES or OORO_INTERNAL_PROXY_KEY is not set: per-address sign-in limits are off.')
 // Logged rather than fatal, so a configuration slip cannot take the whole API down.
 void ownerConfigProblem(prisma)
   .then((problem) => { if (problem) app.log.error(problem) })
