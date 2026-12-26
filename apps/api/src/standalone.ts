@@ -3,6 +3,7 @@ import { config } from './config.js'
 import { deliverDuePartnerWebhooks } from './partner-runtime.js'
 import { ownerConfigProblem } from './domain/account-owner.js'
 import { prisma } from './prisma.js'
+import { runPublishJobs } from './domain/campaign-publish-job.js'
 
 const address = await app.listen({ port: config.port, host: '0.0.0.0' })
 app.log.info(`OORO API listening at ${address}`)
@@ -16,7 +17,17 @@ const partnerOutboxTimer = setInterval(() => {
 }, 5000)
 partnerOutboxTimer.unref()
 
+// Bulk campaign publishing. Each batch is claimed with a row lock, so several API processes can run this.
+let publishing = false
+const publishTimer = setInterval(() => {
+  if (publishing) return
+  publishing = true
+  void runPublishJobs(prisma).catch((error) => app.log.error({ err: error }, 'Campaign publish worker failed')).finally(() => { publishing = false })
+}, 2000)
+publishTimer.unref()
+
 const shutdown = async () => {
+  clearInterval(publishTimer)
   clearInterval(partnerOutboxTimer)
   await app.close()
   process.exit(0)

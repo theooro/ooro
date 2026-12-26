@@ -1,3 +1,4 @@
+import { byDisplay, latestVerifiedProofIds } from './domain/latest-per-display.js'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { prisma } from './prisma.js'
@@ -73,10 +74,11 @@ export function registerOperations(app: FastifyInstance) {
   await requirePermission(request,'admin:read')
   const now=new Date(); const india=new Date(now.getTime()+330*60000); const today=new Date(india.toISOString().slice(0,10)+'T00:00:00+05:30')
   const [screens,active,legacyScheduled,pending,creatives,plays,failedCommands]=await Promise.all([
-   prisma.display.findMany({where:{state:{notIn:['DELETED','DISABLED']}},select:{lastHeartbeatAt:true,currentPlaybackState:true,currentCampaignId:true,currentCreativeId:true,currentPlaybackStartedAt:true,proofs:{where:{status:'VALID',playbackCompleted:true},orderBy:{playbackStartedAt:'desc'},take:1,select:{campaignId:true,creativeId:true,playbackStartedAt:true,playbackCompleted:true,status:true}}}}),prisma.campaign.count({where:{status:'ACTIVE'}}),prisma.campaign.count({where:{status:'SCHEDULED'}}),prisma.campaign.count({where:{status:{in:['PENDING_REVIEW','CAMPAIGN_PENDING_REVIEW']}}}),prisma.creative.count({where:{status:'PENDING_REVIEW'}}),prisma.proofOfPlay.count({where:{playbackStartedAt:{gte:today},playbackCompleted:true,status:'VALID'}}),prisma.displayCommand.count({where:{commandType:{in:['SYNC_MANIFEST','REFRESH_MANIFEST']},status:'FAILED'}})
+   prisma.display.findMany({where:{state:{notIn:['DELETED','DISABLED']}},select:{id:true,lastHeartbeatAt:true,currentPlaybackState:true,currentCampaignId:true,currentCreativeId:true,currentPlaybackStartedAt:true}}),prisma.campaign.count({where:{status:'ACTIVE'}}),prisma.campaign.count({where:{status:'SCHEDULED'}}),prisma.campaign.count({where:{status:{in:['PENDING_REVIEW','CAMPAIGN_PENDING_REVIEW']}}}),prisma.creative.count({where:{status:'PENDING_REVIEW'}}),prisma.proofOfPlay.count({where:{playbackStartedAt:{gte:today},playbackCompleted:true,status:'VALID'}}),prisma.displayCommand.count({where:{commandType:{in:['SYNC_MANIFEST','REFRESH_MANIFEST']},status:'FAILED'}})
   ])
+  const proofs=byDisplay(await prisma.proofOfPlay.findMany({where:{id:{in:await latestVerifiedProofIds(prisma,screens.map(s=>s.id))}},select:{displayId:true,campaignId:true,creativeId:true,playbackStartedAt:true,playbackCompleted:true,status:true}}))
   const online=screens.filter(s=>getDisplayConnectivity(s.lastHeartbeatAt??undefined,now,config.heartbeatOnlineSeconds,config.heartbeatDegradedSeconds)==='ONLINE')
-  const playing=online.filter(s=>isVerifiedCurrentPlayback({lastHeartbeatAt:s.lastHeartbeatAt,currentCampaignId:s.currentCampaignId,currentCreativeId:s.currentCreativeId,currentPlaybackStartedAt:s.currentPlaybackStartedAt,currentPlaybackState:s.currentPlaybackState,proof:s.proofs[0]},now,config.heartbeatOnlineSeconds*1000)).length
+  const playing=online.filter(s=>isVerifiedCurrentPlayback({lastHeartbeatAt:s.lastHeartbeatAt,currentCampaignId:s.currentCampaignId,currentCreativeId:s.currentCreativeId,currentPlaybackStartedAt:s.currentPlaybackStartedAt,currentPlaybackState:s.currentPlaybackState,proof:proofs.get(s.id)?.[0]},now,config.heartbeatOnlineSeconds*1000)).length
   return reply.send(response(request,{total:screens.length,online:online.length,offline:screens.length-online.length,playing,idle:online.filter(s=>['IDLE','READY'].includes(s.currentPlaybackState??'')).length,errors:screens.filter(s=>['ERROR','FAILED'].includes(s.currentPlaybackState??'')).length,activeCampaigns:active,legacyScheduledCampaigns:legacyScheduled,pendingCampaigns:pending,pendingCreatives:creatives,playsToday:plays,manifestFailures:failedCommands}))
  })
  app.get('/api/admin/audit-log',async(request,reply)=>{

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Browser suites against a built web app and API with disposable databases.
 #
-#   scripts/ci/e2e.sh public|gated|workspaces
+#   scripts/ci/e2e.sh public|gated|workspaces|acceptance
 #
 # Needs PostgreSQL on 127.0.0.1:55432 (user/password postgres) and `pnpm build`
 # run with NEXT_PUBLIC_API_URL=http://127.0.0.1:3191. Every database named here
@@ -11,7 +11,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
-mode=${1:?usage: e2e.sh public|gated|workspaces}
+mode=${1:?usage: e2e.sh public|gated|workspaces|acceptance}
 logs=test-results/ci-logs
 mkdir -p "$logs"
 
@@ -54,7 +54,7 @@ start_stack() {
   fi
   (cd apps/api && PORT=3191 exec node dist/standalone.js) >"$logs/api-$1.log" 2>&1 &
   api_pid=$!
-  node_modules/.bin/next start -p "$2" >"$logs/web-$1.log" 2>&1 &
+  node_modules/.bin/next "${WEB_COMMAND:-start}" -p "$2" >"$logs/web-$1.log" 2>&1 &
   web_pid=$!
   for _ in $(seq 1 90); do
     curl -sf -o /dev/null "http://127.0.0.1:3191/health" && curl -sf -o /dev/null "http://127.0.0.1:$2/" && return
@@ -123,6 +123,17 @@ case $mode in
     export OORO_WORKSPACE_TEST_DATABASE=$DATABASE_URL
     export OORO_TEST_NEXT=true
     run workspaces --config playwright.workspaces.config.ts
+    ;;
+  acceptance)
+    # Campaign journeys upload creatives, which only a development server can store without R2.
+    # This overwrites .next, so build again before running another mode.
+    WEB_COMMAND=dev
+    # Empty values win over any local env file, so a run can never write to real object storage.
+    export R2_ACCOUNT_ID= R2_BUCKET_NAME= R2_ACCESS_KEY_ID= R2_SECRET_ACCESS_KEY= PUBLIC_ASSET_BASE_URL=
+    start_stack ooro_test_platform_acceptance 3000
+    export OORO_PLATFORM_TEST_URL=http://localhost:3000
+    export OORO_PLATFORM_TEST_DATABASE=$DATABASE_URL
+    run acceptance --config playwright.acceptance.config.ts
     ;;
   *)
     echo "Unknown mode: $mode" >&2

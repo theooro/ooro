@@ -1,3 +1,4 @@
+import { byDisplay, latestHeartbeatIds, latestVerifiedProofIds, recentCommandIds } from './domain/latest-per-display.js'
 import { registerLiveLayoutRoutes, liveLayoutEnabled, recordIssuedLayout } from './live-layout.js'
 import { requireDocumentUploads } from './document-uploads.js'
 import { driverBalance, requestPayout } from './domain/payout-balance.js'
@@ -40,7 +41,7 @@ import { pairingStateAfterAdminRecoveryRequest, pairingStateAfterAuthenticatedHe
 import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand } from './domain/display-command.js'
 import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay } from './domain/proof-policy.js'
 import { completeMfaChallenge, mfaFreshMillis, resetAdminMfa, startMfaChallenge, stepUpMfa, unlockEnrollment } from './domain/admin-mfa.js'
-import { adminRoles, isAdminRole, requiresMfa, deviceOsDeploymentRoles, deviceOsReleaseRoles, deviceOsWriteRoles } from './domain/admin-auth.js'
+import { canAdmin, adminRoles, isAdminRole, requiresMfa, deviceOsDeploymentRoles, deviceOsReleaseRoles, deviceOsWriteRoles } from './domain/admin-auth.js'
 import { asDeviceOsJson } from './domain/deviceos-http.js'
 import { assertApprovedScreenPlayerRelease, assertHttpsDownloadUrl, assertSigningCertificateContinuity, decodeApkBase64, inspectApk } from './domain/apk-release.js'
 import { deviceOsStorage, parseDeviceOsRange, sliceDeviceOsContent, verifyLocalDownloadSignature } from './domain/deviceos-storage.js'
@@ -821,8 +822,9 @@ app.get('/api/driver/dashboard', async (request, reply) => {
     prisma.bankBeneficiary.findMany({ where: { driverId: d.id }, select: { id: true, type: true, maskedAccount: true, verificationStatus: true, rejectionReason: true, verifiedAt: true, updatedAt: true }, orderBy: { createdAt: 'desc' } }),
     prisma.driverConsent.findMany({ where: { driverId: d.id }, select: { agreementVersionId: true, acceptedAt: true, revokedAt: true, agreementVersion: { select: { type: true, version: true, contentHash: true, required: true } } }, orderBy: { acceptedAt: 'desc' } }),
   ])
-  const sum = (status?: string) => earnings.filter((entry) => !status || entry.status === status).reduce((total, entry) => total + entry.amountMinor, 0n)
-  return ok(request, asJson({ profile: { id: d.id, name: d.user.name, phone: d.user.phone, phoneVerified: Boolean(d.user.phoneVerifiedAt), email: d.user.email, emailVerified: Boolean(d.user.emailVerifiedAt), city: d.city, preferredLanguage: d.preferredLanguage, profilePhotoUrl: d.profilePhotoUrl, onboardingStatus: d.onboardingStatus, accountStatus: d.user.accountStatus }, vehicles, duty, dutyHistory, devices, permissions, integrations, rides, earnings: { availableMinor: sum('AVAILABLE'), pendingMinor: sum('PENDING'), settledMinor: sum('SETTLED'), lifetimeMinor: sum(), currency: 'INR', entries: earnings }, payouts, beneficiaries, consents }), reply)
+  // Totals come from the whole ledger; the list below is only its newest entries.
+  const [balance, settled] = await Promise.all([prisma.$transaction(tx => driverBalance(tx, d.id)), prisma.earningEntry.aggregate({ where: { driverId: d.id, status: 'SETTLED' }, _sum: { amountMinor: true } })])
+  return ok(request, asJson({ profile: { id: d.id, name: d.user.name, phone: d.user.phone, phoneVerified: Boolean(d.user.phoneVerifiedAt), email: d.user.email, emailVerified: Boolean(d.user.emailVerifiedAt), city: d.city, preferredLanguage: d.preferredLanguage, profilePhotoUrl: d.profilePhotoUrl, onboardingStatus: d.onboardingStatus, accountStatus: d.user.accountStatus }, vehicles, duty, dutyHistory, devices, permissions, integrations, rides, earnings: { availableMinor: balance.availableBalanceMinor, pendingMinor: balance.pendingBalanceMinor, settledMinor: settled._sum.amountMinor ?? 0n, lifetimeMinor: balance.lifetimeEarningsMinor, currency: 'INR', entries: earnings }, payouts, beneficiaries, consents }), reply)
 })
 app.get('/api/drivers/me/onboarding', async (request, reply) => {
   const auth = await requireAuth(request); const d = await driverFrom(auth)
@@ -1732,6 +1734,7 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     const succeeded = e.playbackCompleted ?? e.success ?? false
     const assetId = e.assetId
     const slot = e.slot ?? 'MAIN'
+    let misplaced = false
     if (slot === 'V3_SPONSOR' && (!e.campaignId || !e.creativeId || !assetId || !e.scheduleItemId)) throw new ApiError('V3_SPONSOR_PROOF_IDENTITY_REQUIRED', 'V3 sponsor proof must identify its campaign, creative, asset, and scheduled manifest item', 422)
     const proofId = canonicalProofId(e.proofId, e.eventId)
     if (!proofId) throw new ApiError('PROOF_ID_REQUIRED', 'Proof identity is required', 422)
@@ -1741,7 +1744,7 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     if (e.campaignSessionId && !(await prisma.campaignSession.findFirst({ where: { id: e.campaignSessionId, displayId: display.id, rideId: e.rideId }, select: { id: true } }))) throw notFound('Session not found')
     if (e.campaignId && !(await prisma.displayCampaignAssignment.findUnique({ where: { displayId_campaignId: { displayId: display.id, campaignId: e.campaignId } }, select: { id: true } }))) throw forbidden('Campaign was not assigned to this display')
     if (e.creativeId) {
-      const creative = await prisma.creative.findUnique({ where: { id: e.creativeId }, select: { id: true, campaignId: true, campaign: { select: { deliverySlot: true } } } })
+      const creative = await prisma.creative.findUnique({ where: { id: e.creativeId }, select: { id: true, campaignId: true, deliverySlot: true, campaign: { select: { deliverySlot: true } } } })
       if (!creative) throw notFound('Creative not found')
       if (e.campaignId && creative.campaignId !== e.campaignId) throw new ApiError('PROOF_CREATIVE_CAMPAIGN_MISMATCH', 'Creative does not belong to campaign', 422)
       if (slot === 'V3_SPONSOR') {
@@ -1749,11 +1752,17 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
         const reference = manifest.sponsorSlot?.creative
         const eligibleItem = manifest.items.find(item => item.campaignId === creative.campaignId && item.creativeId === creative.id && item.assetId === e.assetId && item.id === e.scheduleItemId)
         if (manifest.layoutVersion !== 3 || !reference || reference.campaignId !== creative.campaignId || reference.creativeId !== creative.id || reference.assetId !== e.assetId || !eligibleItem || !eligibleItem.url.startsWith('https://') || !/^[a-f0-9]{64}$/i.test(eligibleItem.checksum ?? '')) throw new ApiError('PROOF_SLOT_MISMATCH', 'V3 sponsor proof does not match the currently authorized scheduled manifest item', 422)
-      } else if ((creative.campaign.deliverySlot ?? 'MAIN') !== slot) throw new ApiError('PROOF_SLOT_MISMATCH', 'Proof slot does not match the approved campaign placement', 422)
+      } else {
+        // Same rule as the manifest, plus an explicit sponsor grant. A mismatch is kept as rejected evidence:
+        // refusing the request would make the player resend it for ever, ahead of every later proof.
+        const sponsored = creative.deliverySlot === 'SPONSORED' || creative.campaign.deliverySlot === 'SPONSORED'
+        // The campaign's own slot stays valid so plays made before a creative was moved are not thrown away.
+        misplaced = slot !== (sponsored ? 'SPONSORED' : 'MAIN') && slot !== (creative.campaign.deliverySlot ?? 'MAIN') && !(slot === 'SPONSORED' && await prisma.displaySponsorSlotAuthorization.findFirst({ where: { displayId: display.id, creativeId: creative.id }, select: { id: true } }))
+      }
       if (assetId && !(await prisma.asset.findFirst({ where: { id: assetId, creativeId: e.creativeId }, select: { id: true } }))) throw new ApiError('PROOF_ASSET_CREATIVE_MISMATCH', 'Asset does not belong to creative', 422)
     }
     const location = await prisma.displayLocationEvent.findFirst({ where: { displayId: display.id, occurredAt: { gte: new Date(started.getTime() - 10 * 60_000), lte: new Date(started.getTime() + 2 * 60_000) } }, orderBy: { occurredAt: 'desc' } })
-    const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, timingVerified: e.timingVerified, status: canonicalProofStatus(succeeded, actual, expected, e.timingVerified), invalidReason: e.timingVerified ? e.failureReason : 'OFFLINE_TIME_UNVERIFIED', slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any
+    const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, timingVerified: e.timingVerified, status: misplaced ? 'REJECTED' : canonicalProofStatus(succeeded, actual, expected, e.timingVerified), invalidReason: misplaced ? 'PROOF_SLOT_MISMATCH' : e.timingVerified ? e.failureReason : 'OFFLINE_TIME_UNVERIFIED', slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any
     try {
       await prisma.$transaction(async (tx) => {
         // The unique proofId index arbitrates concurrent inserts. A serializable
@@ -1791,7 +1800,7 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
       request.log.info({ proofId }, 'proof duplicate acknowledged idempotently')
     }
     const eventId = e.eventId ?? proofId
-    if (eventId) await prisma.playbackEvent.create({ data: { eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId, eventType: succeeded && e.timingVerified ? 'CREATIVE_COMPLETED' : 'CREATIVE_FAILED', occurredAt: ended ?? started, duration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, errorCode: !e.timingVerified ? 'OFFLINE_TIME_UNVERIFIED' : succeeded ? undefined : e.failureReason, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } }).catch((error: any) => error?.code === 'P2002' ? null : Promise.reject(error))
+    if (eventId) await prisma.playbackEvent.create({ data: { eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId, eventType: succeeded && e.timingVerified && !misplaced ? 'CREATIVE_COMPLETED' : 'CREATIVE_FAILED', occurredAt: ended ?? started, duration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, errorCode: !e.timingVerified ? 'OFFLINE_TIME_UNVERIFIED' : succeeded ? undefined : e.failureReason, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } }).catch((error: any) => error?.code === 'P2002' ? null : Promise.reject(error))
     accepted += 1
     acceptedEventIds.push(proofId)
   }
@@ -1919,7 +1928,10 @@ app.post('/api/admin/displays/:displayId/unpair', async (request, reply) => {
   })
   return ok(request, { displayId, ...result }, reply)
 })
-app.get('/api/admin/drivers', async (request, reply) => { await requirePermission(request, 'driver:read'); return ok(request, asJson(await prisma.driver.findMany({ include: { user: true, vehicles: true, documents: { select: { id: true, documentType: true, status: true, rejectionReason: true } } }, orderBy: { createdAt: 'desc' } })), reply) })
+// Credential hashes never leave the server.
+const responseUser = { omit: { passwordHash: true, passwordSetupTokenHash: true, passwordResetTokenHash: true } } as const
+const responseDisplay = { omit: { deviceTokenHash: true } } as const
+app.get('/api/admin/drivers', async (request, reply) => { await requirePermission(request, 'driver:read'); return ok(request, asJson(await prisma.driver.findMany({ include: { user: responseUser, vehicles: true, documents: { select: { id: true, documentType: true, status: true, rejectionReason: true } } }, orderBy: { createdAt: 'desc' } })), reply) })
 app.post('/api/admin/drivers', async (request, reply) => {
   const actor = await requireRoles(request, ['SUPER_ADMIN'])
   const input = bodyOf(request, z.object({ name: z.string().trim().min(2).max(120), phone: z.string().trim().min(7).max(20), city: z.string().trim().max(120).optional() }))
@@ -1939,8 +1951,8 @@ app.post('/api/admin/drivers', async (request, reply) => {
   return reply.code(201).send(response(request, created))
 })
 app.get('/api/admin/drivers/:driverId/review', async (request, reply) => {
-  await requireRoles(request, adminRoles); const { driverId } = request.params as { driverId: string }
-  const driver = await prisma.driver.findUnique({ where: { id: driverId }, include: { user: true, documents: { select: { id: true, documentType: true, status: true, maskedDocumentNumber: true, rejectionReason: true, expiresAt: true, submittedAt: true, verifiedAt: true, verifiedBy: true } }, vehicles: { include: { displays: true } }, consents: { include: { agreementVersion: true } }, integrations: true } })
+  await requirePermission(request, 'driver:read'); const { driverId } = request.params as { driverId: string }
+  const driver = await prisma.driver.findUnique({ where: { id: driverId }, include: { user: responseUser, documents: { select: { id: true, documentType: true, status: true, maskedDocumentNumber: true, rejectionReason: true, expiresAt: true, submittedAt: true, verifiedAt: true, verifiedBy: true } }, vehicles: { include: { displays: responseDisplay } }, consents: { include: { agreementVersion: true } }, integrations: true } })
   if (!driver) throw notFound('Driver not found')
   return ok(request, asJson(driver), reply)
 })
@@ -2002,9 +2014,9 @@ app.post('/api/admin/drivers/:driverId/approval', async (request, reply) => {
   })
   return ok(request, { driverId: updated.id, onboardingStatus: updated.onboardingStatus, accountStatus: input.decision === 'APPROVE' ? 'ACTIVE' : 'PENDING', reason: input.reason }, reply)
 })
-app.get('/api/admin/drivers/:driverId/activation-history', async (request, reply) => { await requireRoles(request, adminRoles); const { driverId } = request.params as { driverId: string }; return ok(request, await prisma.driverActivationReview.findMany({ where: { driverId }, orderBy: { createdAt: 'desc' } }), reply) })
+app.get('/api/admin/drivers/:driverId/activation-history', async (request, reply) => { await requirePermission(request, 'driver:read'); const { driverId } = request.params as { driverId: string }; return ok(request, await prisma.driverActivationReview.findMany({ where: { driverId }, orderBy: { createdAt: 'desc' } }), reply) })
 app.post('/api/admin/drivers/:driverId/beneficiaries/:beneficiaryId/decision', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'FINANCE']); const { driverId, beneficiaryId } = request.params as { driverId: string; beneficiaryId: string }; const input = bodyOf(request, z.object({ status: z.enum(['VERIFIED', 'REJECTED']), reason: z.string().trim().max(500).optional() })); if (input.status === 'REJECTED' && !input.reason) throw new ApiError('REJECTION_REASON_REQUIRED', 'A rejection reason is required', 422); const beneficiary = await prisma.bankBeneficiary.findFirst({ where: { id: beneficiaryId, driverId } }); if (!beneficiary) throw notFound('Beneficiary not found'); const updated = await prisma.bankBeneficiary.update({ where: { id: beneficiaryId }, data: { verificationStatus: input.status, rejectionReason: input.status === 'REJECTED' ? input.reason : null, verifiedAt: input.status === 'VERIFIED' ? new Date() : null } }); await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: `BANK_BENEFICIARY_${input.status}`, entityType: 'BankBeneficiary', entityId: beneficiaryId, before: { verificationStatus: beneficiary.verificationStatus }, after: { verificationStatus: updated.verificationStatus, reason: input.reason }, requestId: request.id } }); return ok(request, { id: updated.id, verificationStatus: updated.verificationStatus, rejectionReason: updated.rejectionReason }, reply) })
-app.get('/api/admin/drivers/:driverId/duty-sessions', async (request, reply) => { await requireRoles(request, adminRoles); const { driverId } = request.params as { driverId: string }; return ok(request, await prisma.dutySession.findMany({ where: { driverId }, orderBy: { startedAt: 'desc' }, take: 200 }), reply) })
+app.get('/api/admin/drivers/:driverId/duty-sessions', async (request, reply) => { await requirePermission(request, 'driver:read'); const { driverId } = request.params as { driverId: string }; return ok(request, await prisma.dutySession.findMany({ where: { driverId }, orderBy: { startedAt: 'desc' }, take: 200 }), reply) })
 app.post('/api/admin/documents/cleanup', async (request, reply) => {
   const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS'])
   requireDocumentUploads()
@@ -2015,10 +2027,10 @@ app.post('/api/admin/documents/cleanup', async (request, reply) => {
   await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DOCUMENT_UPLOAD_CLEANUP', entityType: 'DocumentUploadSession', entityId: 'batch', after: { expired: expired.length, deleted }, requestId: request.id } })
   return ok(request, { expired: expired.length, deleted }, reply)
 })
-app.get('/api/admin/vehicles', async (request, reply) => { await requirePermission(request, 'device:read'); return ok(request, await prisma.vehicle.findMany({ include: { driver: { include: { user: true } }, displays: true } }), reply) })
+app.get('/api/admin/vehicles', async (request, reply) => { await requirePermission(request, 'device:read'); return ok(request, await prisma.vehicle.findMany({ include: { driver: { include: { user: responseUser } }, displays: responseDisplay } }), reply) })
 app.get('/api/admin/displays', async (request, reply) => {
   await requirePermission(request, 'device:read')
-  const rows = await prisma.display.findMany({
+  const screens = await prisma.display.findMany({
     // Disabled screens are already removed from live fleet operations. Their
     // UNPAIR command can still finish in the background if the player returns.
     where: { state: { notIn: ['DELETED', 'DISABLED'] } },
@@ -2032,11 +2044,18 @@ app.get('/api/admin/displays', async (request, reply) => {
       layoutAssignments: { where: { revokedAt: null }, orderBy: { assignedAt: 'desc' }, take: 1, select: { id: true, state: true, template: { select: { name: true } }, revision: { select: { revision: true } } } },
       deviceOsDevice: { select: { enrollmentStatus: true, lastSeenAt: true, capabilities: true, inventory: { where: { packageName: 'com.ooro.screenplayer' }, take: 1, select: { versionName: true, versionCode: true, lastSeenAt: true } } } },
       createdAt: true, updatedAt: true,
-      heartbeats: { select: { occurredAt: true, receivedAt: true, networkType: true, networkConnected: true, storageFree: true, storageTotal: true, appVersion: true, manifestVersion: true, activeLayout: true, layoutContractVersion: true, playbackState: true, currentCampaignId: true, currentCreativeId: true, playbackStartedAt: true }, orderBy: { receivedAt: 'desc' }, take: 1 },
-      proofs: { where: { status: 'VALID', playbackCompleted: true }, select: { creativeId: true, campaignId: true, playbackStartedAt: true, playbackCompleted: true, slot: true, status: true }, orderBy: { playbackStartedAt: 'desc' }, take: 1 },
-      commands: { select: { id: true, commandType: true, status: true, createdAt: true, deliveredAt: true, acknowledgedAt: true, failedAt: true, expiresAt: true, error: true }, orderBy: { createdAt: 'desc' }, take: 20 },
     },
   })
+  const screenIds = screens.map(item => item.id)
+  const [heartbeatIds, proofIds, commandIds] = await Promise.all([latestHeartbeatIds(prisma, screenIds), latestVerifiedProofIds(prisma, screenIds), recentCommandIds(prisma, screenIds, 20)])
+  const [heartbeatRows, proofRows, commandRows] = await Promise.all([
+    prisma.displayHeartbeat.findMany({ where: { id: { in: heartbeatIds } }, select: { displayId: true, occurredAt: true, receivedAt: true, networkType: true, networkConnected: true, storageFree: true, storageTotal: true, appVersion: true, manifestVersion: true, activeLayout: true, layoutContractVersion: true, playbackState: true, currentCampaignId: true, currentCreativeId: true, playbackStartedAt: true } }),
+    prisma.proofOfPlay.findMany({ where: { id: { in: proofIds } }, select: { displayId: true, creativeId: true, campaignId: true, playbackStartedAt: true, playbackCompleted: true, slot: true, status: true } }),
+    prisma.displayCommand.findMany({ where: { id: { in: commandIds } }, orderBy: { createdAt: 'desc' }, select: { displayId: true, id: true, commandType: true, status: true, createdAt: true, deliveredAt: true, acknowledgedAt: true, failedAt: true, expiresAt: true, error: true } }),
+  ])
+  const heartbeats = byDisplay(heartbeatRows), proofs = byDisplay(proofRows), commands = byDisplay(commandRows)
+  const without = <T extends { displayId: string }>(items: T[] = []) => items.map(({ displayId: _displayId, ...item }) => item)
+  const rows = screens.map(item => ({ ...item, heartbeats: without(heartbeats.get(item.id)), proofs: without(proofs.get(item.id)), commands: without(commands.get(item.id)) }))
   const uuid = (value?: string | null) => Boolean(value && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value))
   const now = new Date()
   const recentVerifiedPlayback = (display: typeof rows[number]) => {
@@ -2194,15 +2213,17 @@ app.get('/api/admin/displays/:displayId/location-history', async (request, reply
 app.get('/api/admin/orders', async (request, reply) => { await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS', 'FINANCE']); const query = request.query as { status?: string; search?: string; skip?: string; take?: string }; const orders = await listGuestOrders({ status: query.status, search: query.search?.trim(), skip: Math.min(Number(query.skip ?? 0) || 0, 100000), take: Math.min(Number(query.take ?? 50) || 50, 100) }); return ok(request, orders, reply) })
 app.get('/api/admin/orders/:orderNumber', async (request, reply) => { await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS', 'FINANCE']); const { orderNumber } = request.params as { orderNumber: string }; const order = await findGuestOrder(orderNumber); if (!order) throw notFound('Order not found'); return ok(request, order, reply) })
 app.post('/api/admin/orders/:orderNumber/create-campaign', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS']); const { orderNumber } = request.params as { orderNumber: string }; const order = await findGuestOrder(orderNumber); if (!order) throw notFound('Order not found'); if (order.status !== 'PAID' && order.status !== 'FULFILLED') throw new ApiError('ORDER_NOT_PAID', 'Only paid orders can create campaigns', 409); if (order.campaignId) return ok(request, await prisma.campaign.findUnique({ where: { id: order.campaignId } }), reply); const campaign = await prisma.$transaction(async (tx) => { const created = await tx.campaign.create({ data: { name: `${order.businessName} — Tirupati`, status: 'CREATIVE_REQUIRED', timezone: 'Asia/Kolkata', priority: 0 } }); await updateGuestOrder(order._id.toString(), { campaignId: created.id }); await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'CAMPAIGN_CREATED_FROM_ORDER', entityType: 'Campaign', entityId: created.id, after: { orderNumber } as any, requestId: request.id } }); return created }); return ok(request, campaign, reply) })
-app.get('/api/admin/rides', async (request, reply) => { await requireRoles(request, adminRoles); return ok(request, asJson(await prisma.ride.findMany({ orderBy: { createdAt: 'desc' }, take: 500, include: { verification: true, driver: { include: { user: true } } } })), reply) })
+app.get('/api/admin/rides', async (request, reply) => { await requireRoles(request, adminRoles); return ok(request, asJson(await prisma.ride.findMany({ orderBy: { createdAt: 'desc' }, take: 500, include: { verification: true, driver: { include: { user: responseUser } } } })), reply) })
 app.get('/api/admin/verifications', async (request, reply) => { await requireRoles(request, adminRoles); return ok(request, await prisma.rideVerification.findMany({ orderBy: { rideId: 'desc' }, include: { ride: true } }), reply) })
 app.get('/api/admin/fraud', async (request, reply) => { await requireRoles(request, adminRoles); return ok(request, await prisma.fraudSignal.findMany({ orderBy: { createdAt: 'desc' }, take: 500 }), reply) })
 app.get('/api/admin/proof-of-play', async (request, reply) => {
- await requireRoles(request, adminRoles)
+ const auth = await requireRoles(request, adminRoles)
  const q = z.object({ campaignId:z.string().optional(),creativeId:z.string().optional(),displayId:z.string().uuid().optional(),vehicleId:z.string().uuid().optional(),routeId:z.string().uuid().optional(),from:z.coerce.date().optional(),to:z.coerce.date().optional(),success:z.enum(['true','false']).optional(),skip:z.coerce.number().int().min(0).max(100000).default(0) }).parse(request.query)
  const where = { campaignId:q.campaignId,creativeId:q.creativeId,displayId:q.displayId,playbackStartedAt:{gte:q.from,lte:q.to},playbackCompleted:q.success===undefined?undefined:q.success==='true',display:{vehicleId:q.vehicleId,...(q.routeId?{vehicle:{routeId:q.routeId}}:{})} }
  const [items,total] = await Promise.all([prisma.proofOfPlay.findMany({where,orderBy:{playbackStartedAt:'desc'},take:50,skip:q.skip,include:{display:{select:{name:true,vehicleId:true}}}}),prisma.proofOfPlay.count({where})])
- return ok(request,{items,total,skip:q.skip,take:50},reply)
+ // Where a vehicle was, and on which ride, is only for roles that may see the fleet.
+ const visible = canAdmin(auth.role,'device:read') ? items : items.map(({latitude,longitude,locationAccuracy,locationOccurredAt,rideId,campaignSessionId,...item})=>item)
+ return ok(request,{items:visible,total,skip:q.skip,take:50},reply)
 })
 app.get('/api/admin/earnings', async (request, reply) => { await requirePermission(request, 'finance:read'); return ok(request, asJson(await prisma.earningEntry.findMany({ orderBy: { createdAt: 'desc' }, take: 500 })), reply) })
 app.get('/api/admin/payouts', async (request, reply) => { await requirePermission(request, 'finance:read'); return ok(request, asJson(await prisma.payout.findMany({ orderBy: { createdAt: 'desc' }, take: 500 })), reply) })

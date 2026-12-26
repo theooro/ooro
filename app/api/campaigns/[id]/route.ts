@@ -7,7 +7,8 @@ import { webContext, webOwnerEmail } from "@/lib/web-owner";
 import { advertiserCampaignScope } from "@/lib/advertiser-campaign-scope";
 import { hasRemovedCampaignTiming } from "@/lib/campaign-draft-validation";
 import { withoutCampaignDeliveryDates } from "@/lib/campaign-delivery-presentation";
-import { campaignDateInTimezone, campaignDateWindow, DEFAULT_CAMPAIGN_TIMEZONE } from "@/apps/api/src/domain/campaign-date-window";
+import { campaignDateWindow, DEFAULT_CAMPAIGN_TIMEZONE } from "@/apps/api/src/domain/campaign-date-window";
+import { ADVERTISER_EDITABLE_STATUSES, ADVERTISER_LOCKED_FUNDING, advertiserMetadata, canAdvertiserEdit } from "@/apps/api/src/domain/advertiser-campaign-edit";
 
 type CampaignPatch = { name?: string; description?: string; goal?: string; audience?: string; city?: string; area?: string; media?: string; budget?: number; currency?: string; metadata?: Record<string, unknown>; status?: "DRAFT"; campaignCenterLat?: number | null; campaignCenterLng?: number | null; radiusKm?: number | null; forecastSnapshot?: Record<string, unknown>; forecastGeneratedAt?: string; forecastExpiresAt?: string; forecastVersion?: string; deliveryTier?: "STANDARD" | "PREMIUM_PLUS"; startDate?: string; endDate?: string };
 
@@ -37,11 +38,17 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const existing = await webPrisma.campaign.findUnique({ where: { id } });
     if (!existing) return NextResponse.json({ error: { message: "Campaign not found" } }, { status: 404 });
     if (existing.userId !== context?.account.id && existing.ownerEmail !== email) return NextResponse.json({ error: { message: "You do not have access to this campaign" } }, { status: 403 });
+    if (!canAdvertiserEdit(existing.status, existing.commercialFundingStatus)) return NextResponse.json({ error: { code: "CAMPAIGN_LOCKED", message: "This campaign has been approved or closed. Contact OORO to change it." } }, { status: 409 });
+    let dateWindow: ReturnType<typeof campaignDateWindow> | null = null;
+    if (input.startDate !== undefined || input.endDate !== undefined) {
+      try { dateWindow = campaignDateWindow(input.startDate ?? "", input.endDate ?? "", DEFAULT_CAMPAIGN_TIMEZONE); }
+      catch { return NextResponse.json({ error: { code: "CAMPAIGN_DATE_INVALID", message: "Choose valid inclusive campaign dates in Asia/Kolkata." } }, { status: 422 }); }
+    }
     const target = input?.metadata?.target;
     const citywide = Boolean(target && typeof target === "object" && (target as Record<string, unknown>).mode === "CITYWIDE");
     if (input.status && input.status !== "DRAFT") return NextResponse.json({ error: { code: "CAMPAIGN_APPROVAL_REQUIRED", message: "Campaigns remain drafts until OORO approves and schedules delivery." } }, { status: 422 });
     const metadataInput = input.metadata && typeof input.metadata === "object" && !Array.isArray(input.metadata) ? input.metadata : {};
-    const metadataBudget = metadataInput.budget;
+    const metadataBudget = (metadataInput as Record<string, unknown>).budget;
     const requestedBudget = input.budget !== undefined ? input.budget : metadataBudget;
     const existingMetadata = existing.metadata && typeof existing.metadata === "object" && !Array.isArray(existing.metadata) ? existing.metadata as Record<string, unknown> : {};
     const budgetToValidate = requestedBudget !== undefined ? requestedBudget : existingMetadata.budget;
@@ -62,7 +69,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     }
     const metadataUpdate: Record<string, unknown> = {
       ...existingMetadata,
-      ...metadataInput,
+      ...advertiserMetadata(metadataInput),
+      ...(metadataBudget !== undefined ? { budget: metadataBudget } : {}),
     };
     for (const key of ["goal", "audience", "city", "area", "media", "budget", "currency"] as const) {
       if (input[key] !== undefined) metadataUpdate[key] = input[key];
@@ -92,9 +100,10 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         metadataUpdate.budget = recalculatedBudget;
       }
     }
-    const campaign = await webPrisma.campaign.update({ where: { id }, data: {
+    const campaign = await webPrisma.campaign.update({ where: { id, status: { in: ADVERTISER_EDITABLE_STATUSES }, commercialFundingStatus: { notIn: ADVERTISER_LOCKED_FUNDING } }, data: {
       name: input?.name?.trim() || undefined, description: typeof input?.description === "string" ? input.description : undefined,
       status: input?.status,
+      startsAt: dateWindow?.startsAt, endsAt: dateWindow?.endsAt, timezone: dateWindow?.timezone,
       layout: typeof input?.media === "string" ? input.media : undefined,
       campaignCenterLat: citywide ? null : input?.campaignCenterLat, campaignCenterLng: citywide ? null : input?.campaignCenterLng, radiusKm: citywide ? null : input?.radiusKm,
       forecastSnapshot: citywide ? Prisma.DbNull : input?.forecastSnapshot ? JSON.parse(JSON.stringify(input.forecastSnapshot)) : undefined, forecastGeneratedAt: citywide ? null : input?.forecastGeneratedAt ? new Date(input.forecastGeneratedAt) : undefined, forecastExpiresAt: citywide ? null : input?.forecastExpiresAt ? new Date(input.forecastExpiresAt) : undefined, forecastVersion: citywide ? null : input?.forecastVersion, acceptedForecastVersion: citywide ? null : undefined, acceptedForecastAt: citywide ? null : undefined, deliveryTier: input?.deliveryTier,
@@ -102,5 +111,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       metadata: input.metadata || currentPricing || ["goal", "audience", "city", "area", "media", "budget", "currency"].some((key) => Object.prototype.hasOwnProperty.call(input, key)) ? JSON.parse(JSON.stringify(metadataUpdate)) : undefined,
     } });
     return NextResponse.json({ data: withoutCampaignDeliveryDates(campaign) });
-  } catch { return NextResponse.json({ error: { message: "Campaign could not be updated" } }, { status: 503 }); }
+  } catch (error) {
+    // The status filter above misses when OORO approves or closes the campaign mid-edit.
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") return NextResponse.json({ error: { code: "CAMPAIGN_LOCKED", message: "This campaign changed while you were editing. Reload it." } }, { status: 409 });
+    return NextResponse.json({ error: { message: "Campaign could not be updated" } }, { status: 503 });
+  }
 }

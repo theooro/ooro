@@ -515,6 +515,7 @@ model Campaign {
   @@index([status, startsAt, endsAt])
   @@index([agencyOrganizationId, agencyClientId, updatedAt])
   @@index([ownerEmail, status])
+  publishJobs CampaignPublishJob[]
 }
 
 model DisplayZoneConfig {
@@ -963,6 +964,7 @@ model DisplayHeartbeat {
   display            Display   @relation(fields: [displayId], references: [id], onDelete: Cascade)
 
   @@index([displayId, occurredAt])
+  @@index([displayId, receivedAt])
 }
 
 model DisplayLocationEvent {
@@ -1000,6 +1002,7 @@ model DisplayCommand {
 
   @@unique([displayId, idempotencyKey])
   @@index([displayId, status])
+  @@index([displayId, createdAt])
 }
 
 model MobilityIntegration {
@@ -2291,4 +2294,36 @@ model AdminMfaChallenge {
   createdAt  DateTime  @default(now())
 
   @@index([userId, expiresAt])
+}
+
+/// Adds many screens to a campaign outside the request that asked for it.
+model CampaignPublishJob {
+  id         String                  @id @default(uuid()) @db.Uuid
+  campaignId String                  @db.Uuid
+  status     String                  @default("QUEUED")
+  total      Int                     @default(0)
+  processed  Int                     @default(0)
+  rejected   Int                     @default(0)
+  error      String?
+  attempts   Int                     @default(0)
+  actorId    String?                 @db.Uuid
+  createdAt  DateTime                @default(now())
+  updatedAt  DateTime                @updatedAt
+  campaign   Campaign                @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  targets    CampaignPublishTarget[]
+
+  @@index([status, createdAt])
+  @@index([campaignId, createdAt])
+}
+
+/// The screens chosen when the job was requested.
+model CampaignPublishTarget {
+  jobId     String             @db.Uuid
+  displayId String             @db.Uuid
+  state     String             @default("PENDING")
+  reason    String?
+  job       CampaignPublishJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@id([jobId, displayId])
+  @@index([jobId, state])
 }
