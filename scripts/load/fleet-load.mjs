@@ -8,6 +8,7 @@ import { performance } from 'node:perf_hooks'
 const require = createRequire(new URL('../../apps/api/package.json', import.meta.url))
 const { PrismaClient } = require('@prisma/client')
 const { applyCampaignScreens } = await import('../../apps/api/dist/domain/campaign-publish.js')
+const { enqueuePublish, runPublishJobs } = await import('../../apps/api/dist/domain/campaign-publish-job.js')
 
 const url = process.env.DATABASE_URL ?? ''
 if (!/@127\.0\.0\.1:\d+\/ooro_test_load/.test(url)) throw new Error('Refusing to seed anything but a local ooro_test_load database')
@@ -37,26 +38,42 @@ async function load(label, items, work) {
 }
 
 const screens = Array.from({ length: size }, (_, i) => ({ id: randomUUID(), token: `load-${run}-${i}`, i }))
-for (const part of chunks(screens)) await prisma.display.createMany({ data: part.map(s => ({ id: s.id, deviceId: `load-${run}-${s.i}`, name: `Load ${s.i}`, state: 'ONLINE', pairingStatus: 'PAIRED', supportsDeliveryQuota: true, appVersion: '1.4.0', lastHeartbeatAt: new Date(), deviceTokenHash: createHash('sha256').update(s.token).digest('hex') })) })
+for (const part of chunks(screens)) await prisma.display.createMany({ data: part.map(s => ({ id: s.id, deviceId: `load-${run}-${s.i}`, name: `Load ${run} ${s.i}`, state: 'ONLINE', pairingStatus: 'PAIRED', supportsDeliveryQuota: true, appVersion: '1.4.0', lastHeartbeatAt: new Date(), deviceTokenHash: createHash('sha256').update(s.token).digest('hex') })) })
 
 const campaigns = []
 for (let c = 0; c < campaignCount; c++) campaigns.push(await prisma.campaign.create({ data: { name: `Load ${run} ${c}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST', creatives: { create: { name: 'ad', type: 'IMAGE', status: 'APPROVED', durationSeconds: 10, asset: { create: { url: `/uploads/load-${c}.png`, storageKey: `load-${c}`, checksum: 'a'.repeat(64), active: true } } } } } }))
 
-const publishTimes = []
+// Publish every campaign to the whole fleet the way an operator would: a background job, then a status change.
+const request = [], batches = [], activation = []
 let publishError = null
 for (const campaign of campaigns) {
   try {
-    const [ms] = await timed(() => prisma.$transaction(tx => applyCampaignScreens(tx, { campaignId: campaign.id, expectedUpdatedAt: campaign.updatedAt, screenIds: screens.map(s => s.id), activating: true, live: true, contentChanged: true, status: 'ACTIVE' })))
-    publishTimes.push(ms)
+    await prisma.campaign.update({ where: { id: campaign.id }, data: { status: 'APPROVED' } })
+    request.push((await timed(() => enqueuePublish(prisma, { campaignId: campaign.id, search: `Load ${run}` })))[0])
+    batches.push((await timed(() => runPublishJobs(prisma)))[0])
+    const current = await prisma.campaign.findUniqueOrThrow({ where: { id: campaign.id } })
+    activation.push((await timed(() => prisma.$transaction(async tx => { await applyCampaignScreens(tx, { campaignId: campaign.id, expectedUpdatedAt: current.updatedAt, activating: true, live: true, contentChanged: true, status: 'ACTIVE' }); await tx.campaign.update({ where: { id: campaign.id }, data: { status: 'ACTIVE' } }) })))[0])
   } catch (error) { publishError = String(error.message).replace(/\s+/g, ' ').slice(-200); break }
 }
-console.log(JSON.stringify({ size, step: 'publish-one-campaign-to-all', ms: publishTimes, error: publishError }))
-
+console.log(JSON.stringify({ size, step: 'publish-one-campaign-to-all', requestMs: request, workerMs: batches, activateMs: activation, error: publishError }))
+if (process.env.PUBLISH_ONLY) { await prisma.$disconnect(); process.exit(0) }
 const auth = s => ({ authorization: `Bearer ${s.token}` })
 const sample = screens.slice(0, Math.min(size, Number(process.env.SAMPLE ?? 1000)))
 await load('manifest (every screen reconnecting at once)', screens, s => fetch(`${api}/api/device/manifest`, { headers: auth(s), signal: AbortSignal.timeout(30_000) }))
 await load('heartbeat', sample, s => fetch(`${api}/api/device/heartbeat`, { method: 'POST', headers: { ...auth(s), 'content-type': 'application/json' }, body: JSON.stringify({ appVersion: '1.4.0', supportsDeliveryQuota: true, networkConnected: true, manifestVersion: 1 }), signal: AbortSignal.timeout(30_000) }))
 await load('heartbeat (second round)', sample, s => fetch(`${api}/api/device/heartbeat`, { method: 'POST', headers: { ...auth(s), 'content-type': 'application/json' }, body: JSON.stringify({ appVersion: '1.4.0', supportsDeliveryQuota: true, networkConnected: true, manifestVersion: 1 }), signal: AbortSignal.timeout(30_000) }))
+
+// Each screen uploads a batch of completed plays, as it does after a spell offline.
+const batch = Number(process.env.PROOF_BATCH ?? 50)
+const uploads = sample.slice(0, Math.min(sample.length, 200))
+const assignments = await prisma.displayCampaignAssignment.findMany({ where: { campaignId: campaigns[0].id, displayId: { in: uploads.map(s => s.id) } } })
+const revision = new Map(assignments.map(a => [a.displayId, a.offlineQuotaRevision]))
+const creative = await prisma.creative.findFirstOrThrow({ where: { campaignId: campaigns[0].id }, include: { asset: true } })
+const events = s => Array.from({ length: batch }, () => ({ eventId: randomUUID(), campaignId: campaigns[0].id, creativeId: creative.id, assetId: creative.asset.id, scheduleItemId: creative.id, deliveryGrantId: `${campaigns[0].id}:${s.id}`, deliveryQuotaRevision: revision.get(s.id), startedAt: new Date(Date.now() - 10_000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 10, actualDuration: 10, playbackCompleted: true }))
+const began = Date.now()
+await load(`proof upload (${batch} plays per request)`, uploads, s => fetch(`${api}/api/device/proof-of-play`, { method: 'POST', headers: { ...auth(s), 'content-type': 'application/json' }, body: JSON.stringify({ events: events(s) }), signal: AbortSignal.timeout(60_000) }))
+const stored = await prisma.proofOfPlay.count({ where: { campaignId: campaigns[0].id } })
+console.log(JSON.stringify({ size, step: 'proofs stored', stored, sent: uploads.length * batch, perSecond: Math.round(stored / ((Date.now() - began) / 1000)) }))
 
 const [counts] = await prisma.$queryRaw`SELECT (SELECT count(*) FROM "DisplayCommand")::int AS commands, (SELECT count(*) FROM "DisplayCampaignAssignment")::int AS assignments, (SELECT count(*) FROM "DisplayHeartbeat")::int AS heartbeats, pg_database_size(current_database())::bigint::text AS bytes`
 console.log(JSON.stringify({ size, step: 'database', ...counts }))
