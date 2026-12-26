@@ -19,10 +19,11 @@ async function members(db: PrismaClient, organizationId: string) {
   return rows.flatMap(row => { const account = accounts.find(item => item.id === row.userId); return account ? [{ ...account, role: row.role }] : [] })
 }
 
-export async function listClients(db: PrismaClient, query: { search?: string; type?: string; skip?: number; managerId?: string } = {}) {
+export async function listClients(db: PrismaClient, query: { search?: string; type?: string; skip?: number; managerId?: string; searchPeople?: boolean } = {}) {
   const search = query.search?.trim()
   const contains = { contains: search ?? '', mode: 'insensitive' as const }
-  const matched = search ? (await db.webAccount.findMany({ where: { OR: [{ name: contains }, { email: contains }] }, select: { id: true }, take: 200 })).map(item => item.id) : []
+  // Searching by person reveals where they belong, so it needs access to contacts.
+  const matched = search && query.searchPeople ? (await db.webAccount.findMany({ where: { OR: [{ name: contains }, { email: contains }] }, select: { id: true }, take: 200 })).map(item => item.id) : []
   const where: Prisma.OrganizationWhereInput = {
     type: query.type && CLIENT_TYPES.includes(query.type) ? query.type : { in: CLIENT_TYPES },
     ...(query.managerId ? { accountManagerId: query.managerId } : {}),
@@ -75,7 +76,7 @@ export async function clientProfile(db: PrismaClient, organizationId: string, ac
     finance = { balancePaise: wallets.reduce((sum, wallet) => sum + wallet.cachedBalancePaise, BigInt(0)).toString(), recharges: recharges.map(item => ({ ...item, amountPaise: item.amountPaise.toString() })), payments, unfunded }
   }
   const audit = access.audit
-    ? await db.auditLog.findMany({ where: { entityId: { in: [organizationId, ...campaignIds] } }, orderBy: { createdAt: 'desc' }, take: 25, select: { id: true, action: true, actorRole: true, entityType: true, createdAt: true } })
+    ? await db.auditLog.findMany({ where: { entityId: { in: [organizationId, ...campaignIds] }, ...(access.finance ? {} : { action: { not: 'CAMPAIGN_PAYMENT_RECORDED' } }) }, orderBy: { createdAt: 'desc' }, take: 25, select: { id: true, action: true, actorRole: true, entityType: true, createdAt: true } })
     : null
   const manager = organization.accountManagerId ? await db.user.findUnique({ where: { id: organization.accountManagerId }, select: { id: true, name: true, email: true } }) : null
   return {
