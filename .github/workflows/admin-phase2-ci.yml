@@ -71,6 +71,12 @@ jobs:
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_test?schema=p0_ci" pnpm --filter @ooro/api exec prisma migrate deploy
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_test?schema=p0_ci" OORO_LIVE_LAYOUT_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/live-layout.integration.test.ts
           DOCUMENT_STORAGE_DIR="$RUNNER_TEMP/documents" OORO_HIRING_INTEGRATION_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/hiring.integration.test.ts
+      - name: Last active Super Admin backstop
+        run: |
+          PGPASSWORD=postgres psql -h 127.0.0.1 -p 55432 -U postgres -d ooro_test -c 'CREATE SCHEMA IF NOT EXISTS owner_ci'
+          export DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_test?schema=owner_ci"
+          pnpm --filter @ooro/api exec prisma migrate deploy
+          OORO_OWNER_BACKSTOP_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/owner-backstop.integration.test.ts
       - name: DeviceOS service tests
         run: pnpm --filter @ooro/deviceos-api test
       - name: Driver pairing, shifts and access

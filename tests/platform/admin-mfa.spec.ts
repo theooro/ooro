@@ -4,7 +4,10 @@ import { createStaff, password, prisma } from "./fixtures";
 
 test("an administrator enrols at sign-in and confirms again before a sensitive action", async ({ page }) => {
   await prisma.adminLoginAttempt.deleteMany();
-  const admin = await createStaff("SUPER_ADMIN");
+  // The API under test must be started with the same OORO_PRIMARY_OWNER_USER_ID.
+  const ownerId = process.env.OORO_PRIMARY_OWNER_USER_ID;
+  expect(ownerId, "OORO_PRIMARY_OWNER_USER_ID").toBeTruthy();
+  const admin = await createStaff("SUPER_ADMIN", ownerId);
   const other = await createStaff("SUPPORT");
   await page.goto("/admin/login");
   await page.getByLabel("Admin email").fill(admin.email!);
@@ -18,8 +21,11 @@ test("an administrator enrols at sign-in and confirms again before a sensitive a
 
   await prisma.session.updateMany({ where: { userId: admin.id }, data: { mfaVerifiedAt: new Date(Date.now() - 11 * 60_000) } });
   await page.goto("/admin/users");
-  page.on("dialog", (dialog) => void dialog.accept());
-  await page.getByRole("row").filter({ hasText: other.email! }).getByRole("button", { name: "Revoke sessions" }).click();
+  await page.getByRole("listitem").filter({ hasText: other.email! }).getByRole("button", { name: /^Actions for/ }).click();
+  await page.getByRole("button", { name: "Revoke sessions" }).click();
+  const confirm = page.getByRole("dialog", { name: "Revoke sessions" });
+  await confirm.getByLabel(/Reason/).fill("Platform acceptance");
+  await confirm.getByRole("button", { name: "Revoke sessions" }).click();
   const prompt = page.getByRole("dialog", { name: "Confirm it is you" });
   await expect(prompt).toBeVisible();
   await prompt.getByLabel("Code from your authenticator app").fill(nextAdminCode(admin.email!));

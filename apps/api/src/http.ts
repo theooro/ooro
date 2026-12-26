@@ -5,6 +5,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { config } from './config.js'
 import { prisma } from './prisma.js'
 import { forbidden, unauthorized } from './errors.js'
+import { isPrimaryOwner, ownerOnly } from './domain/account-owner.js'
 import { canAdmin, requiresMfa, type AdminPermission } from './domain/admin-auth.js'
 
 const secret = new TextEncoder().encode(config.jwtSecret)
@@ -13,9 +14,16 @@ export type AuthContext = { userId: string; role: string; driverId?: string; dis
 export const hashSecret = (value: string) => createHash('sha256').update(value).digest('hex')
 export const randomSecret = (bytes = 32) => randomBytes(bytes).toString('hex')
 
-export async function issueTokens(userId: string, role: string, driverId?: string, sessionMeta?: { userAgent?: string; ipAddress?: string; mfaVerifiedAt?: Date }, database: Pick<Prisma.TransactionClient, "session"> = prisma) {
+export async function issueTokens(userId: string, role: string, driverId?: string, sessionMeta?: { userAgent?: string; ipAddress?: string; mfaVerifiedAt?: Date }, database?: Prisma.TransactionClient) {
   const refreshToken = randomSecret()
-  const session = await database.session.create({ data: { userId, refreshTokenHash: hashSecret(refreshToken), expiresAt: new Date(Date.now() + config.refreshTtlSeconds * 1000), userAgent: sessionMeta?.userAgent?.slice(0, 512), ipAddress: sessionMeta?.ipAddress?.slice(0, 64), mfaVerifiedAt: sessionMeta?.mfaVerifiedAt } })
+  const createSession = async (tx: Prisma.TransactionClient) => {
+    // Every sign-in path ends here. The share lock makes a concurrent deactivation
+    // wait, so it either revokes this session or is seen here.
+    const [account] = await tx.$queryRaw<{ deactivatedAt: Date | null }[]>`SELECT "deactivatedAt" FROM "User" WHERE id = ${userId}::uuid FOR SHARE`
+    if (account?.deactivatedAt) throw forbidden('This account has been deactivated')
+    return tx.session.create({ data: { userId, refreshTokenHash: hashSecret(refreshToken), expiresAt: new Date(Date.now() + config.refreshTtlSeconds * 1000), userAgent: sessionMeta?.userAgent?.slice(0, 512), ipAddress: sessionMeta?.ipAddress?.slice(0, 64), mfaVerifiedAt: sessionMeta?.mfaVerifiedAt } })
+  }
+  const session = database ? await createSession(database) : await prisma.$transaction(createSession)
   const accessToken = await new SignJWT({ role, ...(driverId ? { driverId } : {}), sid: session.id })
     .setProtectedHeader({ alg: 'HS256' }).setSubject(userId).setIssuedAt()
     .setExpirationTime(`${config.accessTtlSeconds}s`).sign(secret)
@@ -63,6 +71,13 @@ export async function requireRoles(request: FastifyRequest, roles: string[]) {
 export async function requirePermission(request: FastifyRequest, permission: AdminPermission) {
   const auth = await requireAuth(request)
   if (!canAdmin(auth.role, permission)) throw forbidden()
+  return auth
+}
+
+/** The configured primary owner, signed in with a second factor as an active Super Admin. */
+export async function requireOwner(request: FastifyRequest) {
+  const auth = await requireAuth(request)
+  if (auth.role !== 'SUPER_ADMIN' || !isPrimaryOwner(auth.userId)) throw ownerOnly()
   return auth
 }
 

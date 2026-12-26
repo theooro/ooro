@@ -21,8 +21,13 @@ export async function registerAccount(context: BrowserContext, accountType: stri
   const account = await prisma.webAccount.findUniqueOrThrow({ where: { email } });
   return { ...account, password };
 }
-export async function createStaff(role: string) {
-  return prisma.user.create({ data: { email: "staff-" + id() + "@example.test", name: "Synthetic " + role, phone: "test-" + id(), role, accountStatus: "ACTIVE", passwordHash: await hashPassword(password) } });
+export async function createStaff(role: string, fixedId?: string) {
+  if (fixedId) {
+    // Authenticator rows have no foreign key, so clear them with the account.
+    const byUser = { where: { userId: fixedId } };
+    await prisma.$transaction([prisma.adminMfa.deleteMany(byUser), prisma.adminRecoveryCode.deleteMany(byUser), prisma.adminMfaChallenge.deleteMany(byUser), prisma.adminMfaEnrollment.deleteMany(byUser), prisma.user.deleteMany({ where: { id: fixedId } })]);
+  }
+  return prisma.user.create({ data: { id: fixedId, email: "staff-" + id() + "@example.test", name: "Synthetic " + role, phone: "test-" + id(), role, accountStatus: "ACTIVE", passwordHash: await hashPassword(password) } });
 }
 export async function loginStaff(context: BrowserContext, role = "SUPER_ADMIN") {
   // Each synthetic staff fixture starts with a clean loopback counter in the

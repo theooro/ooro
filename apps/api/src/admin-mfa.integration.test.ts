@@ -182,7 +182,8 @@ test('refresh keeps the original MFA time and sensitive actions need it to be re
   assert.equal((await prisma.session.findFirstOrThrow({ where: { userId: user.id, revokedAt: null } })).mfaVerifiedAt?.getTime(), old.getTime())
 
   assert.equal((await call('/api/admin/users', undefined, token)).status, 200)
-  const revoke = () => call(`/api/admin/users/${target.id}/revoke-sessions`, {}, token)
+  process.env.OORO_PRIMARY_OWNER_USER_ID = user.id
+  const revoke = () => call(`/api/admin/users/${target.id}/revoke-sessions`, { reason: 'Test revoke' }, token)
   const blocked = await revoke()
   assert.deepEqual([blocked.status, blocked.code], [403, 'MFA_REAUTH_REQUIRED'])
   assert.equal((await call('/api/auth/admin/mfa/step-up', { code: '000000' }, token)).status, 401)
@@ -192,10 +193,11 @@ test('refresh keeps the original MFA time and sensitive actions need it to be re
 
 test('a Super Admin can reset another administrator, who must then enrol again', { skip: !enabled }, async () => {
   const bossUser = await admin()
+  process.env.OORO_PRIMARY_OWNER_USER_ID = bossUser.id
   const boss = await enrol(bossUser.email!)
   const user = await admin('OPERATIONS')
   const victim = await enrol(user.email!)
-  const reset = await call(`/api/admin/users/${user.id}/mfa-reset`, {}, boss.accessToken)
+  const reset = await call(`/api/admin/users/${user.id}/mfa-reset`, { reason: 'Lost phone' }, boss.accessToken)
   assert.equal(reset.status, 200)
   assert.equal((await call('/api/auth/session', undefined, victim.accessToken)).status, 401)
   const again = (await login(user.email!)).data
@@ -205,9 +207,9 @@ test('a Super Admin can reset another administrator, who must then enrol again',
   assert.equal(await prisma.auditLog.count({ where: { entityId: user.id, action: 'ADMIN_MFA_RESET', actorId: { not: null } } }), 1)
 
   await enrol((await admin()).email!) // another Super Admin signing in must not change who "self" is
-  assert.equal((await call(`/api/admin/users/${bossUser.id}/mfa-reset`, {}, boss.accessToken)).status, 409)
+  assert.equal((await call(`/api/admin/users/${bossUser.id}/mfa-reset`, { reason: 'Lost phone' }, boss.accessToken)).status, 409)
   const lowly = await enrol((await admin('ADMIN')).email!)
-  assert.equal((await call(`/api/admin/users/${user.id}/mfa-reset`, {}, lowly.accessToken)).status, 403)
+  assert.equal((await call(`/api/admin/users/${user.id}/mfa-reset`, { reason: 'Lost phone' }, lowly.accessToken)).status, 403)
 })
 
 test('administrator sign-in fails closed when the MFA key is missing', { skip: !enabled }, async () => {
@@ -234,7 +236,7 @@ const routine = [
   'POST /api/admin/partners/submissions/:submissionId/review', 'POST /api/admin/partners/submissions/:submissionId/link-campaign', 'POST /api/admin/partners/webhooks/deliver-due',
 ]
 const sensitive = [
-  'PATCH /api/admin/users/:id', 'POST /api/admin/users/:id/mfa-reset', 'POST /api/admin/users/:id/revoke-sessions', 'POST /api/admin/users/invitations', 'POST /api/admin/users/invitations/:id/revoke',
+  'PATCH /api/admin/users/:id', 'DELETE /api/admin/users/:id', 'POST /api/admin/users/:id/deactivate', 'POST /api/admin/users/:id/restore', 'POST /api/admin/users/:id/purge', 'POST /api/admin/users/:id/password-reset', 'POST /api/admin/users/:id/mfa-reset', 'POST /api/admin/users/:id/revoke-sessions', 'POST /api/admin/users/invitations', 'POST /api/admin/users/invitations/:id/revoke',
   'POST /api/admin/hiring/hr-access/:userId', 'DELETE /api/admin/hiring/hr-access/:userId', 'DELETE /api/hr/applications/:id',
   'POST /api/admin/displays', 'DELETE /api/admin/displays/:displayId', 'PATCH /api/admin/displays/:displayId/assignment', 'POST /api/admin/displays/:displayId/unpair',
   'POST /api/admin/displays/:displayId/driver-pairing-code', 'POST /api/admin/displays/:displayId/player-release', 'PUT /api/admin/displays/:displayId/sponsor-slot',
