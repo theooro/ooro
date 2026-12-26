@@ -197,6 +197,16 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   expect(await playing(fleet[40]!)).toEqual([c]);
   expect((await data<{ assignments: unknown[] }>(await admin.request.get(`/api/admin/campaigns/${c}`))).assignments.length).toBe(50);
 
+  // A rename made in the editor is saved.
+  const renaming = await admin.newPage();
+  await renaming.goto(`/admin/campaigns/${c}`);
+  const nameField = renaming.getByLabel("Campaign name");
+  await expect(nameField).toHaveValue(`C ${run}`);
+  await nameField.fill(`C ${run} renamed`);
+  await renaming.getByRole("button", { name: "SAVE CAMPAIGN" }).click();
+  await expect.poll(async () => (await prisma.campaign.findUniqueOrThrow({ where: { id: c } })).name).toBe(`C ${run} renamed`);
+  await renaming.close();
+
   // 8. Archived campaigns stay read-only.
   await data(await admin.request.delete(`/api/admin/campaigns/${c}`, { headers }));
   expect((await patch(c, { status: "ACTIVE" })).status()).toBe(409);

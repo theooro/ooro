@@ -129,7 +129,7 @@ export function AdminCampaignEditor({ campaignId }: { campaignId?: string }) {
       if (!campaignIdForUpdate) throw new Error("Campaign draft could not be identified for update");
       const selection = selectionRequest((snapshot?.assignments ?? []).map(item => item.displayId), selected);
       if (selection.error) { setError(selection.error); return; }
-      const common = { offer, startDate, endDate, timezone: "Asia/Kolkata", ...(selection.screenIds ? { screenIds: selection.screenIds } : {}), ...(selection.addScreenIds ? { addScreenIds: selection.addScreenIds, removeScreenIds: selection.removeScreenIds } : {}), layout: campaignLayout === "SCREEN_ASSIGNED" ? null : campaignLayout };
+      const common = { ...(name.trim() !== snapshot?.name ? { name: name.trim() } : {}), offer, startDate, endDate, timezone: "Asia/Kolkata", ...(selection.screenIds ? { screenIds: selection.screenIds } : {}), ...(selection.addScreenIds ? { addScreenIds: selection.addScreenIds, removeScreenIds: selection.removeScreenIds } : {}), layout: campaignLayout === "SCREEN_ASSIGNED" ? null : campaignLayout };
       // What this page was loaded with; the server refuses the save if someone else has since changed it.
       const expected = snapshot ? { status: snapshot.status, ...(selection.expectedScreenIds ? { screenIds: selection.expectedScreenIds } : {}) } : undefined;
       // Pausing or stopping goes first and alone, so nothing else in this save can hold it up.
