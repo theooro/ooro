@@ -1,3 +1,4 @@
+import { assertSponsoredPlacement } from "@/apps/api/src/domain/campaign-guards";
 import { canAdmin } from "@/apps/api/src/domain/admin-auth";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -91,6 +92,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       const publish = await applyCampaignScreens(tx, { campaignId: id, expectedUpdatedAt: campaign.updatedAt, screenIds: requestedScreenIds, activating: status === "ACTIVE" && campaign.status !== "ACTIVE", live: status === "ACTIVE", contentChanged, status, expected: input.expected });
       const updated = await tx.campaign.update({ where: { id }, data: { deliverySlot, status: input.status, ...(input.layout === undefined ? {} : { layout: input.layout ?? "FOUR_ZONE" }), startsAt: dateWindow?.startsAt, endsAt: dateWindow?.endsAt, timezone: dateWindow ? timezone : undefined, campaignCenterLat: null, campaignCenterLng: null, radiusKm: null, offlinePlaysPerDisplay: null, unlimitedOfflineDelivery: true, metadata } });
       await tx.auditLog.create({ data: { actorId: admin.userId, actorRole: admin.role, action: input.layout !== undefined ? "CAMPAIGN_LAYOUT_UPDATED" : input.deliverySlot ? "CAMPAIGN_DELIVERY_SLOT_UPDATED" : input.status === "PAUSED" || input.status === "STOPPED" ? "CAMPAIGN_PAUSED" : input.status === "APPROVED" ? "CAMPAIGN_APPROVED" : input.status === "COMPLETED" ? "CAMPAIGN_ENDED" : requestedScreenIds ? "SCREENS_ASSIGNED" : "CAMPAIGN_UPDATED", entityType: "Campaign", entityId: id, before: { status: campaign.status, deliverySlot: campaign.deliverySlot, layout: campaign.layout, startsAt: campaign.startsAt, endsAt: campaign.endsAt, timezone: campaign.timezone }, after: { status: input.status, deliverySlot, layout: input.layout ?? (current.presentationLayout as string | undefined) ?? "SCREEN_ASSIGNED", startDate, endDate, timezone, screenCount: publish.targetIds.length, screensAdded: publish.added, screensRemoved: publish.removed, deliveryPolicy: "UNMETERED_CACHED_PLAYBACK" } } });
+      if (updated.status === "ACTIVE") await assertSponsoredPlacement(tx, id);
       return { updated, publish };
     });
     return NextResponse.json({ data: safe({ ...withoutCampaignDeliveryDates(updated), startDate, endDate, timezone, screenCount: publish.targetIds.length, syncRequested: publish.notified, commandType: publish.notified ? "SYNC_MANIFEST" : null }) });

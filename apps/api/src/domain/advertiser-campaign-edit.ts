@@ -4,7 +4,9 @@ export const ADVERTISER_EDITABLE_STATUSES = ['DRAFT', 'READY', 'CREATIVE_REQUIRE
 
 const ADVERTISER_METADATA_KEYS = ['goal', 'audience', 'city', 'area', 'media', 'deliveryTier', 'target', 'timezone']
 
-export const canAdvertiserEdit = (status: string) => ADVERTISER_EDITABLE_STATUSES.includes(status)
+export const ADVERTISER_LOCKED_FUNDING = ['PAID', 'FUNDED']
+
+export const canAdvertiserEdit = (status: string, funding = 'UNFUNDED') => ADVERTISER_EDITABLE_STATUSES.includes(status) && !ADVERTISER_LOCKED_FUNDING.includes(funding)
 
 export function advertiserMetadata(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {}

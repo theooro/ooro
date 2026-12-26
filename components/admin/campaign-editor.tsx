@@ -131,7 +131,7 @@ export function AdminCampaignEditor({ campaignId }: { campaignId?: string }) {
       if (status === "ACTIVE" && snapshot?.status !== "APPROVED" && snapshot?.status !== "ACTIVE") {
         await patch(campaignIdForUpdate, { ...common, expected, status: "APPROVED" });
         await patch(campaignIdForUpdate, { status: "ACTIVE", expected: { status: "APPROVED" } });
-      } else await patch(campaignIdForUpdate, { ...common, expected, ...(["SCHEDULED", "READY", "CREATIVE_REQUIRED"].includes(status) ? {} : { status }) });
+      } else await patch(campaignIdForUpdate, { ...common, expected, ...(status === snapshot?.status || ["SCHEDULED", "READY", "CREATIVE_REQUIRED"].includes(status) ? {} : { status }) });
       routerRefresh();
       window.location.assign(`/admin/campaigns/${campaignIdForUpdate}`);
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Campaign could not be saved"); }

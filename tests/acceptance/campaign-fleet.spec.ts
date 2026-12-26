@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test, expect, type APIResponse, type BrowserContext } from "@playwright/test";
@@ -62,11 +63,36 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   await data(await pay(b, `UTR-B-${run}`));
   await data(await pay(c, `UTR-C-${run}`));
 
-  // 2. Reuse the same asset from the Creative Library.
-  for (const campaignId of [b, c]) await data(await admin.request.post(`/api/admin/campaigns/${campaignId}/creatives`, { headers, data: { creativeIds: [uploaded.creativeId] } }), 201);
+  // 2. Reuse from the Creative Library: house assets go anywhere, a client's own assets stay theirs.
+  const house = (await data(await admin.request.post("/api/admin/campaigns", { headers, data: { name: `House ${run}`, startDate: day(0), endDate: day(7) } }), 201)).id as string;
+  const shared = await data(await admin.request.post(`/api/admin/campaigns/${house}/creative`, { headers, multipart: { file: { name: "house.png", mimeType: "image/png", buffer: await readFile("public/favicon-32.png") }, durationSeconds: "10", deliverySlot: "MAIN" } }), 201);
+  await data(await admin.request.patch("/api/admin/creatives", { headers, data: { creativeId: shared.creativeId, status: "APPROVED" } }));
+  const attach = (campaignId: string, creativeId: string) => admin.request.post(`/api/admin/campaigns/${campaignId}/creatives`, { headers, data: { creativeIds: [creativeId] } });
+  for (const campaignId of [b, c]) await data(await attach(campaignId, shared.creativeId), 201);
+  for (const campaignId of [b, house]) {
+    const response = await attach(campaignId, uploaded.creativeId);
+    expect([response.status(), (await response.json()).error.code], "a client's asset stays theirs").toEqual([422, "CREATIVE_BELONGS_TO_ANOTHER_CLIENT"]);
+  }
+
+  // A client's own upload is processed for the player and capped before anyone can schedule it.
+  const video = (seconds: number) => { const file = test.info().outputPath(`${seconds}.mp4`); execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", `color=c=blue:s=320x240:d=${seconds}`, "-c:v", "mpeg4", file]); return readFile(file); };
+  const submit = async (seconds: number) => brandA.context.request.post("/api/creative-submissions", { headers, multipart: { file: { name: `${seconds}s.mp4`, mimeType: "video/mp4", buffer: await video(seconds) } } });
+  expect((await submit(50)).status(), "over the 45 second cap").toBe(422);
+  const submitted = await data(await submit(3), 201);
+  const storedSubmission = await prisma.creativeSubmission.findUniqueOrThrow({ where: { id: submitted.id } });
+  expect(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", `public${storedSubmission.url.replace(/^https?:\/\/[^/]+/, "")}`]).toString().trim()).toBe("h264");
+
+  // A sponsored ad is refused on screens that have no sponsored slot.
+  const sponsor = (await data(await admin.request.post("/api/admin/campaigns", { headers, data: { name: `Sponsor ${run}`, startDate: day(0), endDate: day(7) } }), 201)).id as string;
+  await data(await attach(sponsor, shared.creativeId), 201);
+  await data(await patch(sponsor, { deliverySlot: "SPONSORED", screenIds: [fleet[0]!.id], status: "APPROVED" }));
+  const refused = await patch(sponsor, { status: "ACTIVE" });
+  expect([refused.status(), (await refused.json()).error.message]).toEqual([422, expect.stringContaining("SPONSORED_SLOT_UNSUPPORTED")]);
 
   // 3. Exactly 20, all 100, and an overlapping 50.
   await activate(a, fleet.slice(0, 20));
+  const onlyCreative = await admin.request.delete("/api/admin/creatives", { headers, data: { creativeId: uploaded.creativeId } });
+  expect([onlyCreative.status(), (await onlyCreative.json()).error.code], "a live campaign keeps a creative").toEqual([409, "ACTIVE_CAMPAIGN_REQUIRES_CREATIVE"]);
   await activate(b, fleet);
   await activate(c, fleet.slice(10, 60));
   expect(await assigned(a)).toEqual(fleet.slice(0, 20).map(item => item.id).sort());
@@ -108,6 +134,12 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   expect(after.fleet.screens[0].validPlays).toBe(1);
   const analytics = await data<{ summary: { campaigns: number; verifiedPlays: number } }>(await brandA.context.request.get("/api/analytics"));
   expect([analytics.summary.campaigns, analytics.summary.verifiedPlays]).toEqual([1, 1]);
+
+  // Once paid, what was bought cannot be changed by the advertiser.
+  const paid = await createCampaign(`Paid ${run}`, brandA);
+  await data(await brandA.context.request.patch(`/api/campaigns/${paid}`, { headers, data: { name: `Draft rename ${run}` } }));
+  await data(await pay(paid, `UTR-PAID-${run}`));
+  expect((await brandA.context.request.patch(`/api/campaigns/${paid}`, { headers, data: { name: "Changed after payment" } })).status()).toBe(409);
 
   // 6. Pause, resume and cancel, with pages loaded before each change refused.
   const loadedActive = { status: "ACTIVE", screenIds: await assigned(a) };

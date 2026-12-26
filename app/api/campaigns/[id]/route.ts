@@ -8,7 +8,7 @@ import { advertiserCampaignScope } from "@/lib/advertiser-campaign-scope";
 import { hasRemovedCampaignTiming } from "@/lib/campaign-draft-validation";
 import { withoutCampaignDeliveryDates } from "@/lib/campaign-delivery-presentation";
 import { campaignDateWindow, DEFAULT_CAMPAIGN_TIMEZONE } from "@/apps/api/src/domain/campaign-date-window";
-import { ADVERTISER_EDITABLE_STATUSES, advertiserMetadata, canAdvertiserEdit } from "@/apps/api/src/domain/advertiser-campaign-edit";
+import { ADVERTISER_EDITABLE_STATUSES, ADVERTISER_LOCKED_FUNDING, advertiserMetadata, canAdvertiserEdit } from "@/apps/api/src/domain/advertiser-campaign-edit";
 
 type CampaignPatch = { name?: string; description?: string; goal?: string; audience?: string; city?: string; area?: string; media?: string; budget?: number; currency?: string; metadata?: Record<string, unknown>; status?: "DRAFT"; campaignCenterLat?: number | null; campaignCenterLng?: number | null; radiusKm?: number | null; forecastSnapshot?: Record<string, unknown>; forecastGeneratedAt?: string; forecastExpiresAt?: string; forecastVersion?: string; deliveryTier?: "STANDARD" | "PREMIUM_PLUS"; startDate?: string; endDate?: string };
 
@@ -38,7 +38,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const existing = await webPrisma.campaign.findUnique({ where: { id } });
     if (!existing) return NextResponse.json({ error: { message: "Campaign not found" } }, { status: 404 });
     if (existing.userId !== context?.account.id && existing.ownerEmail !== email) return NextResponse.json({ error: { message: "You do not have access to this campaign" } }, { status: 403 });
-    if (!canAdvertiserEdit(existing.status)) return NextResponse.json({ error: { code: "CAMPAIGN_LOCKED", message: "This campaign has been approved or closed. Contact OORO to change it." } }, { status: 409 });
+    if (!canAdvertiserEdit(existing.status, existing.commercialFundingStatus)) return NextResponse.json({ error: { code: "CAMPAIGN_LOCKED", message: "This campaign has been approved or closed. Contact OORO to change it." } }, { status: 409 });
     let dateWindow: ReturnType<typeof campaignDateWindow> | null = null;
     if (input.startDate !== undefined || input.endDate !== undefined) {
       try { dateWindow = campaignDateWindow(input.startDate ?? "", input.endDate ?? "", DEFAULT_CAMPAIGN_TIMEZONE); }
@@ -100,7 +100,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         metadataUpdate.budget = recalculatedBudget;
       }
     }
-    const campaign = await webPrisma.campaign.update({ where: { id, status: { in: ADVERTISER_EDITABLE_STATUSES } }, data: {
+    const campaign = await webPrisma.campaign.update({ where: { id, status: { in: ADVERTISER_EDITABLE_STATUSES }, commercialFundingStatus: { notIn: ADVERTISER_LOCKED_FUNDING } }, data: {
       name: input?.name?.trim() || undefined, description: typeof input?.description === "string" ? input.description : undefined,
       status: input?.status,
       startsAt: dateWindow?.startsAt, endsAt: dateWindow?.endsAt, timezone: dateWindow?.timezone,
