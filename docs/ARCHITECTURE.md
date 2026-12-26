@@ -208,6 +208,12 @@ Pull requests to `main` must pass `validate` (types, lint, API, DeviceOS and Lay
 6. After a production release, run `API_URL=… scripts/release/admin-smoke.sh` with `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_MFA_CODE` of an enrolled administrator in a protected shell; it reads only (apart from sign-in and sign-out) and fails if Radius or live layout assignment is enabled.
 7. Production only after staging acceptance and explicit authorization.
 
+**Campaign operations release.** No database migration, so rollback is redeploying the previous web and API commit; assignments, payments and audit records it wrote stay valid there. Before production, on staging:
+
+- Submit a video as a client. The web service needs `ffmpeg`, and videos submitted before this release must be uploaded again before they can be scheduled.
+- Record a payment as Finance and publish one campaign to a test screen, then pause it.
+- Check running sponsored campaigns: the next save or resume is refused on a screen with no free sponsored slot.
+
 For radius permit migrations, stop new permits and drain holds first. The guest order decimal migration widens integer columns; do not reverse it.
 
 **Guest order amounts and the rollback floor.** `20261228090000_guest_order_amount_column_names` renames `subtotal`, `tax`, `total` and `refundAmount`. A release that reads them as integers, and would silently drop paise, now fails with "column does not exist" instead. So:
