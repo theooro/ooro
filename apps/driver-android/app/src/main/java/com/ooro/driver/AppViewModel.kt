@@ -126,10 +126,10 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
     fun loadConsent(locale: String = consentLocale()) { viewModelScope.launch { consentPrefs.edit().putString("locale", locale).apply(); runCatching { api.consent(locale) }.onSuccess { _consent.value = it; _message.value = null }.onFailure { _message.value = it.message } } }
     fun grantConsent(item: com.ooro.driver.network.ConsentItem) { viewModelScope.launch { runCatching { api.grantConsent(item, _consent.value?.locale ?: consentLocale()) }.onFailure { _message.value = it.message }; loadConsent(); refreshActivation() } }
     fun withdrawConsent(purpose: String) { viewModelScope.launch {
+        // Stop collecting before asking the server, so a failed request cannot leave tracking running.
+        context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java))
+        withContext(Dispatchers.IO) { database.dutyLocations().discardUnsent(); database.locations().discardUnsent(); database.rides().discardUnsentEvents() }
         runCatching { api.withdrawConsent(purpose, _consent.value?.locale ?: consentLocale()) }.onSuccess {
-            // Stop collecting at once and drop points that had not been sent.
-            context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java))
-            withContext(Dispatchers.IO) { database.dutyLocations().discardUnsent() }
             _dashboard.value = _dashboard.value.copy(dutySession = null)
             refreshActivation(); refreshDashboard()
         }.onFailure { _message.value = it.message ?: "Consent could not be withdrawn. Try again." }
@@ -177,7 +177,7 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
         refreshDashboard()
     }
     fun syntheticDebugState(): String = "mode=${_mode.value};step=${_step.value};scenario=${context.getSharedPreferences("driver_mock", Context.MODE_PRIVATE).getString("scenario", "")};session=${sessionStore.get() != null}"
-    fun logout() { val refreshToken = sessionStore.get()?.refreshToken; viewModelScope.launch { runCatching { endOwnShifts() }; runCatching { if (refreshToken != null) api.logout(refreshToken) }; sessionStore.clear(); _mode.value = AppMode.LOGIN; _dashboard.value = DashboardState() } }
+    fun logout() { context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java)); val refreshToken = sessionStore.get()?.refreshToken; viewModelScope.launch { runCatching { endOwnShifts() }; runCatching { if (refreshToken != null) api.logout(refreshToken) }; sessionStore.clear(); _mode.value = AppMode.LOGIN; _dashboard.value = DashboardState() } }
     fun clearMessage() { _message.value = null }
     fun simulate(event: RideEventType) { if (!BuildConfig.ALLOW_DEBUG_SIMULATION) return; handleRideEvent(NormalizedRideEvent(provider = "DEBUG", eventType = event, confidence = 1.0)) }
     private fun handleRideEvent(event: NormalizedRideEvent) { val current = _dashboard.value.activeRide; val machine = RideStateMachine(); val next = if (current == null) { RideCandidate(provider = event.provider, state = runCatching { machine.reduce(RideState.IDLE, event.eventType) }.getOrDefault(RideState.IDLE)) } else current.copy(state = runCatching { machine.reduce(current.state, event.eventType) }.getOrDefault(current.state), pickupAt = if (event.eventType == RideEventType.PASSENGER_PICKED_UP) event.timestamp else current.pickupAt, completedAt = if (event.eventType == RideEventType.RIDE_COMPLETED) event.timestamp else current.completedAt); _dashboard.value = _dashboard.value.copy(activeRide = next, display = when (next.state) { RideState.ACTIVE_VERIFIED -> _dashboard.value.display?.copy(state = DisplayState.ACTIVE_PLAYBACK); RideState.CANCELLED, RideState.COMPLETED -> _dashboard.value.display?.copy(state = DisplayState.ENDING_SESSION); else -> _dashboard.value.display }); viewModelScope.launch { database.rides().save(RideEntity(next.id, next.provider, next.state.name, next.createdAt.toString(), next.pickupAt?.toString(), next.completedAt?.toString(), next.verification?.score, next.verification?.status?.name, next.verifiedAdSeconds)); database.rides().addEvent(RideEventEntity(eventId = event.eventId, rideId = next.id, provider = event.provider, type = event.eventType.name, timestamp = event.timestamp.toString(), confidence = event.confidence, sourcePackage = event.sourcePackage, evidence = event.evidence.name, diagnosticCode = event.diagnosticCode)) } }

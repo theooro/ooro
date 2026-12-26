@@ -1,5 +1,5 @@
 import type { PrismaClient } from '@prisma/client'
-import { missingConsents } from './driver-consent.js'
+import { consentEnforced, missingConsents, permissionsGrantedSince } from './driver-consent.js'
 
 export const REQUIRED_DRIVER_DOCUMENTS = ['AADHAAR', 'PAN', 'DRIVING_LICENCE', 'RC']
 
@@ -14,13 +14,17 @@ export async function getDriverActivationEligibility(prisma: PrismaClient, drive
   const acceptedAgreements = new Set(driver.consents.filter((consent) => !consent.revokedAt).map((consent) => consent.agreementVersionId))
   const missingAgreements = requiredAgreements.filter((agreement) => !acceptedAgreements.has(agreement.id)).map((agreement) => agreement.id)
   const consentsNeeded = await missingConsents(prisma, driverId)
-  const verifiedVehicle = driver.vehicles.find((vehicle) => ['VERIFIED', 'ACTIVE'].includes(vehicle.status))
+  const permissionsMissing = !consentEnforced() && !(await permissionsGrantedSince(prisma, driverId))
+  // A vehicle approved against a certificate stays usable only while that certificate does.
+  const usableCertificates = new Set(driver.documents.filter((document) => document.documentType === 'RC' && document.status === 'VERIFIED' && !expired(document)).map((document) => document.id))
+  const verifiedVehicle = driver.vehicles.find((vehicle) => ['VERIFIED', 'ACTIVE'].includes(vehicle.status) && (!vehicle.rcDocumentId || usableCertificates.has(vehicle.rcDocumentId)))
   const reasons = [
     ...(driver.user.accountStatus !== 'ACTIVE' ? ['ACCOUNT_NOT_APPROVED'] : []),
     ...(driver.onboardingStatus !== 'APPROVED' ? ['DRIVER_NOT_APPROVED'] : []),
     ...(missingDocuments.length ? ['DOCUMENTS_INCOMPLETE'] : []),
     ...(missingAgreements.length ? ['AGREEMENTS_INCOMPLETE'] : []),
     ...(consentsNeeded.length ? ['CONSENT_REQUIRED'] : []),
+    ...(permissionsMissing ? ['PERMISSIONS_INCOMPLETE'] : []),
     ...(!verifiedVehicle ? ['VEHICLE_NOT_VERIFIED'] : []),
   ]
   const display = verifiedVehicle?.displays.find((candidate) => ['READY', 'PAIRING', 'ACTIVE'].includes(candidate.state))

@@ -208,7 +208,7 @@ export function registerIdentityChanges(app: FastifyInstance) {
         if (!input.rcChecked) throw new ApiError('RC_CHECK_REQUIRED', 'Confirm that you checked the new registration certificate', 422)
         if (requested.registrationNumber && await tx.vehicle.count({ where: { registrationNumber: { equals: requested.registrationNumber, mode: 'insensitive' }, NOT: { id: change.vehicleId } } })) throw new ApiError('REGISTRATION_IN_USE', 'Another vehicle already has that registration', 409)
         // The vehicle keeps its id, so assignments, rides, earnings and plays stay attached to it.
-        await tx.vehicle.update({ where: { id: change.vehicleId }, data: requested })
+        await tx.vehicle.update({ where: { id: change.vehicleId }, data: { ...requested, ...(change.vehicle.rcDocumentId ? { rcDocumentId: null, status: 'PENDING' } : {}) } })
       }
       await tx.auditLog.create({ data: { actorId: actor.userId, actorRole: actor.role, action: input.decision === 'APPROVE' ? 'VEHICLE_CHANGE_APPROVED' : 'VEHICLE_CHANGE_REJECTED', entityType: 'Vehicle', entityId: change.vehicleId, before, after: { ...requested, note: input.note }, requestId: request.id } })
     })

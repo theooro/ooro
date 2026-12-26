@@ -64,7 +64,7 @@ interface DriverApi {
     suspend fun withdrawConsent(purpose: String, locale: String)
 }
 /** A refusal from the server, as opposed to not reaching it. */
-class ApiException(val status: Int, message: String) : IllegalStateException(message)
+class ApiException(val status: Int, message: String, val code: String? = null) : IllegalStateException(message)
 data class ConsentItem(val purpose: String, val version: Int, val state: String, val title: String, val body: String, val contentHash: String, val draft: Boolean, val collectable: Boolean, val changedAt: Instant?)
 data class ConsentLabels(val heading: String, val draft: String, val agree: String, val withdraw: String, val granted: String, val missing: String, val withdrawn: String, val outdated: String, val unavailable: String, val continueLabel: String, val history: String)
 data class ConsentEntry(val purpose: String, val action: String, val version: Int, val at: Instant)
@@ -149,7 +149,7 @@ class HttpDriverApi(private val baseUrl: String, private val token: () -> String
         if (connection.responseCode !in 200..299) {
             val body = (connection.errorStream ?: connection.inputStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
             val message = runCatching { JSONObject(body).optJSONObject("error")?.optString("message") }.getOrNull().orEmpty()
-            throw ApiException(connection.responseCode, message.ifBlank { "Request failed (HTTP ${connection.responseCode})" })
+            throw ApiException(connection.responseCode, message.ifBlank { "Request failed (HTTP ${connection.responseCode})" }, runCatching { JSONObject(body).optJSONObject("error")?.optString("code") }.getOrNull())
         }
         connection.inputStream.bufferedReader().use { it.readText() }
     }

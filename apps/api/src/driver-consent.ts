@@ -4,6 +4,7 @@ import { prisma } from './prisma.js'
 import { requireAuth, response, type AuthContext } from './http.js'
 import { ApiError, forbidden } from './errors.js'
 import { CONSENT_DOCUMENTS, CONSENT_LABELS, CONSENT_LOCALES, CONSENT_PURPOSES } from './domain/consent-documents.js'
+import { endDriverShifts } from './assignments.js'
 import { consentCollectable, consentHash, consentStates, lockDriver } from './domain/driver-consent.js'
 
 const purpose = z.enum(CONSENT_PURPOSES)
@@ -69,6 +70,7 @@ export function registerDriverConsent(app: FastifyInstance) {
         await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_CONSENT_WITHDRAWN', entityType: 'DriverConsentEvent', entityId: event.id, after: { purpose: input.purpose, version: latest.version }, requestId: request.id } })
       }
       await tx.dutySession.updateMany({ where: { driverId: id, status: 'ACTIVE' }, data: { status: 'ENDED', endedAt: new Date(), endReason: 'CONSENT_WITHDRAWN' } })
+      await endDriverShifts(tx, id, { userId: auth.userId, role: auth.role }, request.id)
     })
     return reply.send(response(request, await view(id, input.locale)))
   })

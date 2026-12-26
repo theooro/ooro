@@ -1,3 +1,4 @@
+import { consentHash } from './domain/driver-consent.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID, createHmac } from 'node:crypto'
@@ -110,6 +111,7 @@ test(
         ...pair,
         driverId: d.driverId,
       })
+      await db.driverConsentEvent.createMany({ data: (['LOCATION', 'DATA_PROCESSING'] as const).map(purpose => ({ driverId: d.driverId, purpose, version: 1, locale: 'en', contentHash: consentHash(purpose, 'en'), action: 'GRANTED', source: 'TEST' })) })
       const shift = await call(d.token, '/api/v1/driver/switch', {
         accessId: access.id,
         expectedShiftId: null,
@@ -191,7 +193,7 @@ test(
         purpose,
         version: 1,
         locale: 'en',
-        contentHash: 'test',
+        contentHash: consentHash(purpose as 'LOCATION' | 'DATA_PROCESSING', 'en'),
         action,
         source: 'TEST',
       })),
@@ -262,6 +264,7 @@ test(
     )
     assert.equal((await call(ops, summaryUrl)).phoneGps.status, 'MISSING')
     assert.equal(await db.rideLocation.count({ where: { rideId: ride.id } }), 1)
+    await db.driverConsentEvent.createMany({ data: (['LOCATION', 'DATA_PROCESSING'] as const).map(purpose => ({ driverId: second.driverId, purpose, version: 1, locale: 'en', contentHash: consentHash(purpose, 'en'), action: 'GRANTED', source: 'TEST' })) })
     const access = await call(ops, '/api/admin/v1/access', {
       ...pair,
       driverId: second.driverId,

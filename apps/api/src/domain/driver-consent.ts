@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
-import { CONSENT_DOCUMENTS, CONSENT_PURPOSES, retentionPolicyApproved, type ConsentLocale, type ConsentPurpose } from './consent-documents.js'
+import { CONSENT_DOCUMENTS, CONSENT_PURPOSES, consentEnforcedFrom, retentionPolicyApproved, type ConsentLocale, type ConsentPurpose } from './consent-documents.js'
 
 export type ConsentState = 'GRANTED' | 'MISSING' | 'WITHDRAWN' | 'OUTDATED'
 
@@ -14,27 +14,55 @@ export function consentHash(purpose: ConsentPurpose, locale: ConsentLocale) {
   return createHash('sha256').update(`${purpose}\n${version}\n${locale}\n${text[locale].title}\n${text[locale].body}`).digest('hex')
 }
 
+/** Whether versioned consent is mandatory yet. Always outside production. */
+export function consentEnforced(nodeEnv = process.env.NODE_ENV, now = new Date(), from: string | null = consentEnforcedFrom) {
+  if (nodeEnv !== 'production') return true
+  return from !== null && now >= new Date(from) && CONSENT_PURPOSES.every(purpose => consentCollectable(purpose, nodeEnv))
+}
+
 export async function consentStates(db: Prisma.TransactionClient, driverId: string) {
   const events = await db.driverConsentEvent.findMany({ where: { driverId }, orderBy: { sequence: 'desc' }, distinct: ['purpose'] })
   return CONSENT_PURPOSES.map(purpose => {
     const latest = events.find(event => event.purpose === purpose)
+    // The hash is checked too, so approved wording that replaces a draft has to be agreed again.
+    const current = latest && latest.version === CONSENT_DOCUMENTS[purpose].version && latest.locale in CONSENT_DOCUMENTS[purpose].text && latest.contentHash === consentHash(purpose, latest.locale as ConsentLocale)
     const state: ConsentState = !latest ? 'MISSING' : latest.action === 'WITHDRAWN' ? 'WITHDRAWN'
-      : latest.version !== CONSENT_DOCUMENTS[purpose].version || !consentCollectable(purpose) ? 'OUTDATED' : 'GRANTED'
+      : !current || !consentCollectable(purpose) ? 'OUTDATED' : 'GRANTED'
     return { purpose, state, changedAt: latest?.createdAt ?? null }
   })
 }
 
+/** Purposes that stop the driver: any not currently granted once enforced, before that only a withdrawal. */
 export async function missingConsents(db: Prisma.TransactionClient, driverId: string, required: readonly ConsentPurpose[] = CONSENT_PURPOSES) {
-  return (await consentStates(db, driverId)).filter(row => required.includes(row.purpose) && row.state !== 'GRANTED').map(row => row.purpose)
+  const enforced = consentEnforced()
+  return (await consentStates(db, driverId)).filter(row => required.includes(row.purpose) && (enforced ? row.state !== 'GRANTED' : row.state === 'WITHDRAWN')).map(row => row.purpose)
 }
 
-/** Since when location may be kept: the later of the two current grants, or null while either is absent. */
+/** The permission rule in force before consent is enforced: the earlier grant time of both, or null. */
+export async function permissionsGrantedSince(db: Prisma.TransactionClient, driverId: string) {
+  const grants = await db.driverPermissionGrant.findMany({ where: { driverId, permission: { in: [...CONSENT_PURPOSES] }, granted: true, revokedAt: null } })
+  return new Set(grants.map(grant => grant.permission)).size === CONSENT_PURPOSES.length ? new Date(Math.max(...grants.map(grant => +(grant.grantedAt ?? grant.updatedAt)))) : null
+}
+
+/** Since when location may be kept and shown, or null when it may not be. */
 export async function trackingConsentedSince(db: Prisma.TransactionClient, driverId: string) {
   const states = await consentStates(db, driverId)
-  return states.every(row => row.state === 'GRANTED') ? new Date(Math.max(...states.map(row => +row.changedAt!))) : null
+  const granted = states.every(row => row.state === 'GRANTED') ? new Date(Math.max(...states.map(row => +row.changedAt!))) : null
+  if (consentEnforced()) return granted
+  if (states.some(row => row.state === 'WITHDRAWN')) return null
+  return granted ?? permissionsGrantedSince(db, driverId)
 }
 
-/** Serialises consent changes with duty starts for one driver. */
+/** Points recorded before this were captured without consent and are not kept, even if it was given later. */
+export async function keepPointsSince(db: Prisma.TransactionClient, driverId: string) {
+  const granted = (await consentStates(db, driverId)).filter(row => row.state === 'GRANTED')
+  return new Date(Math.max(0, ...granted.map(row => +row.changedAt!)))
+}
+
+/**
+ * Serialises consent changes with duty and shift starts for one driver. It writes the row, so a
+ * serializable transaction that read before a withdrawal committed fails instead of carrying on.
+ */
 export async function lockDriver(tx: Prisma.TransactionClient, driverId: string) {
-  await tx.$queryRaw`SELECT 1 FROM "Driver" WHERE "id" = ${driverId}::uuid FOR UPDATE`
+  await tx.$executeRaw`UPDATE "Driver" SET "id" = "id" WHERE "id" = ${driverId}::uuid`
 }

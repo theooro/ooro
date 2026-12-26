@@ -12,7 +12,7 @@ import {
 } from './http.js'
 import { ApiError, forbidden, notFound } from './errors.js'
 import { getDisplayConnectivity } from './domain/display-health.js'
-import { trackingConsentedSince } from './domain/driver-consent.js'
+import { lockDriver, missingConsents, trackingConsentedSince } from './domain/driver-consent.js'
 
 type Tx = Prisma.TransactionClient
 const uuid = z.string().uuid()
@@ -104,6 +104,13 @@ const auditShift = (tx: Tx, action: string, s: DriverShift, actor: Actor, reques
       requestId,
     },
   })
+const requireConsent = async (tx: Tx, driverId: string) => {
+  if ((await missingConsents(tx, driverId)).length) throw new ApiError('CONSENT_REQUIRED', 'Consent is required to go on duty and record rides', 403)
+}
+/** Takes the driver off any screen shift, cancelling its open rides. */
+export async function endDriverShifts(tx: Tx, driverId: string, actor: Actor, requestId: string) {
+  for (const shift of await tx.driverShift.findMany({ where: { driverId, endedAt: null } })) await close(tx, shift, new Date(), actor, requestId)
+}
 /** Ends shifts and withdraws grants when an administrator takes a screen or vehicle away. */
 export async function revokeDriverAccess(
   tx: Tx,
@@ -404,6 +411,10 @@ export function registerAssignments(app: FastifyInstance) {
           })
           if (!access) throw forbidden()
           const { vehicleId, displayId } = access
+          if (!p.offDuty) {
+            await lockDriver(tx, driverId)
+            await requireConsent(tx, driverId)
+          }
           const active = await tx.driverShift.findFirst({
             where: { vehicleId, endedAt: null },
           })
@@ -447,6 +458,8 @@ export function registerAssignments(app: FastifyInstance) {
       r,
       await prisma.$transaction(
         async (tx) => {
+          await lockDriver(tx, driverId)
+          await requireConsent(tx, driverId)
           const s = await validShift(
             tx,
             await tx.driverShift.findFirst({

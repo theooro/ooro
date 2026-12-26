@@ -14,6 +14,14 @@ export type ConsentLocale = (typeof CONSENT_LOCALES)[number]
 
 export const retentionPolicyApproved: boolean = false
 
+/**
+ * When the consent below becomes mandatory in production, as an ISO date and time. Null until then:
+ * duty keeps the earlier permission rule, so that approving wording cannot lock out drivers who have
+ * not yet installed an app that can ask for it. Set it only after that app has been rolled out.
+ * An explicit withdrawal is honoured whether or not this is set.
+ */
+export const consentEnforcedFrom: string | null = null
+
 export type ConsentDocument = {
   version: number
   status: 'DRAFT' | 'APPROVED'
