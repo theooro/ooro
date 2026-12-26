@@ -14,6 +14,7 @@ import { campaignDateInTimezone, campaignDateWindow, DEFAULT_CAMPAIGN_TIMEZONE }
 import { THREE_ZONE_AD_SPONSOR_QR_V1 } from "@/apps/api/src/domain/presentation-layout";
 import { isDeepStrictEqual } from "node:util";
 import { applyCampaignScreens, CampaignPublishError } from "@/apps/api/src/domain/campaign-publish";
+import { canBecome } from "@/apps/api/src/domain/campaign-status";
 
 export const dynamic = "force-dynamic";
 const offerSchema = z.object({ brandName: z.string().trim().max(120).optional(), offerTitle: z.string().trim().max(160).optional(), offerSubtitle: z.string().trim().max(240).optional(), offerValue: z.string().trim().max(120).optional(), ctaType: z.string().trim().max(40).optional(), ctaLabel: z.string().trim().max(80).optional(), ctaUrl: z.string().trim().max(2048).optional() }).strict();
@@ -81,7 +82,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     }
     if (deliverySlot === "SPONSORED" && (!campaign.creatives.length || campaign.creatives.some(creative => creative.type.toUpperCase() !== "IMAGE"))) return NextResponse.json({ error: { code: "SPONSOR_IMAGE_REQUIRED", message: "A sponsored slot requires an approved image creative; video is not supported in this fixed slot." } }, { status: 422 });
     const hasDeliverableCreative = campaign.creatives.some(creative => creative.asset?.active && Boolean(creative.asset.url) && /^[a-f0-9]{64}$/i.test(creative.asset.checksum ?? ""));
-    if (input.status === "ACTIVE") { if (!(["APPROVED", "ACTIVE", "PAUSED"].includes(campaign.status))) return NextResponse.json({error:{code:"CAMPAIGN_APPROVAL_REQUIRED",message:"Only an approved campaign can enter delivery."}},{status:409}); if (!hasDeliverableCreative) return NextResponse.json({error:{code:"APPROVED_CREATIVE_REQUIRED",message:"An approved creative with an active, checksummed asset is required before delivery."}},{status:409}); if (!["INTERNAL_TEST", "PAID", "FUNDED"].includes(campaign.commercialFundingStatus)) return NextResponse.json({error:{code:"CAMPAIGN_PAYMENT_REQUIRED",message:"Campaign funding must be verified before delivery."}},{status:409}); }
+    if (input.status === "ACTIVE") { if (!canBecome(campaign.status, "ACTIVE")) return NextResponse.json({error:{code:"CAMPAIGN_APPROVAL_REQUIRED",message:"Only an approved campaign can enter delivery."}},{status:409}); if (!hasDeliverableCreative) return NextResponse.json({error:{code:"APPROVED_CREATIVE_REQUIRED",message:"An approved creative with an active, checksummed asset is required before delivery."}},{status:409}); if (!["INTERNAL_TEST", "PAID", "FUNDED"].includes(campaign.commercialFundingStatus)) return NextResponse.json({error:{code:"CAMPAIGN_PAYMENT_REQUIRED",message:"Campaign funding must be verified before delivery."}},{status:409}); }
+    if (input.status === "PAUSED" && !canBecome(campaign.status, "PAUSED")) return NextResponse.json({ error: { code: "CAMPAIGN_NOT_DELIVERING", message: "Only an active campaign can be paused." } }, { status: 409 });
     const current = (campaign.metadata && typeof campaign.metadata === "object" ? campaign.metadata : {}) as Record<string, unknown>; const requestedScreenIds = input.screenIds ? [...new Set(input.screenIds)] : undefined;
     // Stopping delivery and nothing else: a publish running in the background must not be able to refuse it.
     const stopOnly = (input.status === "PAUSED" || input.status === "STOPPED") && Object.keys(input).every(key => key === "status");
