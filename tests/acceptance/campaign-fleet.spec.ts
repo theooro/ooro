@@ -1,0 +1,141 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { test, expect, type APIResponse, type BrowserContext } from "@playwright/test";
+import { id, loginStaff, origin, prisma, registerAccount } from "../platform/fixtures";
+
+const api = process.env.OORO_BACKEND_API_URL!;
+const headers = { origin };
+const day = (offset: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(Date.now() + offset * 86_400_000));
+const data = async <T = any>(response: APIResponse, status = 200): Promise<T> => {
+  expect(response.status(), `${response.url()} ${await response.text()}`).toBe(status);
+  return (await response.json()).data;
+};
+
+async function verifiedClient(context: BrowserContext, type: "BRAND" | "BUSINESS", name: string) {
+  const account = await registerAccount(context, type);
+  const organization = await prisma.organization.create({ data: { name, type, verificationStatus: "VERIFIED", members: { create: { userId: account.id } } } });
+  return { context, account, organization };
+}
+
+test("three overlapping campaigns over 100 vehicles, from upload to proof of play", async ({ browser }) => {
+  const run = id().slice(0, 8);
+  const admin = await browser.newContext();
+  await loginStaff(admin);
+  const [brandA, brandB, shopC] = [
+    await verifiedClient(await browser.newContext(), "BRAND", `Brand A ${run}`),
+    await verifiedClient(await browser.newContext(), "BRAND", `Brand B ${run}`),
+    await verifiedClient(await browser.newContext(), "BUSINESS", `Shop C ${run}`),
+  ];
+
+  // 100 vehicles, each with a paired screen that can authenticate as a device.
+  const driver = await prisma.driver.create({ data: { user: { create: { phone: `acceptance-${run}`, role: "DRIVER" } } } });
+  const fleet: Array<{ id: string; token: string; registration: string }> = [];
+  for (let index = 0; index < 100; index++) {
+    const registration = `KA-${run}-${String(index).padStart(3, "0")}`;
+    const token = `device-${run}-${index}`;
+    const vehicle = await prisma.vehicle.create({ data: { driverId: driver.id, type: "AUTO", registrationNumber: registration, manufacturer: "Synthetic", model: "Auto" } });
+    const screen = await prisma.display.create({ data: { deviceId: `acceptance-${run}-${index}`, name: `Acceptance ${index}`, vehicleId: vehicle.id, state: "ONLINE", pairingStatus: "PAIRED", supportsDeliveryQuota: true, appVersion: "1.4.0", lastHeartbeatAt: new Date(), deviceTokenHash: createHash("sha256").update(token).digest("hex") } });
+    fleet.push({ id: screen.id, token, registration });
+  }
+  const image = await readFile("public/apple-touch-icon.png");
+
+  const createCampaign = async (name: string, client: { account: { email: string }; organization: { id: string } }) => (await data(await admin.request.post("/api/admin/campaigns", { headers, data: { name, campaignType: "CLIENT", clientEmail: client.account.email, clientOrganizationId: client.organization.id, startDate: day(0), endDate: day(7) } }), 201)).id as string;
+  const patch = (campaignId: string, body: object) => admin.request.patch(`/api/admin/campaigns/${campaignId}`, { headers, data: body });
+  const activate = async (campaignId: string, screens: typeof fleet) => {
+    await data(await patch(campaignId, { screenIds: screens.map(item => item.id), status: "APPROVED" }));
+    await data(await patch(campaignId, { status: "ACTIVE", expected: { status: "APPROVED" } }));
+  };
+  const assigned = async (campaignId: string) => (await prisma.displayCampaignAssignment.findMany({ where: { campaignId, active: true }, select: { displayId: true } })).map(item => item.displayId).sort();
+  const manifest = async (screen: (typeof fleet)[number]) => data<{ items: Array<{ campaignId: string; creativeId: string; assetId: string; id: string; checksum: string }>; version: number }>(await admin.request.get(`${api}/api/device/manifest`, { headers: { authorization: `Bearer ${screen.token}` } }));
+  const playing = async (screen: (typeof fleet)[number]) => [...new Set((await manifest(screen)).items.map(item => item.campaignId))].sort();
+
+  // 1. Upload directly inside the campaign, then approve that asset.
+  const [a, b, c] = [await createCampaign(`A ${run}`, brandA), await createCampaign(`B ${run}`, brandB), await createCampaign(`C ${run}`, shopC)];
+  const uploaded = await data(await admin.request.post(`/api/admin/campaigns/${a}/creative`, { headers, multipart: { file: { name: "offer.png", mimeType: "image/png", buffer: image }, durationSeconds: "10", deliverySlot: "MAIN" } }), 201);
+  expect((await patch(a, { screenIds: [fleet[0]!.id], status: "APPROVED" })).status()).toBe(200);
+  expect((await patch(a, { status: "ACTIVE" })).status(), "an unreviewed creative must not go live").toBe(409);
+  await data(await admin.request.patch("/api/admin/creatives", { headers, data: { creativeId: uploaded.creativeId, status: "APPROVED" } }));
+  expect((await patch(a, { status: "ACTIVE" })).status(), "an unpaid campaign must not go live").toBe(409);
+  const pay = (campaignId: string, reference: string) => admin.request.post(`/api/admin/campaigns/${campaignId}/payment`, { headers, data: { reference, amountRupees: "1500.00" } });
+  await data(await pay(a, `UTR-A-${run}`));
+  expect((await pay(b, `UTR-A-${run}`)).status(), "one payment cannot fund two campaigns").toBe(409);
+  await data(await pay(b, `UTR-B-${run}`));
+  await data(await pay(c, `UTR-C-${run}`));
+
+  // 2. Reuse the same asset from the Creative Library.
+  for (const campaignId of [b, c]) await data(await admin.request.post(`/api/admin/campaigns/${campaignId}/creatives`, { headers, data: { creativeIds: [uploaded.creativeId] } }), 201);
+
+  // 3. Exactly 20, all 100, and an overlapping 50.
+  await activate(a, fleet.slice(0, 20));
+  await activate(b, fleet);
+  await activate(c, fleet.slice(10, 60));
+  expect(await assigned(a)).toEqual(fleet.slice(0, 20).map(item => item.id).sort());
+  expect((await assigned(b)).length).toBe(100);
+  expect((await assigned(c)).length).toBe(50);
+  expect(await playing(fleet[0]!)).toEqual([a, b].sort());
+  expect(await playing(fleet[15]!)).toEqual([a, b, c].sort());
+  expect(await playing(fleet[40]!)).toEqual([b, c].sort());
+  expect(await playing(fleet[99]!)).toEqual([b]);
+
+  // 4. Each client sees only its own campaign and vehicles, with no location or driver data.
+  const own = await data<Array<{ id: string }>>(await brandA.context.request.get("/api/campaigns"));
+  expect(own.map(item => item.id)).toEqual([a]);
+  for (const other of [b, c]) {
+    expect([403, 404]).toContain((await brandA.context.request.get(`/api/campaigns/${other}`)).status());
+    expect((await brandA.context.request.get(`/api/campaigns/${other}/delivery`)).status()).toBe(404);
+  }
+  expect((await brandA.context.request.get(`/api/admin/campaigns/${a}`)).status()).toBeGreaterThanOrEqual(401);
+  const delivery = async () => (await brandA.context.request.get(`/api/campaigns/${a}/delivery`)).json();
+  const before = await delivery();
+  expect(before.fleet.booked).toBe(20);
+  expect(before.fleet.screens.map((item: { vehicle: string }) => item.vehicle)).toEqual(fleet.slice(0, 20).map(item => item.registration));
+  expect(JSON.stringify(before)).not.toMatch(/latitude|longitude|driver|deviceId|Acceptance \d/i);
+  expect((await brandA.context.request.patch(`/api/campaigns/${a}`, { headers, data: { name: "Changed", status: "DRAFT" } })).status()).toBe(409);
+  const page = await brandA.context.newPage();
+  await page.goto(`/campaigns/${a}`);
+  await expect(page.getByText("20 booked")).toBeVisible();
+  await expect(page.getByRole("cell", { name: fleet[19]!.registration })).toBeVisible();
+  await expect(page.getByText(fleet[20]!.registration)).toHaveCount(0);
+
+  // 5. Proof of play counts once, for this campaign only.
+  const screen = fleet[0]!;
+  const item = (await manifest(screen)).items.find(entry => entry.campaignId === a)!;
+  const revision = (await prisma.displayCampaignAssignment.findUniqueOrThrow({ where: { displayId_campaignId: { displayId: screen.id, campaignId: a } } })).offlineQuotaRevision;
+  const proof = { eventId: id(), campaignId: a, creativeId: item.creativeId, assetId: item.assetId, scheduleItemId: item.id, deliveryGrantId: `${a}:${screen.id}`, deliveryQuotaRevision: revision, startedAt: new Date(Date.now() - 10_000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 10, actualDuration: 10, playbackCompleted: true };
+  for (let attempt = 0; attempt < 2; attempt++) await data(await admin.request.post(`${api}/api/device/proof-of-play`, { headers: { authorization: `Bearer ${screen.token}` }, data: { events: [proof] } }));
+  const after = await delivery();
+  expect(after.summary.verifiedPlays).toBe(1);
+  expect(after.fleet.screens[0].validPlays).toBe(1);
+  const analytics = await data<{ summary: { campaigns: number; verifiedPlays: number } }>(await brandA.context.request.get("/api/analytics"));
+  expect([analytics.summary.campaigns, analytics.summary.verifiedPlays]).toEqual([1, 1]);
+
+  // 6. Pause, resume and cancel, with pages loaded before each change refused.
+  const loadedActive = { status: "ACTIVE", screenIds: await assigned(a) };
+  await data(await patch(a, { status: "PAUSED", expected: loadedActive }));
+  expect(await playing(screen)).toEqual([b]);
+  expect((await patch(a, { status: "ACTIVE", expected: loadedActive })).status(), "stale page cannot resume").toBe(409);
+  const loadedPaused = { status: "PAUSED", screenIds: await assigned(a) };
+  await data(await patch(a, { status: "ACTIVE", expected: loadedPaused }));
+  expect(await playing(screen)).toEqual([a, b].sort());
+  expect((await patch(a, { screenIds: [screen.id], expected: loadedPaused })).status(), "stale page cannot retarget").toBe(409);
+  const current = { status: "ACTIVE", screenIds: await assigned(a) };
+  const concurrent = await Promise.all([patch(a, { screenIds: fleet.slice(0, 10).map(entry => entry.id), expected: current }), patch(a, { screenIds: fleet.slice(10, 30).map(entry => entry.id), expected: current })]);
+  expect(concurrent.map(response => response.status()).sort()).toEqual([200, 409]);
+  expect([10, 20]).toContain((await assigned(a)).length);
+  const beforeStop = { status: "ACTIVE", screenIds: await assigned(a) };
+  await data(await patch(a, { status: "STOPPED" }));
+  expect((await patch(a, { status: "ACTIVE", expected: beforeStop })).status(), "stale page cannot undo a cancellation").toBe(409);
+  expect((await patch(a, { status: "ACTIVE" })).status(), "a stopped campaign needs approval again").toBe(409);
+  expect(await playing(screen)).toEqual([b]);
+
+  // 7. Expiry: once the dates are past, screens stop playing it.
+  await data(await patch(b, { startDate: day(-3), endDate: day(-1) }));
+  expect(await playing(fleet[99]!)).toEqual([]);
+  expect(await playing(fleet[40]!)).toEqual([c]);
+  expect((await data<any>(await admin.request.get(`/api/admin/campaigns/${c}`))).assignments.length).toBe(50);
+
+  // 8. Archived campaigns stay read-only.
+  await data(await admin.request.delete(`/api/admin/campaigns/${c}`, { headers }));
+  expect((await patch(c, { status: "ACTIVE" })).status()).toBe(409);
+  expect(await playing(fleet[40]!)).toEqual([]);
+});
