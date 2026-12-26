@@ -2045,6 +2045,8 @@ app.post('/api/admin/drivers/:driverId/kyc/:documentId/decision', async (request
   const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS']); requireDocumentUploads(); const { driverId, documentId } = request.params as { driverId: string; documentId: string }
   const input = bodyOf(request, z.object({ status: z.enum(['VERIFIED', 'REJECTED']), rejectionReason: z.string().trim().max(500).optional() }))
   const document = await prisma.kycDocument.findFirst({ where: { id: documentId, driverId } }); if (!document) throw notFound('KYC document not found')
+  // Operations checks personal documents; a vehicle is only ever approved by an administrator.
+  if (document.documentType === 'RC' && !['ADMIN', 'SUPER_ADMIN'].includes(auth.role)) throw forbidden('Only an administrator can decide a registration certificate')
   if (input.status === 'REJECTED' && !input.rejectionReason) throw new ApiError('REJECTION_REASON_REQUIRED', 'A rejection reason is required', 422)
   if (input.status === 'VERIFIED' && document.scanStatus !== 'CLEAN') throw new ApiError('DOCUMENT_NOT_SCANNED', 'Only malware-scanned documents can be verified', 409)
   const updated = await prisma.kycDocument.update({ where: { id: documentId }, data: { status: input.status, verifiedAt: input.status === 'VERIFIED' ? new Date() : null, verifiedBy: auth.userId, rejectionReason: input.status === 'REJECTED' ? input.rejectionReason : null } })
@@ -2074,6 +2076,21 @@ app.post('/api/admin/drivers/:driverId/approval', async (request, reply) => {
     return saved
   })
   return ok(request, { driverId: updated.id, onboardingStatus: updated.onboardingStatus, accountStatus: input.decision === 'APPROVE' ? 'ACTIVE' : 'PENDING', reason: input.reason }, reply)
+})
+app.post('/api/admin/drivers/:driverId/vehicles/:vehicleId/decision', async (request, reply) => {
+  const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN'])
+  const { driverId, vehicleId } = z.object({ driverId: z.string().uuid(), vehicleId: z.string().uuid() }).parse(request.params)
+  const input = bodyOf(request, z.object({ decision: z.enum(['VERIFIED', 'REJECTED']), note: z.string().trim().min(5).max(500) }))
+  await prisma.$transaction(async tx => {
+    const vehicle = await tx.vehicle.findFirst({ where: { id: vehicleId, driverId }, select: { status: true, registrationNumber: true } })
+    if (!vehicle) throw notFound('Vehicle not found')
+    if (input.decision === 'VERIFIED' && !await tx.kycDocument.count({ where: { driverId, documentType: 'RC', status: 'VERIFIED' } })) throw new ApiError('RC_NOT_VERIFIED', 'Verify the registration certificate first', 409)
+    // Only a vehicle still awaiting a decision: an active or retired one is not reopened from here.
+    const decided = await tx.vehicle.updateMany({ where: { id: vehicleId, driverId, status: { in: ['PENDING', 'REJECTED'] } }, data: { status: input.decision } })
+    if (decided.count !== 1) throw new ApiError('ALREADY_DECIDED', 'This vehicle has already been decided', 409)
+    await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: `VEHICLE_${input.decision}`, entityType: 'Vehicle', entityId: vehicleId, before: { status: vehicle.status, registrationNumber: vehicle.registrationNumber }, after: { status: input.decision, note: input.note }, requestId: request.id } })
+  })
+  return ok(request, { vehicleId, status: input.decision }, reply)
 })
 app.get('/api/admin/drivers/:driverId/activation-history', async (request, reply) => { await requirePermission(request, 'driver:read'); const { driverId } = request.params as { driverId: string }; return ok(request, await prisma.driverActivationReview.findMany({ where: { driverId }, orderBy: { createdAt: 'desc' } }), reply) })
 app.post('/api/admin/drivers/:driverId/beneficiaries/:beneficiaryId/decision', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'FINANCE']); const { driverId, beneficiaryId } = request.params as { driverId: string; beneficiaryId: string }; const input = bodyOf(request, z.object({ status: z.enum(['VERIFIED', 'REJECTED']), reason: z.string().trim().max(500).optional() })); if (input.status === 'REJECTED' && !input.reason) throw new ApiError('REJECTION_REASON_REQUIRED', 'A rejection reason is required', 422); const beneficiary = await prisma.bankBeneficiary.findFirst({ where: { id: beneficiaryId, driverId } }); if (!beneficiary) throw notFound('Beneficiary not found'); const updated = await prisma.bankBeneficiary.update({ where: { id: beneficiaryId }, data: { verificationStatus: input.status, rejectionReason: input.status === 'REJECTED' ? input.reason : null, verifiedAt: input.status === 'VERIFIED' ? new Date() : null } }); await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: `BANK_BENEFICIARY_${input.status}`, entityType: 'BankBeneficiary', entityId: beneficiaryId, before: { verificationStatus: beneficiary.verificationStatus }, after: { verificationStatus: updated.verificationStatus, reason: input.reason }, requestId: request.id } }); return ok(request, { id: updated.id, verificationStatus: updated.verificationStatus, rejectionReason: updated.rejectionReason }, reply) })

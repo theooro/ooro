@@ -2,10 +2,13 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 
+import { DriverVerification, type ReviewVehicle } from "./driver-verification";
+
 type Driver = {
   id: string;
   onboardingStatus: string;
   contactPhone?: string | null;
+  vehicles: ReviewVehicle[];
   user: { name?: string | null; phone: string | null; accountStatus: string };
   city?: string | null;
   documents: Array<{ id: string; documentType: string; status: string; rejectionReason?: string | null }>;
@@ -15,7 +18,7 @@ type DriverDraft = { name: string; phone: string; city: string };
 const emptyDraft: DriverDraft = { name: "", phone: "", city: "" };
 const inputClass = "mt-2 block w-full rounded-lg border border-neutral-300 bg-white px-3 py-3 text-sm outline-none transition focus:border-black focus:ring-2 focus:ring-black/10";
 
-export function DriverRegistrationQueue({ canCreate = false }: { canCreate?: boolean }) {
+export function DriverRegistrationQueue({ canCreate = false, canReview = false, canApproveVehicles = false }: { canCreate?: boolean; canReview?: boolean; canApproveVehicles?: boolean }) {
   const [items, setItems] = useState<Driver[]>([]);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -32,6 +35,7 @@ export function DriverRegistrationQueue({ canCreate = false }: { canCreate?: boo
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error?.message || "Unable to load drivers");
       setItems(payload.data || []);
+      setSelected(current => current && ((payload.data as Driver[]).find(item => item.id === current.id) ?? null));
       setError("");
     } catch (value) {
       setError(value instanceof Error ? value.message : "Unable to load drivers");
@@ -127,7 +131,7 @@ export function DriverRegistrationQueue({ canCreate = false }: { canCreate?: boo
 
     {selected && <section className="rounded-xl border border-neutral-200 bg-white p-5">
       <div className="flex items-start justify-between gap-4"><div><h2 className="font-semibold">{selected.user.name || "Unnamed driver"}</h2><p className="mt-1 text-sm text-neutral-500">{selected.user.phone ?? selected.contactPhone} · {selected.user.accountStatus}</p></div><button type="button" className="text-sm underline underline-offset-4" onClick={() => setSelected(null)}>Close</button></div>
-      <div className="mt-5 grid gap-3 sm:grid-cols-2">{selected.documents.map(document => <div className="rounded-lg border border-neutral-200 p-3" key={document.id}><p className="text-sm font-medium">{document.documentType}</p><p className="mt-1 text-xs text-neutral-500">{document.status}{document.rejectionReason ? ` · ${document.rejectionReason}` : ""}</p></div>)}</div>
+      <DriverVerification driverId={selected.id} documents={selected.documents} vehicles={selected.vehicles} canReview={canReview} canApproveVehicles={canApproveVehicles} onChange={load} />
     </section>}
   </div>;
 }
