@@ -17,7 +17,7 @@ test("staff find a failing screen, retry it, read the alert and open the client;
   const page = await staff.newPage();
   await page.goto(`${origin}/admin/campaigns/${campaign.id}/delivery`);
   await page.getByRole("button", { name: /Offline/ }).click();
-  await expect(page.getByRole("cell", { name: new RegExp(`Ops screen ${run}`) })).toBeVisible();
+  await expect(page.getByRole("link", { name: `Ops screen ${run}`, exact: true })).toBeVisible();
   await page.getByRole("checkbox", { name: `Select Ops screen ${run}` }).check();
   await page.getByRole("button", { name: "Retry sync on selected (1)" }).click();
   await expect(page.getByRole("status")).toContainText("Sync requested on 1 screen(s).");
