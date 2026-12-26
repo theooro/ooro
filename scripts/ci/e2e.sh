@@ -23,6 +23,8 @@ export JWT_SECRET=ci-only-admin-secret-at-least-32-characters-long
 export SEO_PUBLISH_SECRET=ci-only-seo-publish-test-secret-1234567890
 export SEO_TEST_PUBLISH_SECRET=$SEO_PUBLISH_SECRET
 export SEO_INDEXNOW_ENABLED=false
+# The platform account tests sign in as this user, the configured primary owner.
+export OORO_PRIMARY_OWNER_USER_ID=0f0f0f0f-1111-4222-8333-444444444444
 export RAZORPAY_WEBHOOK_SECRET=synthetic-webhook-secret
 export DOCUMENT_STORAGE_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ooro-e2e-documents"
 
