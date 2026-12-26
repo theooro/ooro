@@ -1,27 +1,7 @@
 name: OORO Full Stack CI
+# No path filter: "validate" is a required check on main.
 on:
   pull_request:
-    paths:
-      - "app/**"
-      - "components/**"
-      - "tests/layout-studio/**"
-      - "tests/fixtures/layout-studio-entry.tsx"
-      - "scripts/layout-studio-test-server.mjs"
-      - "playwright.layout-studio.config.ts"
-      - "src/**"
-      - "tests/e2e/**"
-      - "lib/**"
-      - "public/**"
-      - "apps/api/**"
-      - "apps/deviceos-api/**"
-      - "app/admin/**"
-      - "app/api/admin/users/**"
-      - "app/api/auth/admin/accept-invitation/**"
-      - "middleware.ts"
-      - "lib/auth/**"
-      - "pnpm-lock.yaml"
-      - "package.json"
-      - ".github/workflows/admin-phase2-ci.yml"
   workflow_dispatch:
 
 permissions:

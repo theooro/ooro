@@ -7,16 +7,20 @@ import { hashPassword } from "../../apps/api/src/domain/admin-password-auth";
 const enabled = process.env.OORO_ADMIN_UI_BROWSER_TESTS === "true"
   && /127\.0\.0\.1:55432\/ooro_(?:audit|fleet)(?:\?|$)/.test(process.env.DATABASE_URL ?? "");
 const prisma = new PrismaClient();
-const suffix = randomUUID();
-const email = `layout-map-${suffix}@example.test`;
 const password = "synthetic layout browser password 123";
-let actorId: string | undefined;
+const actorIds: string[] = [];
+let suffix = "";
+let email = "";
 let layoutId: string | undefined;
 
-test.beforeAll(async () => {
+// One account per test: sign-in codes are single use, so tests that share an
+// account run out of accepted time steps when they finish quickly.
+test.beforeEach(async () => {
   if (!enabled) return;
+  suffix = randomUUID();
+  email = `layout-map-${suffix}@example.test`;
   const actor = await prisma.user.create({ data: { phone: `layout-map-${suffix}`, email, name: "Synthetic Layout Reviewer", passwordHash: await hashPassword(password), role: "ADMIN", accountStatus: "ACTIVE" } });
-  actorId = actor.id;
+  actorIds.push(actor.id);
   await prisma.adminLoginAttempt.deleteMany({ where: { key: { in: [`email:${email}`, "ip:127.0.0.1"] } } });
 });
 
@@ -26,11 +30,9 @@ test.afterAll(async () => {
       await prisma.auditLog.deleteMany({ where: { entityId: layoutId, entityType: "LayoutTemplate" } });
       await prisma.layoutTemplate.deleteMany({ where: { id: layoutId } });
     }
-    if (actorId) {
-      await prisma.session.deleteMany({ where: { userId: actorId } });
-      await prisma.auditLog.deleteMany({ where: { actorId } });
-      await prisma.user.deleteMany({ where: { id: actorId } });
-    }
+    await prisma.session.deleteMany({ where: { userId: { in: actorIds } } });
+    await prisma.auditLog.deleteMany({ where: { actorId: { in: actorIds } } });
+    await prisma.user.deleteMany({ where: { id: { in: actorIds } } });
   }
   await prisma.$disconnect();
 });

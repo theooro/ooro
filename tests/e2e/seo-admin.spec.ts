@@ -113,10 +113,14 @@ test("national import validates both formats without changing the published snap
   writeFileSync(resolve(dir, "districts.json"), JSON.stringify(districts));
   const input = resolve(dir, "towns.csv");
   writeFileSync(input, csv.join("\r\n"));
+  // tsx belongs to apps/api; a clean install does not link it at the root.
+  const { createRequire } = await import("node:module");
+  const tsx = createRequire(resolve("apps/api/package.json")).resolve("tsx/cli");
   const run = () =>
     spawnSync(
-      resolve("node_modules/.bin/tsx"),
+      process.execPath,
       [
+        tsx,
         resolve("scripts/import-india-admin-data.ts"),
         "towns.csv",
         "districts.json",

@@ -2,7 +2,8 @@ import { expect, test } from '@playwright/test';
 
 test('cab passenger view renders with the screen selected', async ({ page }) => {
   test.setTimeout(90000);
-  await page.setViewportSize({ width: 1440, height: 900 });
+  // Software WebGL in CI: frame time follows canvas size (see studio-camera-presets).
+  await page.setViewportSize({ width: 1024, height: 700 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/studio');
   await page.getByRole('button', { name: 'City cab', exact: true }).click();

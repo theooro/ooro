@@ -1,0 +1,62 @@
+name: OORO Browser E2E
+
+# Runs on every pull request with no path filter, so "e2e" can be a required check.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [public, gated, workspaces]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.12.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ooro/api exec prisma generate
+      - name: Production build
+        env:
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:3191
+        run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: scripts/ci/e2e.sh ${{ matrix.suite }}
+      - name: Upload traces and server logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ matrix.suite }}
+          path: test-results
+          retention-days: 7
+
+  e2e:
+    needs: suite
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.suite.result }}" = success
