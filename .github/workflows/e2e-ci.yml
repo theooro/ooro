@@ -45,6 +45,9 @@ jobs:
           NEXT_PUBLIC_API_URL: http://127.0.0.1:3191
         run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
+      # Campaign journeys transcode an uploaded video, as the web image does in production.
+      - if: matrix.suite == 'acceptance'
+        run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: scripts/ci/e2e.sh ${{ matrix.suite }}
       - name: Upload traces and server logs
         if: failure()

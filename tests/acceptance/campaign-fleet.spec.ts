@@ -7,7 +7,7 @@ import { id, loginStaff, origin, prisma, registerAccount } from "../platform/fix
 const api = process.env.OORO_BACKEND_API_URL!;
 const headers = { origin };
 const day = (offset: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(Date.now() + offset * 86_400_000));
-const data = async <T = any>(response: APIResponse, status = 200): Promise<T> => {
+const data = async <T = Record<string, string>>(response: APIResponse, status = 200): Promise<T> => {
   expect(response.status(), `${response.url()} ${await response.text()}`).toBe(status);
   return (await response.json()).data;
 };
@@ -180,7 +180,7 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   await data(await patch(b, { startDate: day(-3), endDate: day(-1) }));
   expect(await playing(fleet[99]!)).toEqual([]);
   expect(await playing(fleet[40]!)).toEqual([c]);
-  expect((await data<any>(await admin.request.get(`/api/admin/campaigns/${c}`))).assignments.length).toBe(50);
+  expect((await data<{ assignments: unknown[] }>(await admin.request.get(`/api/admin/campaigns/${c}`))).assignments.length).toBe(50);
 
   // 8. Archived campaigns stay read-only.
   await data(await admin.request.delete(`/api/admin/campaigns/${c}`, { headers }));
