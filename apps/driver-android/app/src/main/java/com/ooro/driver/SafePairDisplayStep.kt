@@ -69,7 +69,7 @@ fun SafePairDisplayStep(vm: DriverAppViewModel) {
         Button(onClick = { vehicleId?.let { vm.pairDisplay(code, it) } }, enabled = code.isNotBlank() && vehicleId != null && dashboard.loading.not()) {
             Text("Connect display")
         }
-        OutlinedButton(onClick = { vm.advance(OnboardingStep.PERMISSIONS) }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { vm.advance(OnboardingStep.CONSENT) }, modifier = Modifier.fillMaxWidth()) {
             Text("Continue without pairing")
         }
         Spacer(Modifier.height(8.dp))

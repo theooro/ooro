@@ -86,4 +86,21 @@ class HttpDriverApiShiftTest {
         assertNull(autoShiftChoice(listOf(one.copy(mine = true))))
         assertNull(autoShiftChoice(emptyList()))
     }
+
+    @Test fun consentWordingStateAndHistoryAreReadFromTheApi() = runBlocking {
+        replies["GET /api/driver/consent?locale=kn"] = """{"data":{"locale":"kn","labels":{"heading":"h","draft":"d","agree":"a","withdraw":"w","granted":"g","missing":"m","withdrawn":"x","outdated":"o","unavailable":"u","continue":"c","history":"y"},
+            "items":[{"purpose":"LOCATION","state":"MISSING","changedAt":null,"version":1,"draft":true,"collectable":true,"title":"t","body":"b","contentHash":"abc"},
+                     {"purpose":"DATA_PROCESSING","state":"GRANTED","changedAt":"2026-12-27T04:05:06.000Z","version":1,"draft":true,"collectable":true,"title":"t2","body":"b2","contentHash":"def"}]}}"""
+        replies["GET /api/driver/consent/history"] = """{"data":[{"purpose":"DATA_PROCESSING","version":1,"locale":"kn","contentHash":"def","action":"GRANTED","source":"DRIVER_APP","createdAt":"2026-12-27T04:05:06.000Z"}]}"""
+        replies["POST /api/driver/consent"] = """{"data":{}}"""
+        val view = api.consent("kn")
+        assertEquals(listOf("MISSING", "GRANTED"), view.items.map { it.state })
+        assertNull(view.items[0].changedAt)
+        assertEquals("c", view.labels.continueLabel)
+        assertEquals(1, view.history.size)
+        api.grantConsent(view.items[0], "kn")
+        val sent = JSONObject(requests.last { it.first == "POST /api/driver/consent" }.second)
+        assertEquals("abc", sent.getString("contentHash"))
+        assertEquals("LOCATION", sent.getString("purpose"))
+    }
 }

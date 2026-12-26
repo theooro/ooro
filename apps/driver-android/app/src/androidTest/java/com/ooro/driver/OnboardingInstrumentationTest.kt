@@ -4,6 +4,7 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
@@ -208,5 +209,21 @@ class OnboardingInstrumentationTest {
             throw AssertionError("Timed out waiting for [$value]", error)
         }
         composeRule.onNodeWithText(value).assertIsDisplayed()
+    }
+
+    @Test fun consentCanBeWithdrawnAndGivenAgainFromTheProfile() {
+        composeRule.activity.seedSyntheticAuthenticatedScenario("APPROVED")
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("Profile").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText("Profile").performClick()
+        composeRule.onNodeWithText("Privacy and consent").performClick()
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("Your consent").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText("DRAFT wording. Not yet approved by legal review.").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Withdraw consent")[0].performScrollTo().performClick()
+        composeRule.onAllNodesWithText("Withdraw consent").let { buttons -> buttons[buttons.fetchSemanticsNodes().size - 1].performClick() }
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("I agree").fetchSemanticsNodes().size == 1 }
+        composeRule.onNodeWithText("Continue").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithText("I agree").performScrollTo().performClick()
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("I agree").fetchSemanticsNodes().isEmpty() }
+        composeRule.onNodeWithText("Continue").performScrollTo().assertIsEnabled()
     }
 }

@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
@@ -26,7 +27,7 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 
 enum class AppMode { LOGIN, OTP, ONBOARDING, FLEET_INQUIRY, DASHBOARD }
-enum class OnboardingStep { DRIVER_TYPE, PROFILE, KYC, VEHICLE, DISPLAY_OWNERSHIP, PAIR_DISPLAY, PERMISSIONS, PAYMENT, TERMS, APPLICATION_STATUS, COMPLETE }
+enum class OnboardingStep { DRIVER_TYPE, PROFILE, KYC, VEHICLE, DISPLAY_OWNERSHIP, PAIR_DISPLAY, CONSENT, PERMISSIONS, PAYMENT, TERMS, APPLICATION_STATUS, COMPLETE }
 data class DashboardState(val todayMinor: Long = 0, val verifiedRides: Int = 0, val advertisingSeconds: Long = 0, val display: DisplayBinding? = null, val activeRide: RideCandidate? = null, val dutySession: DutySessionSummary? = null, val activation: ActivationEligibility? = null, val snapshot: DriverDashboardSnapshot? = null, val onboarding: OnboardingStatusSnapshot? = null, val loading: Boolean = false, val error: String? = null, val uploadProgress: Int? = null, val uploadError: String? = null, val supportSubmitting: Boolean = false)
 
 class DriverAppViewModel(private val database: DriverDatabase, private val sessionStore: SecureSessionStore, private val api: DriverApi, private val context: Context) : ViewModel() {
@@ -93,13 +94,13 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
     fun startShift(option: ShiftOption) { viewModelScope.launch { runCatching { api.startShift(option) }.onFailure { _message.value = it.message ?: "Unable to start the screen shift" }; refreshShifts() } }
     fun endShift(option: ShiftOption) { viewModelScope.launch { runCatching { api.endShift(option) }.onFailure { _message.value = it.message ?: "Unable to end the screen shift" }; refreshShifts() } }
     private suspend fun endOwnShifts() { api.shiftOptions().filter { it.mine }.forEach { api.endShift(it) } }
-    fun pairDisplay(code: String, vehicleId: String) { viewModelScope.launch { val driverId = sessionStore.get()?.driverId ?: return@launch; runCatching { api.pairDisplay(code, driverId, vehicleId) }.onSuccess { binding -> database.driverState().save(DriverStateEntity(driverId = driverId, phone = phone, onboardingStep = OnboardingStep.PERMISSIONS.name, kycStatus = "VERIFIED", driverType = "INDIVIDUAL")); _dashboard.value = _dashboard.value.copy(display = binding); _step.value = OnboardingStep.PERMISSIONS }.onFailure { _message.value = it.message ?: "Display pairing failed" } } }
+    fun pairDisplay(code: String, vehicleId: String) { viewModelScope.launch { val driverId = sessionStore.get()?.driverId ?: return@launch; runCatching { api.pairDisplay(code, driverId, vehicleId) }.onSuccess { binding -> database.driverState().save(DriverStateEntity(driverId = driverId, phone = phone, onboardingStep = OnboardingStep.CONSENT.name, kycStatus = "VERIFIED", driverType = "INDIVIDUAL")); _dashboard.value = _dashboard.value.copy(display = binding); _step.value = OnboardingStep.CONSENT }.onFailure { _message.value = it.message ?: "Display pairing failed" } } }
     fun completeOnboarding() { _step.value = OnboardingStep.COMPLETE; _mode.value = AppMode.DASHBOARD; _message.value = null }
     fun refreshActivation() { viewModelScope.launch { runCatching { api.activationEligibility() }.onSuccess { _dashboard.value = _dashboard.value.copy(activation = it) } } }
     suspend fun requestScreenDim() = api.requestDim()
     suspend fun screenDimStatus(id: String) = api.dimStatus(id)
 
-    fun refreshDashboard() { viewModelScope.launch { _dashboard.value = _dashboard.value.copy(loading = true, error = null); runCatching { api.dashboard() }.onSuccess { snapshot -> _dashboard.value = _dashboard.value.copy(snapshot = snapshot, dutySession = snapshot.duty, loading = false, error = null) }.onFailure { _dashboard.value = _dashboard.value.copy(loading = false, error = it.message ?: "Dashboard is temporarily unavailable") } } }
+    fun refreshDashboard() { viewModelScope.launch { _dashboard.value = _dashboard.value.copy(loading = true, error = null); runCatching { api.dashboard() }.onSuccess { snapshot -> _dashboard.value = _dashboard.value.copy(snapshot = snapshot, dutySession = snapshot.duty, loading = false, error = null); if (snapshot.duty == null) context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java)) }.onFailure { _dashboard.value = _dashboard.value.copy(loading = false, error = it.message ?: "Dashboard is temporarily unavailable") } } }
     fun refreshOnboardingStatus() { viewModelScope.launch { runCatching { api.onboardingStatus() }.onSuccess { _dashboard.value = _dashboard.value.copy(onboarding = it) }.onFailure { _message.value = it.message ?: "Application status is temporarily unavailable" } } }
     fun reconcileApproval() { viewModelScope.launch { runCatching { api.onboardingStatus() }.onSuccess { status -> _dashboard.value = _dashboard.value.copy(onboarding = status); if (isServerApprovedDriver(status.onboardingStatus, status.accountStatus)) { _mode.value = AppMode.DASHBOARD; refreshDashboard() } else { _message.value = "Approval is not active yet. Please refresh again later." } }.onFailure { _message.value = it.message ?: "Unable to confirm approval status" } } }
     fun setPermission(permission: String, granted: Boolean) { viewModelScope.launch { runCatching { api.setPermission(permission, granted) }.onFailure { _message.value = it.message ?: "Permission status could not be saved" } } }
@@ -116,6 +117,26 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
     fun retryDocumentUpload(resolver: ContentResolver, uri: Uri, documentType: String, contentType: String) = uploadDocument(resolver, uri, documentType, contentType)
     fun retryDocumentUpload(resolver: ContentResolver, uri: Uri, documentType: String, contentType: String, rotationDegrees: Int, cropSquare: Boolean) = uploadDocument(resolver, uri, documentType, contentType, rotationDegrees, cropSquare)
     fun submitSupportTicket(category: String, description: String) { viewModelScope.launch { _dashboard.value = _dashboard.value.copy(supportSubmitting = true); runCatching { api.createSupportTicket(category, description) }.onSuccess { _dashboard.value = _dashboard.value.copy(supportSubmitting = false); _message.value = "Support request submitted" }.onFailure { _dashboard.value = _dashboard.value.copy(supportSubmitting = false); _message.value = it.message ?: "Support request could not be submitted" } } }
+    private val _consent = MutableStateFlow<com.ooro.driver.network.ConsentView?>(null); val consent: StateFlow<com.ooro.driver.network.ConsentView?> = _consent
+    private val _showConsent = MutableStateFlow(false); val showConsent: StateFlow<Boolean> = _showConsent
+    private val consentPrefs get() = context.getSharedPreferences("driver_consent", Context.MODE_PRIVATE)
+    private fun consentLocale() = consentPrefs.getString("locale", null) ?: java.util.Locale.getDefault().language.takeIf { code -> CONSENT_LANGUAGES.any { it.first == code } } ?: "en"
+    fun openConsent() { _showConsent.value = true }
+    fun closeConsent() { _showConsent.value = false; _message.value = null }
+    fun loadConsent(locale: String = consentLocale()) { viewModelScope.launch { consentPrefs.edit().putString("locale", locale).apply(); runCatching { api.consent(locale) }.onSuccess { _consent.value = it; _message.value = null }.onFailure { _message.value = it.message } } }
+    fun grantConsent(item: com.ooro.driver.network.ConsentItem) { viewModelScope.launch { runCatching { api.grantConsent(item, _consent.value?.locale ?: consentLocale()) }.onFailure { _message.value = it.message }; loadConsent(); refreshActivation() } }
+    fun withdrawConsent(purpose: String) { viewModelScope.launch {
+        runCatching { api.withdrawConsent(purpose, _consent.value?.locale ?: consentLocale()) }.onSuccess {
+            // Stop collecting at once and drop points that had not been sent.
+            context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java))
+            withContext(Dispatchers.IO) { database.dutyLocations().discardUnsent() }
+            _dashboard.value = _dashboard.value.copy(dutySession = null)
+            refreshActivation(); refreshDashboard()
+        }.onFailure { _message.value = it.message ?: "Consent could not be withdrawn. Try again." }
+        loadConsent()
+    } }
+    /** Asks for consent before Android asks for location. Offline, the server still refuses duty without it. */
+    fun withConsent(then: () -> Unit) { viewModelScope.launch { val view = runCatching { api.consent(consentLocale()) }.getOrNull(); if (view != null && !view.allGranted) { _consent.value = view; openConsent() } else then() } }
     fun startDuty() { viewModelScope.launch { runCatching { DutySessionManager(context, com.ooro.driver.network.ApiProvider(object : SecureTokenProvider { override fun token() = sessionStore.get()?.accessToken })).start() }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = it); _message.value = null; runCatching { autoShiftChoice(api.shiftOptions())?.let { option -> api.startShift(option) } }.onFailure { failure -> _message.value = failure.message ?: "Duty started, but the screen shift did not" }; refreshShifts() }.onFailure { _message.value = it.message ?: "Unable to start duty" } } }
     fun endDuty() { val current = _dashboard.value.dutySession ?: return; viewModelScope.launch { val shiftEnd = runCatching { endOwnShifts() }; runCatching { DutySessionManager(context, com.ooro.driver.network.ApiProvider(object : SecureTokenProvider { override fun token() = sessionStore.get()?.accessToken })).stop(current) }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = null); _message.value = shiftEnd.exceptionOrNull()?.let { "Duty ended, but the screen shift is still open. End it below." } }.onFailure { _message.value = it.message ?: "Unable to end duty" }; refreshShifts() } }
     fun showOnboarding() { if (_step.value == OnboardingStep.APPLICATION_STATUS) _step.value = OnboardingStep.KYC; _mode.value = AppMode.ONBOARDING }
