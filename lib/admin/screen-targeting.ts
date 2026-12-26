@@ -27,3 +27,14 @@ export function targetingSummary(selected: string[], screens: TargetScreen[]) {
     unavailable: chosen.filter(screen => !screen || !isAssignable(screen)).length,
   };
 }
+
+/** A request carries at most this many screen ids; larger campaigns are published by a background job. */
+export const MAX_SCREENS_PER_REQUEST = 1000;
+
+/** What a save should send about screens: nothing when the choice is unchanged and too big to repeat. */
+export function selectionRequest(assigned: string[], selected: string[]): { screenIds?: string[]; expectedScreenIds?: string[]; error?: string } {
+  const unchanged = assigned.length === selected.length && new Set([...assigned, ...selected]).size === assigned.length;
+  if (selected.length <= MAX_SCREENS_PER_REQUEST) return { screenIds: selected, ...(assigned.length <= MAX_SCREENS_PER_REQUEST ? { expectedScreenIds: assigned } : {}) };
+  if (unchanged) return {};
+  return { error: "A hand-picked selection of more than 1,000 screens cannot be saved at once. Save up to 1,000, then add the rest with “Add all matching screens”." };
+}

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { addScreens, filterScreens, isAssignable, targetingSummary } from "./screen-targeting";
+import { addScreens, filterScreens, isAssignable, targetingSummary, selectionRequest } from "./screen-targeting";
 
 const screen = (id: string, area: string, state = "ONLINE", connectivity = "ONLINE") => ({ screenId: id, screenName: `Screen ${id}`, screenType: "AUTO_SCREEN", city: "Bengaluru", area, state, connectivity, vehicleIdentifier: `KA-${id}` });
 const fleet = [screen("1", "Koramangala"), screen("2", "Indiranagar"), screen("3", "Koramangala", "MAINTENANCE"), screen("4", "Koramangala", "ONLINE", "OFFLINE"), screen("5", "Koramangala")];
@@ -20,4 +20,12 @@ test("adding N screens never exceeds N and skips unavailable and already chosen 
 
 test("the summary counts what an operator is about to publish to", () => {
   assert.deepEqual(targetingSummary(["1", "3", "4", "gone"], fleet), { selected: 4, available: 4, offline: 1, unavailable: 2 });
+});
+
+test("a campaign larger than one request can still be saved", () => {
+  const many = Array.from({ length: 1500 }, (_, index) => `screen-${index}`);
+  assert.deepEqual(selectionRequest(["a"], ["a", "b"]), { screenIds: ["a", "b"], expectedScreenIds: ["a"] });
+  assert.deepEqual(selectionRequest(many, [...many].reverse()), {});
+  assert.match(selectionRequest(many, many.slice(1)).error ?? "", /more than 1,000/);
+  assert.deepEqual(selectionRequest(many, []), { screenIds: [] });
 });

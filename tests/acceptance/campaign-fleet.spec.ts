@@ -176,6 +176,21 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   expect((await patch(a, { status: "ACTIVE" })).status(), "a stopped campaign needs approval again").toBe(409);
   expect(await playing(screen)).toEqual([b]);
 
+  // Bulk publishing: the whole fleet is added in the background from one confirmed action.
+  const bulk = await createCampaign(`Bulk ${run}`, brandB);
+  await data(await attach(bulk, shared.creativeId), 201);
+  const editor = await admin.newPage();
+  await editor.goto(`/admin/campaigns/${bulk}`);
+  await editor.getByRole("button", { name: "Add all matching screens (any number)" }).click();
+  await editor.getByRole("button", { name: "Add them" }).click();
+  await expect(editor.getByText("Last bulk publish: done, 100 added of 100.")).toBeVisible();
+  expect((await assigned(bulk)).length).toBe(100);
+  await data(await pay(bulk, `UTR-BULK-${run}`));
+  await data(await patch(bulk, { status: "APPROVED" }));
+  await data(await patch(bulk, { status: "ACTIVE", expected: { status: "APPROVED" } }));
+  expect(await playing(fleet[99]!)).toContain(bulk);
+  await data(await patch(bulk, { status: "STOPPED" }));
+
   // 7. Expiry: once the dates are past, screens stop playing it.
   await data(await patch(b, { startDate: day(-3), endDate: day(-1) }));
   expect(await playing(fleet[99]!)).toEqual([]);

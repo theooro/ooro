@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 
 export const UNASSIGNABLE_DISPLAY_STATES = ['DISABLED', 'BLOCKED', 'MAINTENANCE', 'UNPAIRED', 'DELETED']
 
@@ -35,6 +35,9 @@ export async function applyCampaignScreens(tx: Prisma.TransactionClient, request
   const campaign = await tx.campaign.findUniqueOrThrow({ where: { id: campaignId }, select: { updatedAt: true, status: true } })
   if (campaign.updatedAt.getTime() !== request.expectedUpdatedAt.getTime()) throw new CampaignPublishError('CAMPAIGN_CHANGED', 'Someone else saved this campaign. Reload it and apply your change again.')
 
+  // A status or content change keeps the selection, so it runs in the database however large that is.
+  if (request.screenIds === undefined && !request.expected?.screenIds) return applyToCurrentScreens(tx, request, campaign.status)
+
   const current = (await tx.displayCampaignAssignment.findMany({ where: { campaignId, active: true }, select: { displayId: true } })).map(item => item.displayId)
   const { expected } = request
   const selection = (ids: string[]) => [...new Set(ids)].sort().join()
@@ -66,5 +69,26 @@ export async function applyCampaignScreens(tx: Prisma.TransactionClient, request
   const notify = [...added, ...removed, ...(activating || request.contentChanged ? kept : [])]
   if (notify.length) await tx.displayCommand.createMany({ data: notify.map(displayId => ({ displayId, commandType: 'SYNC_MANIFEST', payload: { campaignId, status: request.status ?? campaign.status }, expiresAt: null })) })
   await tx.campaign.update({ where: { id: campaignId }, data: { updatedAt: new Date() } })
-  return { targetIds: target, added: added.length, removed: removed.length, notified: notify.length }
+  return { screens: target.length, added: added.length, removed: removed.length, notified: notify.length }
+}
+
+async function applyToCurrentScreens(tx: Prisma.TransactionClient, request: PublishRequest, currentStatus: string) {
+  const { campaignId, activating, live, expected } = request
+  if (expected?.status && expected.status !== currentStatus) throw new CampaignPublishError('CAMPAIGN_CHANGED', 'This campaign changed since you opened it. Reload it and apply your change again.')
+  const where = { campaignId, active: true }
+  const screens = await tx.displayCampaignAssignment.count({ where })
+  if (live) {
+    const outdated = await tx.$queryRaw<Array<{ id: string; name: string }>>`SELECT d.id, d.name FROM "DisplayCampaignAssignment" a JOIN "Display" d ON d.id = a."displayId" WHERE a."campaignId" = ${campaignId}::uuid AND a.active AND NOT d."supportsDeliveryQuota" ORDER BY d.name LIMIT 100`
+    if (outdated.length) throw new CampaignPublishError('DISPLAY_NOT_ELIGIBLE', `Selected screen(s) need a player update: ${outdated.slice(0, 5).map(item => `${item.name} (PLAYER_UPDATE_REQUIRED)`).join(', ')}.`, outdated.map(item => ({ ...item, reason: 'PLAYER_UPDATE_REQUIRED' })))
+  }
+  if (activating) {
+    const [available] = await tx.$queryRaw<Array<{ found: boolean }>>(Prisma.sql`SELECT EXISTS (SELECT 1 FROM "DisplayCampaignAssignment" a JOIN "Display" d ON d.id = a."displayId" WHERE a."campaignId" = ${campaignId}::uuid AND a.active AND d.state NOT IN (${Prisma.join(UNASSIGNABLE_DISPLAY_STATES)})) AS found`)
+    if (!available!.found) throw new CampaignPublishError('DELIVERY_TARGET_REQUIRED', 'Assign at least one available screen before activating delivery.')
+    await tx.displayCampaignAssignment.updateMany({ where, data: { ...grant, offlineQuotaRevision: { increment: 1 } } })
+  }
+  const notified = activating || request.contentChanged
+    ? await tx.$executeRaw`INSERT INTO "DisplayCommand" (id, "displayId", "commandType", payload, "createdAt") SELECT gen_random_uuid(), "displayId", 'SYNC_MANIFEST', jsonb_build_object('campaignId', ${campaignId}::text, 'status', ${request.status ?? currentStatus}::text), now() FROM "DisplayCampaignAssignment" WHERE "campaignId" = ${campaignId}::uuid AND active`
+    : 0
+  await tx.campaign.update({ where: { id: campaignId }, data: { updatedAt: new Date() } })
+  return { screens, added: 0, removed: 0, notified }
 }
