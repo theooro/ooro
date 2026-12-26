@@ -963,6 +963,7 @@ model DisplayHeartbeat {
   display            Display   @relation(fields: [displayId], references: [id], onDelete: Cascade)
 
   @@index([displayId, occurredAt])
+  @@index([displayId, receivedAt])
 }
 
 model DisplayLocationEvent {
@@ -1000,6 +1001,7 @@ model DisplayCommand {
 
   @@unique([displayId, idempotencyKey])
   @@index([displayId, status])
+  @@index([displayId, createdAt])
 }
 
 model MobilityIntegration {

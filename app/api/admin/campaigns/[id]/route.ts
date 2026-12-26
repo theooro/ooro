@@ -1,3 +1,4 @@
+import { byDisplay, latestCampaignCommandIds, latestCampaignProofIds } from "@/apps/api/src/domain/latest-per-display";
 import { PAYMENT_ROLES } from "@/apps/api/src/domain/campaign-payment";
 import { assertSponsoredPlacement } from "@/apps/api/src/domain/campaign-guards";
 import { canAdmin } from "@/apps/api/src/domain/admin-auth";
@@ -35,8 +36,6 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
               select: {
                 id: true, name: true, state: true, manifestVersion: true, lastHeartbeatAt: true,
                 currentCampaignId: true, currentCreativeId: true, currentPlaybackState: true, currentPlaybackStartedAt: true,
-                commands: { where: { commandType: { in: ["SYNC_MANIFEST", "REFRESH_MANIFEST"] }, payload: { path: ["campaignId"], equals: id } }, orderBy: { createdAt: "desc" }, take: 1, select: { status: true, createdAt: true, deliveredAt: true, acknowledgedAt: true, error: true } },
-                proofs: { where: { campaignId: id }, orderBy: { playbackStartedAt: "desc" }, take: 1, select: { creativeId: true, playbackStartedAt: true, playbackEndedAt: true, actualDuration: true, playbackCompleted: true, status: true } },
               },
             },
           },
@@ -44,11 +43,18 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       },
     });
     if (!campaign) return NextResponse.json({ error: { message: "Campaign not found" } }, { status: 404 });
+    const screenIds = campaign.assignments.map(item => item.displayId);
+    const [commandIds, proofIds] = await Promise.all([latestCampaignCommandIds(webPrisma, screenIds, id), latestCampaignProofIds(webPrisma, screenIds, id)]);
+    const [commandRows, proofRows] = await Promise.all([
+      webPrisma.displayCommand.findMany({ where: { id: { in: commandIds } }, select: { displayId: true, status: true, createdAt: true, deliveredAt: true, acknowledgedAt: true, error: true } }),
+      webPrisma.proofOfPlay.findMany({ where: { id: { in: proofIds } }, select: { displayId: true, creativeId: true, playbackStartedAt: true, playbackEndedAt: true, actualDuration: true, playbackCompleted: true, status: true } }),
+    ]);
+    const latestCommands = byDisplay(commandRows), latestProofs = byDisplay(proofRows);
     const [completedPlays, qrScans] = await Promise.all([
       webPrisma.proofOfPlay.count({ where: { campaignId: id, playbackCompleted: true, status: "VALID" } }),
       webPrisma.qrScan.count({ where: { campaignId: id } }),
     ]);
-    const assignments = campaign.assignments.map(assignment => ({ ...assignment, display: { ...assignment.display, connectivity: getDisplayConnectivity(assignment.display.lastHeartbeatAt ?? undefined) } }));
+    const assignments = campaign.assignments.map(assignment => ({ ...assignment, display: { ...assignment.display, commands: latestCommands.get(assignment.displayId) ?? [], proofs: latestProofs.get(assignment.displayId) ?? [], connectivity: getDisplayConnectivity(assignment.display.lastHeartbeatAt ?? undefined) } }));
     const campaignPublic = withoutCampaignDeliveryDates(campaign);
     const timezone = DEFAULT_CAMPAIGN_TIMEZONE;
     return NextResponse.json({ data: safe({ canRecordPayment: PAYMENT_ROLES.includes(admin.role), ...campaignPublic, startDate: campaignDateInTimezone(campaign.startsAt, timezone), endDate: campaign.endsAt ? campaignDateInTimezone(new Date(campaign.endsAt.getTime() - 1), timezone) : null, timezone, assignments, analytics: { completedPlays, qrScans, scanRate: completedPlays === 0 ? null : (qrScans / completedPlays) * 100 } }) });

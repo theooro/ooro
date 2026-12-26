@@ -1,3 +1,4 @@
+import { byDisplay, latestHeartbeatIds, latestVerifiedProofIds, recentCommandIds } from './domain/latest-per-display.js'
 import { registerLiveLayoutRoutes, liveLayoutEnabled, recordIssuedLayout } from './live-layout.js'
 import { requireDocumentUploads } from './document-uploads.js'
 import { driverBalance, requestPayout } from './domain/payout-balance.js'
@@ -2028,7 +2029,7 @@ app.post('/api/admin/documents/cleanup', async (request, reply) => {
 app.get('/api/admin/vehicles', async (request, reply) => { await requirePermission(request, 'device:read'); return ok(request, await prisma.vehicle.findMany({ include: { driver: { include: { user: responseUser } }, displays: responseDisplay } }), reply) })
 app.get('/api/admin/displays', async (request, reply) => {
   await requirePermission(request, 'device:read')
-  const rows = await prisma.display.findMany({
+  const screens = await prisma.display.findMany({
     // Disabled screens are already removed from live fleet operations. Their
     // UNPAIR command can still finish in the background if the player returns.
     where: { state: { notIn: ['DELETED', 'DISABLED'] } },
@@ -2042,11 +2043,18 @@ app.get('/api/admin/displays', async (request, reply) => {
       layoutAssignments: { where: { revokedAt: null }, orderBy: { assignedAt: 'desc' }, take: 1, select: { id: true, state: true, template: { select: { name: true } }, revision: { select: { revision: true } } } },
       deviceOsDevice: { select: { enrollmentStatus: true, lastSeenAt: true, capabilities: true, inventory: { where: { packageName: 'com.ooro.screenplayer' }, take: 1, select: { versionName: true, versionCode: true, lastSeenAt: true } } } },
       createdAt: true, updatedAt: true,
-      heartbeats: { select: { occurredAt: true, receivedAt: true, networkType: true, networkConnected: true, storageFree: true, storageTotal: true, appVersion: true, manifestVersion: true, activeLayout: true, layoutContractVersion: true, playbackState: true, currentCampaignId: true, currentCreativeId: true, playbackStartedAt: true }, orderBy: { receivedAt: 'desc' }, take: 1 },
-      proofs: { where: { status: 'VALID', playbackCompleted: true }, select: { creativeId: true, campaignId: true, playbackStartedAt: true, playbackCompleted: true, slot: true, status: true }, orderBy: { playbackStartedAt: 'desc' }, take: 1 },
-      commands: { select: { id: true, commandType: true, status: true, createdAt: true, deliveredAt: true, acknowledgedAt: true, failedAt: true, expiresAt: true, error: true }, orderBy: { createdAt: 'desc' }, take: 20 },
     },
   })
+  const screenIds = screens.map(item => item.id)
+  const [heartbeatIds, proofIds, commandIds] = await Promise.all([latestHeartbeatIds(prisma, screenIds), latestVerifiedProofIds(prisma, screenIds), recentCommandIds(prisma, screenIds, 20)])
+  const [heartbeatRows, proofRows, commandRows] = await Promise.all([
+    prisma.displayHeartbeat.findMany({ where: { id: { in: heartbeatIds } }, select: { displayId: true, occurredAt: true, receivedAt: true, networkType: true, networkConnected: true, storageFree: true, storageTotal: true, appVersion: true, manifestVersion: true, activeLayout: true, layoutContractVersion: true, playbackState: true, currentCampaignId: true, currentCreativeId: true, playbackStartedAt: true } }),
+    prisma.proofOfPlay.findMany({ where: { id: { in: proofIds } }, select: { displayId: true, creativeId: true, campaignId: true, playbackStartedAt: true, playbackCompleted: true, slot: true, status: true } }),
+    prisma.displayCommand.findMany({ where: { id: { in: commandIds } }, orderBy: { createdAt: 'desc' }, select: { displayId: true, id: true, commandType: true, status: true, createdAt: true, deliveredAt: true, acknowledgedAt: true, failedAt: true, expiresAt: true, error: true } }),
+  ])
+  const heartbeats = byDisplay(heartbeatRows), proofs = byDisplay(proofRows), commands = byDisplay(commandRows)
+  const without = <T extends { displayId: string }>(items: T[] = []) => items.map(({ displayId: _displayId, ...item }) => item)
+  const rows = screens.map(item => ({ ...item, heartbeats: without(heartbeats.get(item.id)), proofs: without(proofs.get(item.id)), commands: without(commands.get(item.id)) }))
   const uuid = (value?: string | null) => Boolean(value && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value))
   const now = new Date()
   const recentVerifiedPlayback = (display: typeof rows[number]) => {

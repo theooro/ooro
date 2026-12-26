@@ -208,7 +208,7 @@ Pull requests to `main` must pass `validate` (types, lint, API, DeviceOS and Lay
 6. After a production release, run `API_URL=… scripts/release/admin-smoke.sh` with `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_MFA_CODE` of an enrolled administrator in a protected shell; it reads only (apart from sign-in and sign-out) and fails if Radius or live layout assignment is enabled.
 7. Production only after staging acceptance and explicit authorization.
 
-**Campaign operations release.** No database migration, so rollback is redeploying the previous web and API commit; assignments, payments and audit records it wrote stay valid there. Before production, on staging:
+**Campaign operations release.** The only migrations add two indexes with `CREATE INDEX CONCURRENTLY`, so they do not block heartbeats; rollback is redeploying the previous web and API commit, and the indexes can stay. If an index build is interrupted, drop the invalid index before rerunning. Before production, on staging:
 
 - Submit a video as a client. The web service needs `ffmpeg`, and videos submitted before this release must be uploaded again before they can be scheduled.
 - Record a payment as Finance and publish one campaign to a test screen, then pause it.
