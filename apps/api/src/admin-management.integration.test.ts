@@ -25,6 +25,9 @@ test('Phase 2: Super Admin directory, invitation, lifecycle and immediately revo
   const support = await make('SUPPORT')
   // OTP for an administrator's phone must not return an administrator access token.
   const otpCode = '123456'
+  // A real number, so it is the administrator check that refuses and not the format check.
+  primary.phone = `+9196${String(Math.floor(10_000_000 + Math.random() * 89_999_999))}`
+  await prisma.user.update({ where: { id: primary.id }, data: { phone: primary.phone } })
   await prisma.otpChallenge.create({ data: {
     phone: primary.phone!,
     codeHash: createHash('sha256').update(`${primary.phone}:${otpCode}`).digest('hex'),

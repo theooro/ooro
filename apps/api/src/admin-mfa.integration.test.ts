@@ -243,7 +243,7 @@ const sensitive = [
   'POST /api/admin/displays/:displayId/commands', 'POST /api/admin/displays/:displayId/commands/:commandId/cancel',
   'POST /api/displays/pairing-code', 'POST /api/displays/:displayId/recovery-code/rotate', 'POST /api/displays/:displayId/recovery-code/revoke',
   'POST /api/admin/v1/brightness', 'POST /api/admin/v1/access', 'POST /api/admin/v1/radius', 'POST /api/admin/v1/location-grants', 'POST /api/admin/network',
-  'POST /api/admin/drivers', 'POST /api/admin/drivers/:driverId/identity', 'POST /api/admin/network/vehicle-changes/:id/decision', 'POST /api/admin/drivers/:driverId/restrict', 'POST /api/admin/drivers/:driverId/reactivate', 'POST /api/admin/drivers/:driverId/approval',
+  'POST /api/admin/drivers', 'POST /api/admin/drivers/:driverId/identity', 'POST /api/admin/drivers/:driverId/identity/code', 'POST /api/admin/network/vehicle-changes/:id/decision', 'POST /api/admin/drivers/:driverId/restrict', 'POST /api/admin/drivers/:driverId/reactivate', 'POST /api/admin/drivers/:driverId/approval',
   'POST /api/admin/drivers/:driverId/kyc/:documentId/decision', 'POST /api/admin/drivers/:driverId/beneficiaries/:beneficiaryId/decision', 'POST /api/admin/documents/cleanup',
   'POST /api/admin/partners', 'POST /api/admin/partners/:partnerId/clients', 'POST /api/admin/partners/clients/:clientId/rotate', 'POST /api/admin/partners/clients/:clientId/revoke',
   'POST /api/admin/layout-studio/:layoutId/assign', 'POST /api/admin/layout-studio/:layoutId/publish', 'POST /api/admin/layout-studio/:layoutId/rollback', 'POST /api/admin/layout-studio/:layoutId/archive',

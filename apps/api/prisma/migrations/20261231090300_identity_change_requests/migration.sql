@@ -46,3 +46,7 @@ ALTER TABLE "IdentityChange" ADD CONSTRAINT "IdentityChange_driverId_fkey" FOREI
 -- AddForeignKey
 ALTER TABLE "VehicleChangeRequest" ADD CONSTRAINT "VehicleChangeRequest_vehicleId_fkey" FOREIGN KEY ("vehicleId") REFERENCES "Vehicle"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
+
+-- AlterTable
+ALTER TABLE "Driver" ADD COLUMN     "contactEmail" TEXT,
+ADD COLUMN     "contactPhone" TEXT;

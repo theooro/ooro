@@ -17,7 +17,7 @@ function network(address: string) {
 
 export function publicAddress(value: unknown) {
   if (typeof value !== 'string') return null
-  const address = value.trim().replace(/^::ffff:(?=\d+\.)/i, '')
+  const address = value.trim().replace(/^::ffff:(?=\d+\.)/i, '').replace(/(?<=:)\/64$|(?<=:[0-9a-f]{1,4})\/64$/i, '')
   const family = isIP(address)
   if (!family || internal.check(address, family === 4 ? 'ipv4' : 'ipv6')) return null
   return family === 4 ? address : network(address)

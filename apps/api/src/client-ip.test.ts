@@ -21,3 +21,9 @@ test('a forwarded address is believed only from a holder of the internal key', (
   assert.equal(clientIp({ ip: '203.0.113.9', headers: { 'x-ooro-internal-key': key } }, key), null)
   assert.equal(clientIp({ ip: '10.0.0.4', headers: { 'x-ooro-internal-key': key, 'x-ooro-client-ip': 'not-an-address' } }, key), null)
 })
+
+test('the web server\'s already grouped IPv6 network still identifies the visitor', () => {
+  const grouped = clientIp({ ip: '10.0.0.2', headers: { 'x-ooro-internal-key': 'k', 'x-ooro-client-ip': '2400:cb00:1:2::1' } }, 'k')
+  assert.ok(grouped?.endsWith('/64'))
+  assert.equal(clientIp({ ip: '10.0.0.2', headers: { 'x-ooro-internal-key': 'k', 'x-ooro-client-ip': grouped } }, 'k'), grouped)
+})

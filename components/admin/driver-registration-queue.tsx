@@ -5,7 +5,8 @@ import { useEffect, useState, type FormEvent } from "react";
 type Driver = {
   id: string;
   onboardingStatus: string;
-  user: { name?: string | null; phone: string; accountStatus: string };
+  contactPhone?: string | null;
+  user: { name?: string | null; phone: string | null; accountStatus: string };
   city?: string | null;
   documents: Array<{ id: string; documentType: string; status: string; rejectionReason?: string | null }>;
 };
@@ -113,7 +114,7 @@ export function DriverRegistrationQueue({ canCreate = false }: { canCreate?: boo
 
     <div className="overflow-hidden rounded-xl border border-neutral-200 bg-white">
       {loading ? <p className="p-8 text-sm text-neutral-500">Loading driver records…</p> : items.length ? items.map(item => <div className="grid gap-4 border-b border-neutral-200 p-5 last:border-b-0 lg:grid-cols-[1.4fr_1fr_1fr_auto] lg:items-center" key={item.id}>
-        <div><p className="font-medium">{item.user.name || "Unnamed driver"}</p><p className="mt-1 text-xs text-neutral-500">{item.user.phone} · {item.city || "City pending"}</p></div>
+        <div><p className="font-medium">{item.user.name || "Unnamed driver"}</p><p className="mt-1 text-xs text-neutral-500">{item.user.phone ?? item.contactPhone} · {item.city || "City pending"}</p></div>
         <span className="text-sm">{item.onboardingStatus.replaceAll("_", " ")}</span>
         <span className="text-xs text-neutral-500">{item.documents.length} document(s) · {item.user.accountStatus}</span>
         <div className="flex flex-wrap gap-2"><button type="button" className="rounded-lg border border-neutral-300 px-3 py-2 text-xs" onClick={() => setSelected(item)}>Review</button>{item.onboardingStatus !== "APPROVED" && <button type="button" className="rounded-lg bg-black px-3 py-2 text-xs text-white" onClick={() => void decide(item.id, "APPROVE")}>Approve</button>}<button type="button" className="rounded-lg border border-red-200 px-3 py-2 text-xs text-red-700" onClick={() => void decide(item.id, "REJECT")}>Reject</button></div>
@@ -125,7 +126,7 @@ export function DriverRegistrationQueue({ canCreate = false }: { canCreate?: boo
     </div>
 
     {selected && <section className="rounded-xl border border-neutral-200 bg-white p-5">
-      <div className="flex items-start justify-between gap-4"><div><h2 className="font-semibold">{selected.user.name || "Unnamed driver"}</h2><p className="mt-1 text-sm text-neutral-500">{selected.user.phone} · {selected.user.accountStatus}</p></div><button type="button" className="text-sm underline underline-offset-4" onClick={() => setSelected(null)}>Close</button></div>
+      <div className="flex items-start justify-between gap-4"><div><h2 className="font-semibold">{selected.user.name || "Unnamed driver"}</h2><p className="mt-1 text-sm text-neutral-500">{selected.user.phone ?? selected.contactPhone} · {selected.user.accountStatus}</p></div><button type="button" className="text-sm underline underline-offset-4" onClick={() => setSelected(null)}>Close</button></div>
       <div className="mt-5 grid gap-3 sm:grid-cols-2">{selected.documents.map(document => <div className="rounded-lg border border-neutral-200 p-3" key={document.id}><p className="text-sm font-medium">{document.documentType}</p><p className="mt-1 text-xs text-neutral-500">{document.status}{document.rejectionReason ? ` · ${document.rejectionReason}` : ""}</p></div>)}</div>
     </section>}
   </div>;

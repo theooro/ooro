@@ -6,7 +6,7 @@ export const holderInclude = { driver: { include: { _count: { select: { vehicles
 type Holder = Prisma.UserGetPayload<{ include: typeof holderInclude }>
 
 /** Whether this account's holder has shown that the contact is theirs. */
-const proven = (user: Holder, kind: Kind) => Boolean(kind === 'phone' ? user.phoneVerifiedAt : user.emailVerifiedAt) || user.authIdentities.some(identity => identity.subject === user[kind])
+export const proven = (user: Holder, kind: Kind) => Boolean(kind === 'phone' ? user.phoneVerifiedAt : user.emailVerifiedAt) || user.authIdentities.some(identity => identity.subject === user[kind])
 /** Whether the account can be signed into without this contact. */
 const hasOtherWayIn = (user: Holder, kind: Kind) => user.authIdentities.length > 0 || Boolean(user.passwordHash) || Boolean(kind === 'phone' ? user.emailVerifiedAt : user.phoneVerifiedAt)
 /** Nothing a person would miss: safe to take an unproven contact off it. */

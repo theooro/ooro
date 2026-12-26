@@ -570,6 +570,8 @@ app.post('/api/driver/auth/google/link', async (request, reply) => {
   try { verified = await verifyGoogleIdToken(idToken) } catch { throw unauthorized('Google account could not be verified') }
   const existing = await prisma.driverAuthIdentity.findUnique({ where: { provider_subject: { provider: 'google', subject: verified.subject } }, select: { driverId: true } })
   if (existing && existing.driverId !== driver.id) throw new ApiError('GOOGLE_ACCOUNT_ALREADY_LINKED', 'This Google account is already linked to another driver', 409)
+  const proven = driver.user.phoneVerifiedAt || driver.user.emailVerifiedAt
+  if (!existing && proven && !(driver.user.emailVerifiedAt && normalizeDriverEmail(driver.user.email ?? '') === normalizeDriverEmail(verified.email))) throw new ApiError('VERIFICATION_REQUIRED', 'First make this your verified e-mail address from your profile security settings, then link Google.', 409)
   const emailOwner = await prisma.user.findUnique({ where: { email: verified.email }, select: { id: true } })
   if (emailOwner && emailOwner.id !== auth.userId) throw new ApiError('GOOGLE_ACCOUNT_LINK_REQUIRED', 'This verified email belongs to another OORO account', 409)
   if (!existing) await prisma.driverAuthIdentity.create({ data: { driverId: driver.id, userId: auth.userId, provider: 'google', subject: verified.subject, email: verified.email, verifiedAt: new Date() } })
@@ -591,7 +593,7 @@ app.post('/api/driver/auth/email/link/request-otp', async (request, reply) => {
   const email = normalizeDriverEmail(bodyOf(request, z.object({ email: z.string().email().max(254) })).email)
   const owner = await prisma.user.findUnique({ where: { email }, select: { id: true } })
   if (owner && owner.id !== auth.userId) throw new ApiError('EMAIL_ACCOUNT_LINK_REQUIRED', 'This email belongs to another OORO account', 409)
-  if (driver.user.emailVerifiedAt && driver.user.email && normalizeDriverEmail(driver.user.email) !== email) throw new ApiError('VERIFICATION_REQUIRED', 'Change your verified e-mail address from your profile security settings.', 409)
+  if ((driver.user.emailVerifiedAt || driver.user.phoneVerifiedAt) && !(driver.user.emailVerifiedAt && normalizeDriverEmail(driver.user.email ?? '') === email)) throw new ApiError('VERIFICATION_REQUIRED', 'Change your verified e-mail address from your profile security settings.', 409)
   if (!await takeToken(prisma, `email-link:driver:${driver.id}`, { limit: 5, windowSeconds: 3600, blockSeconds: 3600 })) throw new ApiError('OTP_RATE_LIMIT', 'Please wait before requesting another code', 429)
   const now = new Date()
   const latest = await prisma.driverEmailOtpChallenge.findFirst({ where: { email, driverId: driver.id, consumedAt: null }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } })
@@ -612,7 +614,7 @@ app.post('/api/driver/auth/email/link/verify-otp', async (request, reply) => {
   const counted = await prisma.driverEmailOtpChallenge.updateMany({ where: { id: challenge.id, consumedAt: null, attempts: { lt: 5 }, expiresAt: { gt: now } }, data: { attempts: { increment: 1 } } })
   if (counted.count !== 1 || driverEmailOtpHash(email, input.code) !== challenge.codeHash) { if (challenge.attempts + 1 >= 5) await prisma.driverEmailOtpChallenge.updateMany({ where: { id: challenge.id, consumedAt: null }, data: { consumedAt: now } }); throw unauthorized('Invalid or expired verification code') }
   const consumed = await prisma.driverEmailOtpChallenge.updateMany({ where: { id: challenge.id, consumedAt: null, attempts: { lte: 5 } }, data: { consumedAt: now } }); if (consumed.count !== 1) throw unauthorized('Invalid or expired verification code')
-  if (driver.user.emailVerifiedAt && driver.user.email && normalizeDriverEmail(driver.user.email) !== email) throw new ApiError('VERIFICATION_REQUIRED', 'Change your verified e-mail address from your profile security settings.', 409)
+  if ((driver.user.emailVerifiedAt || driver.user.phoneVerifiedAt) && !(driver.user.emailVerifiedAt && normalizeDriverEmail(driver.user.email ?? '') === email)) throw new ApiError('VERIFICATION_REQUIRED', 'Change your verified e-mail address from your profile security settings.', 409)
   await releaseSquatter(email, auth.userId)
   const owner = await prisma.user.findUnique({ where: { email }, select: { id: true } }); if (owner && owner.id !== auth.userId) throw new ApiError('EMAIL_ACCOUNT_LINK_REQUIRED', 'This email belongs to another OORO account', 409)
   await prisma.$transaction(async (tx) => { await tx.user.update({ where: { id: auth.userId }, data: { email, emailVerifiedAt: now } }); await tx.driverAuthIdentity.upsert({ where: { driverId_provider: { driverId: driver.id, provider: 'email' } }, update: { subject: email, email, verifiedAt: now }, create: { driverId: driver.id, userId: auth.userId, provider: 'email', subject: email, email, verifiedAt: now } }) })
@@ -622,7 +624,7 @@ app.post('/api/driver/auth/email/link/verify-otp', async (request, reply) => {
 /** The number a code is kept under. Drivers who already have an account keep signing in wherever they are. */
 async function otpPhone(input: string) {
   if (config.stagingOtpTestMode && input === config.stagingOtpTestPhone) return input
-  const phone = supportedPhone(input) ?? (await storedDriverPhones(prisma, input))[0]
+  const phone = supportedPhone(input) ?? (await storedDriverPhones(prisma, input, true))[0]
   if (!phone) throw new ApiError('INVALID_PHONE', 'Enter a mobile number from a supported country', 422)
   return phone
 }
@@ -660,6 +662,7 @@ app.post('/api/auth/verify-otp', async (request, reply) => {
   const user = await prisma.$transaction(async tx => {
     // Older records may hold the number without the country code.
     const existing = await accountForVerifiedContact(tx, 'phone', [phone, input.phone, ...stored])
+    if (!existing && !supportedPhone(input.phone) && !(config.stagingOtpTestMode && input.phone === config.stagingOtpTestPhone)) throw new ApiError('INVALID_PHONE', 'Enter a mobile number from a supported country', 422)
     if (existing && existing.role !== 'DRIVER') throw unauthorized('Driver authentication not permitted for this account')
     const data = { phone, phoneVerifiedAt: new Date(), ...(name ? { name } : {}) }
     return existing ? tx.user.update({ where: { id: existing.id }, data }) : tx.user.create({ data: { ...data, role: 'DRIVER', accountStatus: 'PENDING' } })
@@ -849,9 +852,13 @@ app.patch('/api/drivers/me', async (request, reply) => {
     if (!same) throw new ApiError('VERIFICATION_REQUIRED', `Your verified ${field === 'phone' ? 'mobile number' : 'e-mail address'} signs you in and cannot be changed here. Contact OORO support.`, 409)
     delete input[field]
   }
-  if (input.phone) input.phone = normalizeIndianPhone(input.phone) ?? input.phone
-  if (input.email) input.email = normalizeDriverEmail(input.email)
-  const updated = await prisma.$transaction(async (tx) => { if (input.name !== undefined || input.email !== undefined || input.phone !== undefined) await tx.user.update({ where: { id: driver.userId }, data: { ...(input.name !== undefined ? { name: input.name } : {}), ...(input.email !== undefined ? { email: input.email, emailVerifiedAt: input.email === driver.user.email ? driver.user.emailVerifiedAt : null } : {}), ...(input.phone !== undefined ? { phone: input.phone, phoneVerifiedAt: input.phone === driver.user.phone ? driver.user.phoneVerifiedAt : null } : {}) } }); return tx.driver.update({ where: { id: driver.id }, data: { city: input.city, preferredLanguage: input.preferredLanguage, dateOfBirth: input.dateOfBirth, profilePhotoUrl: input.profilePhotoUrl, emergencyContact: input.emergencyContact as any } }) })
+  // What a driver types is kept for staff to call or write to. It never becomes a way to sign in.
+  const contact: { contactPhone?: string | null; contactEmail?: string | null } = {}
+  if (input.phone !== undefined) contact.contactPhone = input.phone && (normalizeIndianPhone(input.phone) ?? input.phone)
+  if (input.email !== undefined) contact.contactEmail = input.email && normalizeDriverEmail(input.email)
+  delete input.phone
+  delete input.email
+  const updated = await prisma.$transaction(async (tx) => { if (input.name !== undefined) await tx.user.update({ where: { id: driver.userId }, data: { name: input.name } }); return tx.driver.update({ where: { id: driver.id }, data: { ...contact, city: input.city, preferredLanguage: input.preferredLanguage, dateOfBirth: input.dateOfBirth, profilePhotoUrl: input.profilePhotoUrl, emergencyContact: input.emergencyContact as any } }) })
   return ok(request, asJson(updated), reply)
 })
 app.get('/api/drivers/me/status', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const docs = await prisma.kycDocument.findMany({ where: { driverId: d.id } }); return ok(request, { onboardingStatus: d.onboardingStatus, accountStatus: d.user.accountStatus, kyc: docs.map((x) => ({ id: x.id, type: x.documentType, status: x.status })) }, reply) })
@@ -872,7 +879,7 @@ app.get('/api/driver/dashboard', async (request, reply) => {
   ])
   // Totals come from the whole ledger; the list below is only its newest entries.
   const [balance, settled] = await Promise.all([prisma.$transaction(tx => driverBalance(tx, d.id)), prisma.earningEntry.aggregate({ where: { driverId: d.id, status: 'SETTLED' }, _sum: { amountMinor: true } })])
-  return ok(request, asJson({ profile: { id: d.id, name: d.user.name, phone: d.user.phone, phoneVerified: Boolean(d.user.phoneVerifiedAt), email: d.user.email, emailVerified: Boolean(d.user.emailVerifiedAt), city: d.city, preferredLanguage: d.preferredLanguage, profilePhotoUrl: d.profilePhotoUrl, onboardingStatus: d.onboardingStatus, accountStatus: d.user.accountStatus }, vehicles, duty, dutyHistory, devices, permissions, integrations, rides, earnings: { availableMinor: balance.availableBalanceMinor, pendingMinor: balance.pendingBalanceMinor, settledMinor: settled._sum.amountMinor ?? 0n, lifetimeMinor: balance.lifetimeEarningsMinor, currency: 'INR', entries: earnings }, payouts, beneficiaries, consents }), reply)
+  return ok(request, asJson({ profile: { id: d.id, name: d.user.name, phone: d.user.phone ?? d.contactPhone, phoneVerified: Boolean(d.user.phoneVerifiedAt), email: d.user.email ?? d.contactEmail, emailVerified: Boolean(d.user.emailVerifiedAt), city: d.city, preferredLanguage: d.preferredLanguage, profilePhotoUrl: d.profilePhotoUrl, onboardingStatus: d.onboardingStatus, accountStatus: d.user.accountStatus }, vehicles, duty, dutyHistory, devices, permissions, integrations, rides, earnings: { availableMinor: balance.availableBalanceMinor, pendingMinor: balance.pendingBalanceMinor, settledMinor: settled._sum.amountMinor ?? 0n, lifetimeMinor: balance.lifetimeEarningsMinor, currency: 'INR', entries: earnings }, payouts, beneficiaries, consents }), reply)
 })
 app.get('/api/drivers/me/onboarding', async (request, reply) => {
   const auth = await requireAuth(request); const d = await driverFrom(auth)
@@ -974,7 +981,7 @@ app.get('/api/vehicles/:vehicleId', async (request, reply) => { const auth = awa
 app.patch('/api/vehicles/:vehicleId', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const { vehicleId } = request.params as { vehicleId: string }; const v = await prisma.vehicle.findFirst({ where: { id: vehicleId, driverId: d.id } }); if (!v) throw notFound('Vehicle not found')
   const input = bodyOf(request, vehicleSchema.partial())
   // Advertisers, screens and play records know a verified vehicle by these.
-  const locked = d.user.accountStatus === 'ACTIVE' || ['VERIFIED', 'ACTIVE'].includes(v.status) || await prisma.display.count({ where: { vehicleId } }) > 0
+  const locked = d.user.accountStatus === 'ACTIVE' || (await prisma.kycDocument.count({ where: { driverId: d.id, documentType: 'RC', status: 'VERIFIED' } })) > 0 || ['VERIFIED', 'ACTIVE'].includes(v.status) || await prisma.display.count({ where: { vehicleId } }) > 0
   if (locked && (['registrationNumber', 'type', 'cabType'] as const).some(field => input[field] !== undefined && input[field] !== v[field])) throw new ApiError('VEHICLE_IDENTITY_LOCKED', 'This vehicle is verified. Contact OORO support to change its registration or type.', 409)
   return ok(request, await prisma.vehicle.update({ where: { id: vehicleId }, data: input }), reply) })
 
