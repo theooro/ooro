@@ -49,7 +49,12 @@ test('duty needs separate consent, withdrawal ends it, and history is kept', { s
   assert.equal((await startDuty()).statusCode, 409)
 
   assert.equal((await grant(location)).statusCode, 200)
-  assert.equal((await startDuty()).statusCode, 200)
+  const resumed = await startDuty()
+  assert.equal(resumed.statusCode, 200)
+  // A point captured while consent was withdrawn is not stored by a later upload.
+  const stale = { points: [{ ...point().points[0], timestamp: new Date(Date.now() - 3_600_000).toISOString() }] }
+  assert.equal((await post(`/api/driver/duty-sessions/${resumed.json().data.id}/locations`, stale)).statusCode, 200)
+  assert.equal(await prisma.dutyLocationEvent.count({ where: { driverId } }), 1)
   const history = await get('/api/driver/consent/history')
   assert.deepEqual(history.map((row: { action: string; purpose: string }) => `${row.action} ${row.purpose}`), ['GRANTED LOCATION', 'WITHDRAWN LOCATION', 'GRANTED DATA_PROCESSING', 'GRANTED LOCATION'])
   assert.equal(await prisma.auditLog.count({ where: { actorId: user.id, action: { startsWith: 'DRIVER_CONSENT_' } } }), 4)

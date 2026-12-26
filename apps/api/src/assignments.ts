@@ -12,6 +12,7 @@ import {
 } from './http.js'
 import { ApiError, forbidden, notFound } from './errors.js'
 import { getDisplayConnectivity } from './domain/display-health.js'
+import { expired } from './domain/driver-activation.js'
 import { lockDriver, missingConsents, trackingConsentedSince } from './domain/driver-consent.js'
 
 type Tx = Prisma.TransactionClient
@@ -61,6 +62,8 @@ async function validate(
   })
   if (!d || !screen?.vehicle)
     throw forbidden('Approved driver and paired vehicle required')
+  const certificate = screen.vehicle.rcDocumentId ? await tx.kycDocument.findUnique({ where: { id: screen.vehicle.rcDocumentId } }) : null
+  if (screen.vehicle.rcDocumentId && (certificate?.status !== 'VERIFIED' || expired(certificate))) throw forbidden('The vehicle registration certificate is no longer valid')
   return screen
 }
 export async function validShift(tx: Tx, s: DriverShift | null) {

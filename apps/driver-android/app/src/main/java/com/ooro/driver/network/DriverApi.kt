@@ -65,11 +65,12 @@ interface DriverApi {
 }
 /** A refusal from the server, as opposed to not reaching it. */
 class ApiException(val status: Int, message: String, val code: String? = null) : IllegalStateException(message)
-data class ConsentItem(val purpose: String, val version: Int, val state: String, val title: String, val body: String, val contentHash: String, val draft: Boolean, val collectable: Boolean, val changedAt: Instant?)
+data class ConsentItem(val purpose: String, val version: Int, val state: String, val title: String, val body: String, val contentHash: String, val draft: Boolean, val collectable: Boolean, val changedAt: Instant?, val blocksDuty: Boolean = false)
 data class ConsentLabels(val heading: String, val draft: String, val agree: String, val withdraw: String, val granted: String, val missing: String, val withdrawn: String, val outdated: String, val unavailable: String, val continueLabel: String, val history: String)
 data class ConsentEntry(val purpose: String, val action: String, val version: Int, val at: Instant)
 data class ConsentView(val locale: String, val labels: ConsentLabels, val items: List<ConsentItem>, val history: List<ConsentEntry>) {
-    val allGranted get() = items.all { it.state == "GRANTED" }
+    /** Before the server enforces consent, a consent that cannot yet be given does not stop duty. */
+    val mayProceed get() = items.none { it.blocksDuty }
 }
 data class AgreementSummary(val id: String, val type: String, val version: String, val contentUrl: String? = null, val contentHash: String? = null, val accepted: Boolean = false)
 data class OnboardingDocumentStatus(val type: String, val status: String, val rejectionReason: String?)
@@ -123,7 +124,7 @@ class MockDriverApi(
     override suspend fun consent(locale: String) = ConsentView(
         locale,
         ConsentLabels("Your consent", "DRAFT wording. Not yet approved by legal review.", "I agree", "Withdraw consent", "Given", "Not given", "Withdrawn", "Wording changed.", "Consent cannot be collected yet.", "Continue", "History"),
-        listOf("LOCATION" to "Location while on duty", "DATA_PROCESSING" to "Processing your data").map { (purpose, title) -> ConsentItem(purpose, 1, if (purpose in mockConsent) "GRANTED" else "MISSING", title, "Development wording.", "development", true, true, null) },
+        listOf("LOCATION" to "Location while on duty", "DATA_PROCESSING" to "Processing your data").map { (purpose, title) -> ConsentItem(purpose, 1, if (purpose in mockConsent) "GRANTED" else "MISSING", title, "Development wording.", "development", true, true, null, purpose !in mockConsent) },
         emptyList(),
     )
     override suspend fun grantConsent(item: ConsentItem, locale: String) { mockConsent += item.purpose }
@@ -255,7 +256,7 @@ class HttpDriverApi(private val baseUrl: String, private val token: () -> String
         return ConsentView(
             root.getString("locale"),
             ConsentLabels(labels.getString("heading"), labels.getString("draft"), labels.getString("agree"), labels.getString("withdraw"), labels.getString("granted"), labels.getString("missing"), labels.getString("withdrawn"), labels.getString("outdated"), labels.getString("unavailable"), labels.getString("continue"), labels.getString("history")),
-            (0 until items.length()).map { items.getJSONObject(it) }.map { ConsentItem(it.getString("purpose"), it.getInt("version"), it.getString("state"), it.getString("title"), it.getString("body"), it.getString("contentHash"), it.getBoolean("draft"), it.getBoolean("collectable"), if (it.isNull("changedAt")) null else Instant.parse(it.getString("changedAt"))) },
+            (0 until items.length()).map { items.getJSONObject(it) }.map { ConsentItem(it.getString("purpose"), it.getInt("version"), it.getString("state"), it.getString("title"), it.getString("body"), it.getString("contentHash"), it.getBoolean("draft"), it.getBoolean("collectable"), blocksDuty = it.optBoolean("blocksDuty", it.getString("state") != "GRANTED"), changedAt = if (it.isNull("changedAt")) null else Instant.parse(it.getString("changedAt"))) },
             (0 until history.length()).map { history.getJSONObject(it) }.map { ConsentEntry(it.getString("purpose"), it.getString("action"), it.getInt("version"), Instant.parse(it.getString("createdAt"))) },
         )
     }

@@ -5,7 +5,7 @@ import { requireAuth, response, type AuthContext } from './http.js'
 import { ApiError, forbidden } from './errors.js'
 import { CONSENT_DOCUMENTS, CONSENT_LABELS, CONSENT_LOCALES, CONSENT_PURPOSES } from './domain/consent-documents.js'
 import { endDriverShifts } from './assignments.js'
-import { consentCollectable, consentHash, consentStates, lockDriver } from './domain/driver-consent.js'
+import { consentCollectable, consentHash, consentStates, lockDriver, missingConsents } from './domain/driver-consent.js'
 
 const purpose = z.enum(CONSENT_PURPOSES)
 const locale = z.enum(CONSENT_LOCALES)
@@ -16,13 +16,13 @@ function driverId(auth: AuthContext) {
 }
 
 async function view(id: string, language: z.infer<typeof locale>) {
-  const states = await consentStates(prisma, id)
+  const [states, blocking] = await Promise.all([consentStates(prisma, id), missingConsents(prisma, id)])
   return {
     locale: language,
     labels: CONSENT_LABELS[language],
     items: states.map(row => {
       const document = CONSENT_DOCUMENTS[row.purpose]
-      return { ...row, version: document.version, draft: document.status === 'DRAFT', collectable: consentCollectable(row.purpose), ...document.text[language], contentHash: consentHash(row.purpose, language) }
+      return { ...row, version: document.version, draft: document.status === 'DRAFT', collectable: consentCollectable(row.purpose), blocksDuty: blocking.includes(row.purpose), ...document.text[language], contentHash: consentHash(row.purpose, language) }
     }),
   }
 }

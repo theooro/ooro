@@ -1,5 +1,5 @@
 import type { PrismaClient } from '@prisma/client'
-import { consentEnforced, missingConsents, permissionsGrantedSince } from './driver-consent.js'
+import { consentEnforced, missingConsents, trackingConsentedSince } from './driver-consent.js'
 
 export const REQUIRED_DRIVER_DOCUMENTS = ['AADHAAR', 'PAN', 'DRIVING_LICENCE', 'RC']
 
@@ -14,7 +14,8 @@ export async function getDriverActivationEligibility(prisma: PrismaClient, drive
   const acceptedAgreements = new Set(driver.consents.filter((consent) => !consent.revokedAt).map((consent) => consent.agreementVersionId))
   const missingAgreements = requiredAgreements.filter((agreement) => !acceptedAgreements.has(agreement.id)).map((agreement) => agreement.id)
   const consentsNeeded = await missingConsents(prisma, driverId)
-  const permissionsMissing = !consentEnforced() && !(await permissionsGrantedSince(prisma, driverId))
+  // Before enforcement either the earlier permission grants or both current consents will do.
+  const permissionsMissing = !consentEnforced() && !(await trackingConsentedSince(prisma, driverId))
   // A vehicle approved against a certificate stays usable only while that certificate does.
   const usableCertificates = new Set(driver.documents.filter((document) => document.documentType === 'RC' && document.status === 'VERIFIED' && !expired(document)).map((document) => document.id))
   const verifiedVehicle = driver.vehicles.find((vehicle) => ['VERIFIED', 'ACTIVE'].includes(vehicle.status) && (!vehicle.rcDocumentId || usableCertificates.has(vehicle.rcDocumentId)))

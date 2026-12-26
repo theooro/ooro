@@ -66,6 +66,7 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
                     refreshDashboard()
                 } else {
                     sessionStore.clear()
+                    context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java))
                     _mode.value = AppMode.LOGIN
                     _message.value = "Your session expired. Please sign in again."
                 }
@@ -136,7 +137,7 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
         loadConsent()
     } }
     /** Asks for consent before Android asks for location. Offline, the server still refuses duty without it. */
-    fun withConsent(then: () -> Unit) { viewModelScope.launch { val view = runCatching { api.consent(consentLocale()) }.getOrNull(); if (view != null && !view.allGranted) { _consent.value = view; openConsent() } else then() } }
+    fun withConsent(then: () -> Unit) { viewModelScope.launch { val view = runCatching { api.consent(consentLocale()) }.getOrNull(); if (view != null && !view.mayProceed) { _consent.value = view; openConsent() } else then() } }
     fun startDuty() { viewModelScope.launch { runCatching { DutySessionManager(context, com.ooro.driver.network.ApiProvider(object : SecureTokenProvider { override fun token() = sessionStore.get()?.accessToken })).start() }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = it); _message.value = null; runCatching { autoShiftChoice(api.shiftOptions())?.let { option -> api.startShift(option) } }.onFailure { failure -> _message.value = failure.message ?: "Duty started, but the screen shift did not" }; refreshShifts() }.onFailure { _message.value = it.message ?: "Unable to start duty" } } }
     fun endDuty() { val current = _dashboard.value.dutySession ?: return; viewModelScope.launch { val shiftEnd = runCatching { endOwnShifts() }; runCatching { DutySessionManager(context, com.ooro.driver.network.ApiProvider(object : SecureTokenProvider { override fun token() = sessionStore.get()?.accessToken })).stop(current) }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = null); _message.value = shiftEnd.exceptionOrNull()?.let { "Duty ended, but the screen shift is still open. End it below." } }.onFailure { _message.value = it.message ?: "Unable to end duty" }; refreshShifts() } }
     fun showOnboarding() { if (_step.value == OnboardingStep.APPLICATION_STATUS) _step.value = OnboardingStep.KYC; _mode.value = AppMode.ONBOARDING }

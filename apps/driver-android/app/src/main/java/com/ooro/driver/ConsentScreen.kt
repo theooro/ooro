@@ -56,7 +56,7 @@ fun ConsentScreen(vm: DriverAppViewModel, onDone: () -> Unit) {
         }
         message?.let { Text(it, Modifier.padding(top = 12.dp), color = Color(0xFF9B2020)) }
         // Never a dead end: while consent cannot be collected the driver can still move on, and duty stays blocked.
-        Button(onDone, Modifier.fillMaxWidth().padding(top = 16.dp), enabled = current.items.all { it.state == "GRANTED" || !it.collectable }) { Text(current.labels.continueLabel) }
+        Button(onDone, Modifier.fillMaxWidth().padding(top = 16.dp), enabled = current.mayProceed) { Text(current.labels.continueLabel) }
         TextButton(onDone) { Text(stringResource(R.string.consent_close)) }
         if (current.history.isNotEmpty()) {
             Text(current.labels.history, Modifier.padding(top = 20.dp), fontWeight = FontWeight.SemiBold)

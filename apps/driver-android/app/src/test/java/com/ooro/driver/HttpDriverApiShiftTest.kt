@@ -5,6 +5,7 @@ import com.ooro.driver.network.ShiftOption
 import com.ooro.driver.network.autoShiftChoice
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.junit.Assert.assertFalse
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -102,5 +103,15 @@ class HttpDriverApiShiftTest {
         val sent = JSONObject(requests.last { it.first == "POST /api/driver/consent" }.second)
         assertEquals("abc", sent.getString("contentHash"))
         assertEquals("LOCATION", sent.getString("purpose"))
+    }
+
+    @Test fun consentThatCannotYetBeGivenDoesNotStopDuty() = runBlocking {
+        val item = { purpose: String, blocks: Boolean -> """{"purpose":"$purpose","state":"MISSING","changedAt":null,"version":1,"draft":true,"collectable":false,"blocksDuty":$blocks,"title":"t","body":"b","contentHash":"h"}""" }
+        val labels = """"labels":{"heading":"h","draft":"d","agree":"a","withdraw":"w","granted":"g","missing":"m","withdrawn":"x","outdated":"o","unavailable":"u","continue":"c","history":"y"}"""
+        replies["GET /api/driver/consent/history"] = """{"data":[]}"""
+        replies["GET /api/driver/consent?locale=en"] = """{"data":{"locale":"en",$labels,"items":[${item("LOCATION", false)},${item("DATA_PROCESSING", false)}]}}"""
+        assertTrue(api.consent("en").mayProceed)
+        replies["GET /api/driver/consent?locale=en"] = """{"data":{"locale":"en",$labels,"items":[${item("LOCATION", true)},${item("DATA_PROCESSING", false)}]}}"""
+        assertFalse(api.consent("en").mayProceed)
     }
 }

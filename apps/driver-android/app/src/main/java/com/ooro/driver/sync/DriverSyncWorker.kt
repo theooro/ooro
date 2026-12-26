@@ -20,20 +20,22 @@ class DriverSyncWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val db = DriverDatabase.get(applicationContext)
         val session = SecureSessionStore(applicationContext)
         if (session.get() == null) return Result.success()
-        return runCatching {
+        var retry = false
+        // Each queue is handled on its own, so a failure in one cannot hold back the others.
+        suspend fun queue(send: suspend () -> Unit) { runCatching { send() }.onFailure { retry = true } }
+        runCatching {
             val api = ApiProvider(object : com.ooro.driver.network.SecureTokenProvider { override fun token() = session.get()?.accessToken }).api
-            // Each queue is handled on its own, so a refusal in one cannot hold back the others.
-            val events = db.rides().pendingEvents(50)
+            queue { val events = db.rides().pendingEvents(50)
             if (events.isNotEmpty()) {
                 dropIfRefused { api.sendRideEvents(events.map { NormalizedRideEvent(eventId = it.eventId, provider = it.provider, eventType = runCatching { RideEventType.valueOf(it.type) }.getOrDefault(RideEventType.UNKNOWN), timestamp = Instant.parse(it.timestamp), confidence = it.confidence, sourcePackage = it.sourcePackage, evidence = runCatching { com.ooro.driver.domain.EventEvidence.valueOf(it.evidence) }.getOrDefault(com.ooro.driver.domain.EventEvidence.UNKNOWN), diagnosticCode = it.diagnosticCode) }) }
                 db.rides().markEventsSynced(events.map { it.eventId })
-            }
-            val locations = db.locations().pending(50)
+            } }
+            queue { val locations = db.locations().pending(50)
             if (locations.isNotEmpty()) {
                 dropIfRefused { api.sendLocations(locations.map { LocationSample(it.id, it.rideId, Instant.parse(it.timestamp), it.latitude, it.longitude, it.accuracyMeters, it.speedMps, it.bearing) }) }
                 db.locations().markSynced(locations.map { it.id })
-            }
-            db.dutyLocations().pending(100).groupBy { it.dutySessionId }.forEach { (dutyId, points) ->
+            } }
+            queue { db.dutyLocations().pending(100).groupBy { it.dutySessionId }.forEach { (dutyId, points) ->
                 try {
                     api.sendDutyLocations(dutyId, points.map { DutyLocationSample(it.id, it.dutySessionId, Instant.parse(it.timestamp), it.latitude, it.longitude, it.accuracyMeters, it.speedMps, it.bearing) })
                 } catch (refused: ApiException) {
@@ -42,12 +44,13 @@ class DriverSyncWorker(context: Context, params: WorkerParameters) : CoroutineWo
                     if (DriverDutyLocationService.trackingSessionId == dutyId) applicationContext.stopService(Intent(applicationContext, DriverDutyLocationService::class.java))
                 }
                 db.dutyLocations().markSynced(points.map { it.id })
-            }
-            db.proofs().pending(50)
-        }.fold({ Result.success() }, { Result.retry() })
+            } }
+        }.onFailure { retry = true }
+        return if (retry) Result.retry() else Result.success()
     }
 
     private suspend fun dropIfRefused(send: suspend () -> Unit) {
-        try { send() } catch (refused: ApiException) { if (refused.code != "CONSENT_REQUIRED") throw refused }
+        try { send() } catch (refused: ApiException) { // These refusals are about the queued items themselves, so retrying them cannot succeed.
+            if (refused.code != "CONSENT_REQUIRED" && refused.code != "DUTY_SESSION_REQUIRED") throw refused }
     }
 }
