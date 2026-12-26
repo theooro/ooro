@@ -10,10 +10,16 @@ export class CampaignPublishError extends Error {
 
 export type PublishRequest = {
   campaignId: string
-  /** The campaign's updatedAt as read by the caller; a newer value means someone else saved first. */
-  expectedUpdatedAt: Date
+  /**
+   * The campaign's updatedAt as read by the caller; a newer value means someone else saved first.
+   * Omitted only when the change does nothing but stop delivery, which must not lose to other writes.
+   */
+  expectedUpdatedAt?: Date
   /** The full intended selection. Omit to keep the current one; an empty list removes every screen. */
   screenIds?: string[]
+  /** Changes to the current selection, for campaigns too large to repeat in full. */
+  addScreenIds?: string[]
+  removeScreenIds?: string[]
   /** The campaign enters delivery with this change. */
   activating: boolean
   /** The campaign is delivering after this change. */
@@ -33,26 +39,28 @@ export async function applyCampaignScreens(tx: Prisma.TransactionClient, request
   const { campaignId, activating, live } = request
   await tx.$queryRaw`SELECT 1 FROM "Campaign" WHERE id = ${campaignId}::uuid FOR UPDATE`
   const campaign = await tx.campaign.findUniqueOrThrow({ where: { id: campaignId }, select: { updatedAt: true, status: true } })
-  if (campaign.updatedAt.getTime() !== request.expectedUpdatedAt.getTime()) throw new CampaignPublishError('CAMPAIGN_CHANGED', 'Someone else saved this campaign. Reload it and apply your change again.')
+  if (request.expectedUpdatedAt && campaign.updatedAt.getTime() !== request.expectedUpdatedAt.getTime()) throw new CampaignPublishError('CAMPAIGN_CHANGED', 'Someone else saved this campaign. Reload it and apply your change again.')
 
   // A status or content change keeps the selection, so it runs in the database however large that is.
-  if (request.screenIds === undefined && !request.expected?.screenIds) return applyToCurrentScreens(tx, request, campaign.status)
+  if (request.screenIds === undefined && !request.addScreenIds && !request.removeScreenIds && !request.expected?.screenIds) return applyToCurrentScreens(tx, request, campaign.status)
 
   const current = (await tx.displayCampaignAssignment.findMany({ where: { campaignId, active: true }, select: { displayId: true } })).map(item => item.displayId)
   const { expected } = request
   const selection = (ids: string[]) => [...new Set(ids)].sort().join()
   if ((expected?.status && expected.status !== campaign.status) || (expected?.screenIds && selection(expected.screenIds) !== selection(current))) throw new CampaignPublishError('CAMPAIGN_CHANGED', 'This campaign changed since you opened it. Reload it and apply your change again.')
-  const target = [...new Set(request.screenIds ?? current)]
-  const added = target.filter(id => !current.includes(id))
-  const removed = current.filter(id => !target.includes(id))
-  const kept = target.filter(id => current.includes(id))
+  const had = new Set(current), dropped = new Set(request.removeScreenIds)
+  const target = [...new Set(request.screenIds ?? [...current.filter(id => !dropped.has(id)), ...(request.addScreenIds ?? [])])]
+  const wanted = new Set(target)
+  const added = target.filter(id => !had.has(id))
+  const removed = current.filter(id => !wanted.has(id))
+  const kept = target.filter(id => had.has(id))
 
   const displays = new Map((await tx.display.findMany({ where: { id: { in: target } }, select: { id: true, name: true, state: true, supportsDeliveryQuota: true } })).map(item => [item.id, item]))
   // Only newly chosen screens must be available: a screen that broke after assignment must not block a pause.
   const rejected: RejectedScreen[] = target.flatMap(id => {
     const display = displays.get(id)
     if (!display) return [{ id, name: id, reason: 'NOT_FOUND' }]
-    if (added.includes(id) && UNASSIGNABLE_DISPLAY_STATES.includes(display.state)) return [{ id, name: display.name, reason: display.state }]
+    if (!had.has(id) && UNASSIGNABLE_DISPLAY_STATES.includes(display.state)) return [{ id, name: display.name, reason: display.state }]
     if (live && !display.supportsDeliveryQuota) return [{ id, name: display.name, reason: 'PLAYER_UPDATE_REQUIRED' }]
     return []
   })

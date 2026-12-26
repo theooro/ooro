@@ -31,10 +31,13 @@ export function targetingSummary(selected: string[], screens: TargetScreen[]) {
 /** A request carries at most this many screen ids; larger campaigns are published by a background job. */
 export const MAX_SCREENS_PER_REQUEST = 1000;
 
-/** What a save should send about screens: nothing when the choice is unchanged and too big to repeat. */
-export function selectionRequest(assigned: string[], selected: string[]): { screenIds?: string[]; expectedScreenIds?: string[]; error?: string } {
-  const unchanged = assigned.length === selected.length && new Set([...assigned, ...selected]).size === assigned.length;
-  if (selected.length <= MAX_SCREENS_PER_REQUEST) return { screenIds: selected, ...(assigned.length <= MAX_SCREENS_PER_REQUEST ? { expectedScreenIds: assigned } : {}) };
-  if (unchanged) return {};
-  return { error: "A hand-picked selection of more than 1,000 screens cannot be saved at once. Save up to 1,000, then add the rest with “Add all matching screens”." };
+/** What a save should send about screens: the whole choice when small, otherwise only what changed. */
+export function selectionRequest(assigned: string[], selected: string[]): { screenIds?: string[]; expectedScreenIds?: string[]; addScreenIds?: string[]; removeScreenIds?: string[]; error?: string } {
+  if (!selected.length) return { screenIds: [] };
+  if (selected.length <= MAX_SCREENS_PER_REQUEST && assigned.length <= MAX_SCREENS_PER_REQUEST) return { screenIds: selected, expectedScreenIds: assigned };
+  const had = new Set(assigned), wanted = new Set(selected);
+  const addScreenIds = selected.filter(id => !had.has(id)), removeScreenIds = assigned.filter(id => !wanted.has(id));
+  if (!addScreenIds.length && !removeScreenIds.length) return {};
+  if (addScreenIds.length > MAX_SCREENS_PER_REQUEST || removeScreenIds.length > MAX_SCREENS_PER_REQUEST) return { error: "More than 1,000 screens cannot be added or removed in one save. Make the change in smaller steps, or use “Add all matching screens”." };
+  return { addScreenIds, removeScreenIds };
 }

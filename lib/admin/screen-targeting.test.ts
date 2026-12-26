@@ -26,6 +26,9 @@ test("a campaign larger than one request can still be saved", () => {
   const many = Array.from({ length: 1500 }, (_, index) => `screen-${index}`);
   assert.deepEqual(selectionRequest(["a"], ["a", "b"]), { screenIds: ["a", "b"], expectedScreenIds: ["a"] });
   assert.deepEqual(selectionRequest(many, [...many].reverse()), {});
-  assert.match(selectionRequest(many, many.slice(1)).error ?? "", /more than 1,000/);
+  // A few changes to a large campaign travel as the changes alone.
+  assert.deepEqual(selectionRequest(many, [...many.slice(1), "new"]), { addScreenIds: ["new"], removeScreenIds: [many[0]] });
+  assert.equal(selectionRequest(many, many.slice(0, 1)).removeScreenIds?.length, many.length - 1);
+  assert.match(selectionRequest([], many.concat("x")).error ?? "", /more than 1,000/);
   assert.deepEqual(selectionRequest(many, []), { screenIds: [] });
 });

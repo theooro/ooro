@@ -7,6 +7,7 @@ CREATE TABLE "CampaignPublishJob" (
     "processed" INTEGER NOT NULL DEFAULT 0,
     "rejected" INTEGER NOT NULL DEFAULT 0,
     "error" TEXT,
+    "attempts" INTEGER NOT NULL DEFAULT 0,
     "actorId" UUID,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,

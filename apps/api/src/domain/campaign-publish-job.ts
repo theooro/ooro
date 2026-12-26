@@ -8,6 +8,7 @@ export class PublishJobError extends Error {
 
 const CLOSED = ['ARCHIVED', 'CANCELLED', 'STOPPED', 'COMPLETED']
 const OPEN_JOB = ['QUEUED', 'RUNNING']
+const MAX_ERRORS = 20
 const lockCampaign = (tx: Prisma.TransactionClient, id: string) => tx.$queryRaw`SELECT 1 FROM "Campaign" WHERE id = ${id}::uuid FOR UPDATE`
 
 /**
@@ -79,17 +80,21 @@ export async function runPublishBatch(db: PrismaClient, size = 500): Promise<boo
     await tx.campaignPublishTarget.updateMany({ where: { jobId: job.id, displayId: { in: eligible } }, data: { state: 'DONE' } })
     for (const [reason, ids] of refusals) await tx.campaignPublishTarget.updateMany({ where: { jobId: job.id, displayId: { in: ids } }, data: { state: 'REJECTED', reason } })
     const finished = batch.length < size
-    await tx.campaignPublishJob.update({ where: { id: job.id }, data: { status: finished ? 'DONE' : 'RUNNING', processed: { increment: batch.length }, rejected: { increment: batch.length - eligible.length } } })
+    await tx.campaignPublishJob.update({ where: { id: job.id }, data: { status: finished ? 'DONE' : 'RUNNING', attempts: 0, processed: { increment: batch.length }, rejected: { increment: batch.length - eligible.length } } })
     // Pages opened before this batch must not overwrite it.
     await tx.campaign.update({ where: { id: job.campaignId }, data: { updatedAt: new Date() } })
     return true
   }, { timeout: 60_000 }).catch(async error => {
     if (!claimedId) throw error
+    const open = { id: claimedId, status: { in: OPEN_JOB } }
     // A refused placement will be refused again; anything else may pass on a later run.
-    const refused = error instanceof CampaignPublishError
-    await db.campaignPublishJob.updateMany({ where: { id: claimedId, status: { in: OPEN_JOB } }, data: refused ? { status: 'FAILED', error: error.message } : { updatedAt: new Date() } })
-    if (!refused) throw error
-    return true
+    if (error instanceof CampaignPublishError) {
+      await db.campaignPublishJob.updateMany({ where: open, data: { status: 'FAILED', error: error.message } })
+      return true
+    }
+    await db.campaignPublishJob.updateMany({ where: open, data: { attempts: { increment: 1 } } })
+    await db.campaignPublishJob.updateMany({ where: { ...open, attempts: { gte: MAX_ERRORS } }, data: { status: 'FAILED', error: 'Publishing stopped after repeated errors. Try again, and tell an administrator if it keeps failing.' } })
+    throw error
   })
 }
 

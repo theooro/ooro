@@ -132,3 +132,54 @@ test('a job that cannot be applied fails with its reason and does not block late
     await prisma.display.delete({ where: { id: display.id } })
   }
 })
+
+test('a few screens can be swapped on a large campaign, and stopping it never waits on a publish', { skip: !enabled }, async () => {
+  const run = randomUUID().slice(0, 8)
+  const screens = Array.from({ length: 1503 }, (_, index) => ({ id: randomUUID(), deviceId: `swap-${run}-${index}`, name: `Swap ${run} ${index}`, state: 'ONLINE', supportsDeliveryQuota: true }))
+  const ids: string[] = screens.map(item => item.id)
+  await prisma.display.createMany({ data: screens })
+  const campaign = await prisma.campaign.create({ data: { name: `Swap ${run}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST' } })
+  await prisma.displayCampaignAssignment.createMany({ data: ids.slice(0, 1500).map(displayId => ({ campaignId: campaign.id, displayId })) })
+  const assigned = async () => new Set((await prisma.displayCampaignAssignment.findMany({ where: { campaignId: campaign.id, active: true }, select: { displayId: true } })).map(item => item.displayId))
+  const apply = (request: object) => prisma.$transaction(tx => applyCampaignScreens(tx, { campaignId: campaign.id, activating: false, live: true, contentChanged: false, ...request }))
+  try {
+    const read = await prisma.campaign.findUniqueOrThrow({ where: { id: campaign.id } })
+    const result = await apply({ expectedUpdatedAt: read.updatedAt, addScreenIds: [ids[1500]], removeScreenIds: [ids[0], ids[1]] })
+    assert.deepEqual([result.screens, result.added, result.removed], [1499, 1, 2])
+    const now = await assigned()
+    assert.deepEqual([now.size, now.has(ids[1500]!), now.has(ids[0]!)], [1499, true, false])
+
+    // A publish batch has committed since the operator's request read the campaign.
+    await assert.rejects(apply({ expectedUpdatedAt: read.updatedAt }), /changed|saved/i)
+    const stopped = await apply({ live: false, status: 'PAUSED' })
+    assert.equal(stopped.screens, 1499)
+  } finally {
+    await prisma.campaign.deleteMany({ where: { id: campaign.id } })
+    await prisma.display.deleteMany({ where: { id: { in: ids } } })
+  }
+})
+
+test('a job that keeps erroring is eventually failed instead of retried forever', { skip: !enabled }, async () => {
+  const run = randomUUID().slice(0, 8)
+  const display = await prisma.display.create({ data: { deviceId: `err-${run}`, name: `Err ${run}`, state: 'ONLINE', supportsDeliveryQuota: true } })
+  const campaign = await prisma.campaign.create({ data: { name: `Err ${run}`, status: 'APPROVED', commercialFundingStatus: 'INTERNAL_TEST' } })
+  // A database fault on this campaign only.
+  await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION ooro_test_fault() RETURNS trigger AS $$ BEGIN IF NEW."campaignId" = '${campaign.id}' THEN RAISE EXCEPTION 'injected fault'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`)
+  await prisma.$executeRawUnsafe('CREATE TRIGGER ooro_test_fault BEFORE INSERT ON "DisplayCampaignAssignment" FOR EACH ROW EXECUTE FUNCTION ooro_test_fault()')
+  try {
+    const job = await enqueuePublish(prisma, { campaignId: campaign.id, search: `Err ${run}` })
+    for (let attempt = 1; attempt < 20; attempt++) await assert.rejects(runPublishBatch(prisma))
+    assert.equal((await prisma.campaignPublishJob.findUniqueOrThrow({ where: { id: job.id } })).status, 'QUEUED')
+    await assert.rejects(runPublishBatch(prisma))
+    const failed = await prisma.campaignPublishJob.findUniqueOrThrow({ where: { id: job.id } })
+    assert.equal(failed.status, 'FAILED')
+    assert.match(failed.error ?? '', /repeated errors/i)
+    assert.doesNotMatch(failed.error ?? '', /injected/, 'database messages are not shown to operators')
+    assert.equal(await runPublishBatch(prisma), false)
+  } finally {
+    await prisma.$executeRawUnsafe('DROP TRIGGER IF EXISTS ooro_test_fault ON "DisplayCampaignAssignment"')
+    await prisma.$executeRawUnsafe('DROP FUNCTION IF EXISTS ooro_test_fault')
+    await prisma.campaign.deleteMany({ where: { id: campaign.id } })
+    await prisma.display.delete({ where: { id: display.id } })
+  }
+})
