@@ -13,7 +13,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ s
   if (!canAdmin(admin.role, "verification:read") && !canAdmin(admin.role, "finance:read")) redirect("/unauthorized");
   const query = await searchParams;
   const page = Math.max(1, Math.floor(Number(query.page)) || 1);
-  const { clients, total, pageSize } = await listClients(webPrisma, { search: query.search, type: query.type, managerId: query.mine ? admin.userId : undefined, skip: (page - 1) * 25 });
+  const { clients, total, pageSize } = await listClients(webPrisma, { search: query.search, searchPeople: canAdmin(admin.role, "verification:read"), type: query.type, managerId: query.mine ? admin.userId : undefined, skip: (page - 1) * 25 });
   const href = (next: number) => `/admin/clients?${new URLSearchParams({ ...(query.search ? { search: query.search } : {}), ...(query.type ? { type: query.type } : {}), ...(query.mine ? { mine: "1" } : {}), page: String(next) })}`;
   return <div className="space-y-6">
     <PageHeader title="Clients" description={`${total} brand, business and agency account(s).`}/>

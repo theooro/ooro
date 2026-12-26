@@ -27,7 +27,7 @@ async function announceEvents(db: PrismaClient, now: Date) {
   const events: Row[] = [
     { audience: 'STAFF', type: 'CREATIVE_SUBMITTED', title: 'Creative waiting for review', body: Prisma.sql`cr.name || ' on ' || c.name`, campaign, key: Prisma.sql`'creative-submitted:' || cr.id`, at: now,
       from: Prisma.sql`FROM "Creative" cr JOIN "Campaign" c ON c.id = cr."campaignId" WHERE cr.status = 'PENDING_REVIEW' AND c.status NOT IN ('ARCHIVED', 'CANCELLED', 'COMPLETED')` },
-    { audience: 'STAFF', type: 'CREATIVE_SUBMITTED', title: 'Creative waiting for review', body: Prisma.sql`s."fileName" || ' from ' || s."submitterEmail"`, organization: Prisma.sql`s."organizationId"`, key: Prisma.sql`'submission-submitted:' || s.id`, at: now,
+    { audience: 'STAFF', type: 'CREATIVE_SUBMITTED', title: 'Creative waiting for review', body: Prisma.sql`s."fileName" || ' from ' || (SELECT o.name FROM "Organization" o WHERE o.id = s."organizationId")`, organization: Prisma.sql`s."organizationId"`, key: Prisma.sql`'submission-submitted:' || s.id`, at: now,
       from: Prisma.sql`FROM "CreativeSubmission" s WHERE s.status = 'PENDING_REVIEW'` },
     { audience: 'STAFF', type: 'CAMPAIGN_AWAITING_APPROVAL', title: 'Paid campaign waiting for approval', body: name(' is paid and not yet approved.'), campaign, key: Prisma.sql`'awaiting-approval:' || c.id`, at: now,
       from: Prisma.sql`FROM "Campaign" c WHERE c."commercialFundingStatus" = 'PAID' AND c.status IN ('DRAFT', 'CREATIVE_REQUIRED', 'READY')` },
