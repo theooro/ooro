@@ -12,6 +12,7 @@ import {
 } from './http.js'
 import { ApiError, forbidden, notFound } from './errors.js'
 import { getDisplayConnectivity } from './domain/display-health.js'
+import { trackingConsentedSince } from './domain/driver-consent.js'
 
 type Tx = Prisma.TransactionClient
 const uuid = z.string().uuid()
@@ -497,20 +498,7 @@ export function registerAssignments(app: FastifyInstance) {
             tx,
             await tx.driverShift.findUnique({ where: { id: ride.shiftId } }),
           )
-          const permissions = await tx.driverPermissionGrant.findMany({
-            where: {
-              driverId,
-              permission: { in: ['LOCATION', 'DATA_PROCESSING'] },
-              granted: true,
-              revokedAt: null,
-            },
-          })
-          const grantedSince =
-            permissions.length === 2
-              ? Math.max(
-                  ...permissions.map((p) => +(p.grantedAt ?? p.updatedAt)),
-                )
-              : Infinity
+          const grantedSince = +((await trackingConsentedSince(tx, driverId)) ?? Infinity)
           const end = ride.completedAt ?? p.completedAt ?? new Date()
           if (
             end < ride.startedAt ||
@@ -718,15 +706,12 @@ export function registerAssignments(app: FastifyInstance) {
             orderBy: { occurredAt: 'desc' },
           })
         : null
-    const grants = active ? await prisma.driverPermissionGrant.findMany({
-      where: { driverId: active.driverId, permission: { in: ['LOCATION', 'DATA_PROCESSING'] }, granted: true, revokedAt: null },
-      select: { permission: true, grantedAt: true, updatedAt: true },
-    }) : []
+    const consented = active ? await trackingConsentedSince(prisma, active.driverId) : null
     const phone =
-      active && new Set(grants.map(g => g.permission)).size === 2 && screen?.vehicleId === active.vehicleId
+      active && consented && screen?.vehicleId === active.vehicleId
         ? await prisma.rideLocation.findFirst({
             where: { ride: { shiftId: active.id }, occurredAt: {
-              gte: new Date(Math.max(+active.startedAt, ...grants.map(g => +(g.grantedAt ?? g.updatedAt)))),
+              gte: new Date(Math.max(+active.startedAt, +consented)),
             } },
             orderBy: { occurredAt: 'desc' },
           })

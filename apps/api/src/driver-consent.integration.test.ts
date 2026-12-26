@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { randomUUID } from 'node:crypto'
+import { app } from './server.js'
+import { prisma } from './prisma.js'
+import { issueTokens } from './http.js'
+
+const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
+
+test('duty needs separate consent, withdrawal ends it, and history is kept', { skip: !enabled }, async () => {
+  const run = randomUUID().slice(0, 8)
+  const user = await prisma.user.create({ data: { email: `consent-${run}@example.test`, role: 'DRIVER', accountStatus: 'ACTIVE', driver: { create: { onboardingStatus: 'APPROVED' } } }, include: { driver: true } })
+  const driverId = user.driver!.id
+  await prisma.vehicle.create({ data: { driverId, type: 'AUTO', registrationNumber: `KA-C-${run}`, manufacturer: 'Bajaj', model: 'RE', status: 'VERIFIED' } })
+  await prisma.kycDocument.createMany({ data: ['AADHAAR', 'PAN', 'DRIVING_LICENCE', 'RC'].map(documentType => ({ driverId, documentType, storageKey: `test/${run}/${documentType}`, status: 'VERIFIED', scanStatus: 'CLEAN' })) })
+  await prisma.driverConsent.createMany({ data: (await prisma.agreementVersion.findMany({ where: { required: true } })).map(agreement => ({ driverId, agreementVersionId: agreement.id })) })
+  const headers = { authorization: `Bearer ${(await issueTokens(user.id, 'DRIVER', driverId)).accessToken}` }
+  const get = async (url: string) => (await app.inject({ method: 'GET', url, headers })).json().data
+  const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload })
+  const startDuty = () => post('/api/driver/duty-sessions', { idempotencyKey: `consent-${randomUUID()}` })
+  const point = () => ({ points: [{ timestamp: new Date().toISOString(), latitude: 12.9, longitude: 77.5, accuracy: 8 }] })
+
+  const offered = await get('/api/driver/consent?locale=kn')
+  assert.deepEqual(offered.items.map((item: { state: string }) => item.state), ['MISSING', 'MISSING'])
+  assert.ok(offered.items.every((item: { draft: boolean; body: string }) => item.draft && /[ಀ-೿]/.test(item.body)))
+  const grant = (item: { purpose: string; version: number; contentHash: string }, change: object = {}) => post('/api/driver/consent', { purpose: item.purpose, version: item.version, locale: 'kn', contentHash: item.contentHash, ...change })
+  const [location, processing] = offered.items
+
+  // A reported Android permission is not consent.
+  for (const permission of ['LOCATION', 'DATA_PROCESSING']) await app.inject({ method: 'PATCH', url: '/api/driver/permissions', headers, payload: { permission, granted: true } })
+  assert.equal((await startDuty()).statusCode, 409)
+  assert.equal((await grant(location, { contentHash: '0'.repeat(64) })).statusCode, 409, 'must agree to the wording that is current')
+  assert.equal((await grant(location)).statusCode, 200)
+  assert.equal((await startDuty()).statusCode, 409, 'one consent is not both')
+  assert.equal((await grant(processing)).statusCode, 200)
+  assert.equal((await grant(processing)).statusCode, 200)
+  assert.equal((await get('/api/driver/consent/history')).length, 2, 'repeating a grant adds nothing')
+
+  const duty = await startDuty()
+  assert.equal(duty.statusCode, 200, duty.body)
+  const locations = `/api/driver/duty-sessions/${duty.json().data.id}/locations`
+  assert.equal((await post(locations, point())).statusCode, 200)
+
+  assert.equal((await post('/api/driver/consent/withdraw', { purpose: 'LOCATION' })).statusCode, 200)
+  const session = await prisma.dutySession.findUniqueOrThrow({ where: { id: duty.json().data.id } })
+  assert.deepEqual([session.status, session.endReason], ['ENDED', 'CONSENT_WITHDRAWN'])
+  assert.notEqual((await post(locations, point())).statusCode, 200)
+  assert.equal(await prisma.dutyLocationEvent.count({ where: { driverId } }), 1, 'earlier records stay, nothing new is added')
+  assert.equal((await startDuty()).statusCode, 409)
+
+  assert.equal((await grant(location)).statusCode, 200)
+  assert.equal((await startDuty()).statusCode, 200)
+  const history = await get('/api/driver/consent/history')
+  assert.deepEqual(history.map((row: { action: string; purpose: string }) => `${row.action} ${row.purpose}`), ['GRANTED LOCATION', 'WITHDRAWN LOCATION', 'GRANTED DATA_PROCESSING', 'GRANTED LOCATION'])
+  assert.equal(await prisma.auditLog.count({ where: { actorId: user.id, action: { startsWith: 'DRIVER_CONSENT_' } } }), 4)
+})

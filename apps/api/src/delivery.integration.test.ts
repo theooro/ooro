@@ -185,14 +185,18 @@ test(
       await db.displayCommand.count({ where: { displayId: pair.displayId } }),
       0,
     )
-    await db.driverPermissionGrant.createMany({
-      data: ['LOCATION', 'DATA_PROCESSING'].map((permission) => ({
+    const consent = (action: string) => db.driverConsentEvent.createMany({
+      data: ['LOCATION', 'DATA_PROCESSING'].map((purpose) => ({
         driverId: first.driverId,
-        permission,
-        granted: true,
-        grantedAt: new Date(),
+        purpose,
+        version: 1,
+        locale: 'en',
+        contentHash: 'test',
+        action,
+        source: 'TEST',
       })),
     })
+    await consent('GRANTED')
     const schedule = { displayId: pair.displayId, requestId: randomUUID(), day: 75, night: 45, start: 360, end: 1080 }
     const brightness = '/api/admin/v1/brightness'
     await call(ops, brightness, { ...schedule, night: 39 }, 409)
@@ -251,10 +255,7 @@ test(
     const outcomes = await db.auditLog.findMany({ where: { action: 'BRIGHTNESS_ACKNOWLEDGED', entityId: dimCommand.displayId } })
     assert.equal(outcomes.length, 1)
     assert.deepEqual(outcomes[0]!.after, { commandId: queued.id, commandType: 'WINDOW_SCHEDULE' })
-    await db.driverPermissionGrant.updateMany({
-      where: { driverId: first.driverId },
-      data: { revokedAt: new Date() },
-    })
+    await consent('WITHDRAWN')
     assert.equal(
       (await call(first.token, '/api/v1/driver/sync', batch)).trackingAllowed,
       false,
