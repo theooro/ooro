@@ -10,7 +10,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     const scope = context ? await advertiserCampaignScope(context) : { ownerEmail };
     const campaign = await webPrisma.campaign.findFirst({ where: { AND: [{ id }, scope] }, select: { id: true, status: true, forecastSnapshot: true } });
     if (!campaign) return NextResponse.json({ error: { message: "Campaign not found" } }, { status: 404 });
-    const proofSummary = await webPrisma.proofOfPlay.aggregate({ where: { campaignId: id }, _count: { _all: true }, _max: { playbackEndedAt: true } });
+    const proofSummary = await webPrisma.proofOfPlay.aggregate({ where: { campaignId: id, status: "VALID" }, _count: { _all: true }, _max: { playbackEndedAt: true } });
     const snapshot = campaign.forecastSnapshot && typeof campaign.forecastSnapshot === "object" ? campaign.forecastSnapshot as Record<string, unknown> : {};
     const target = Number(snapshot.targetDelivery ?? (snapshot.campaignDeliveryTarget && typeof snapshot.campaignDeliveryTarget === "object" ? (snapshot.campaignDeliveryTarget as Record<string, unknown>).high : 0)) || 0;
     const verifiedPlays = proofSummary._count._all;

@@ -1732,6 +1732,7 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     const succeeded = e.playbackCompleted ?? e.success ?? false
     const assetId = e.assetId
     const slot = e.slot ?? 'MAIN'
+    let misplaced = false
     if (slot === 'V3_SPONSOR' && (!e.campaignId || !e.creativeId || !assetId || !e.scheduleItemId)) throw new ApiError('V3_SPONSOR_PROOF_IDENTITY_REQUIRED', 'V3 sponsor proof must identify its campaign, creative, asset, and scheduled manifest item', 422)
     const proofId = canonicalProofId(e.proofId, e.eventId)
     if (!proofId) throw new ApiError('PROOF_ID_REQUIRED', 'Proof identity is required', 422)
@@ -1741,7 +1742,7 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     if (e.campaignSessionId && !(await prisma.campaignSession.findFirst({ where: { id: e.campaignSessionId, displayId: display.id, rideId: e.rideId }, select: { id: true } }))) throw notFound('Session not found')
     if (e.campaignId && !(await prisma.displayCampaignAssignment.findUnique({ where: { displayId_campaignId: { displayId: display.id, campaignId: e.campaignId } }, select: { id: true } }))) throw forbidden('Campaign was not assigned to this display')
     if (e.creativeId) {
-      const creative = await prisma.creative.findUnique({ where: { id: e.creativeId }, select: { id: true, campaignId: true, campaign: { select: { deliverySlot: true } } } })
+      const creative = await prisma.creative.findUnique({ where: { id: e.creativeId }, select: { id: true, campaignId: true, deliverySlot: true, campaign: { select: { deliverySlot: true } } } })
       if (!creative) throw notFound('Creative not found')
       if (e.campaignId && creative.campaignId !== e.campaignId) throw new ApiError('PROOF_CREATIVE_CAMPAIGN_MISMATCH', 'Creative does not belong to campaign', 422)
       if (slot === 'V3_SPONSOR') {
@@ -1749,11 +1750,16 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
         const reference = manifest.sponsorSlot?.creative
         const eligibleItem = manifest.items.find(item => item.campaignId === creative.campaignId && item.creativeId === creative.id && item.assetId === e.assetId && item.id === e.scheduleItemId)
         if (manifest.layoutVersion !== 3 || !reference || reference.campaignId !== creative.campaignId || reference.creativeId !== creative.id || reference.assetId !== e.assetId || !eligibleItem || !eligibleItem.url.startsWith('https://') || !/^[a-f0-9]{64}$/i.test(eligibleItem.checksum ?? '')) throw new ApiError('PROOF_SLOT_MISMATCH', 'V3 sponsor proof does not match the currently authorized scheduled manifest item', 422)
-      } else if ((creative.campaign.deliverySlot ?? 'MAIN') !== slot) throw new ApiError('PROOF_SLOT_MISMATCH', 'Proof slot does not match the approved campaign placement', 422)
+      } else {
+        // Same rule as the manifest, plus an explicit sponsor grant. A mismatch is kept as rejected evidence:
+        // refusing the request would make the player resend it for ever, ahead of every later proof.
+        const sponsored = creative.deliverySlot === 'SPONSORED' || creative.campaign.deliverySlot === 'SPONSORED'
+        misplaced = slot !== (sponsored ? 'SPONSORED' : 'MAIN') && !(slot === 'SPONSORED' && await prisma.displaySponsorSlotAuthorization.findFirst({ where: { displayId: display.id, creativeId: creative.id }, select: { id: true } }))
+      }
       if (assetId && !(await prisma.asset.findFirst({ where: { id: assetId, creativeId: e.creativeId }, select: { id: true } }))) throw new ApiError('PROOF_ASSET_CREATIVE_MISMATCH', 'Asset does not belong to creative', 422)
     }
     const location = await prisma.displayLocationEvent.findFirst({ where: { displayId: display.id, occurredAt: { gte: new Date(started.getTime() - 10 * 60_000), lte: new Date(started.getTime() + 2 * 60_000) } }, orderBy: { occurredAt: 'desc' } })
-    const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, timingVerified: e.timingVerified, status: canonicalProofStatus(succeeded, actual, expected, e.timingVerified), invalidReason: e.timingVerified ? e.failureReason : 'OFFLINE_TIME_UNVERIFIED', slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any
+    const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, timingVerified: e.timingVerified, status: misplaced ? 'REJECTED' : canonicalProofStatus(succeeded, actual, expected, e.timingVerified), invalidReason: misplaced ? 'PROOF_SLOT_MISMATCH' : e.timingVerified ? e.failureReason : 'OFFLINE_TIME_UNVERIFIED', slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any
     try {
       await prisma.$transaction(async (tx) => {
         // The unique proofId index arbitrates concurrent inserts. A serializable
@@ -1791,7 +1797,7 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
       request.log.info({ proofId }, 'proof duplicate acknowledged idempotently')
     }
     const eventId = e.eventId ?? proofId
-    if (eventId) await prisma.playbackEvent.create({ data: { eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId, eventType: succeeded && e.timingVerified ? 'CREATIVE_COMPLETED' : 'CREATIVE_FAILED', occurredAt: ended ?? started, duration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, errorCode: !e.timingVerified ? 'OFFLINE_TIME_UNVERIFIED' : succeeded ? undefined : e.failureReason, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } }).catch((error: any) => error?.code === 'P2002' ? null : Promise.reject(error))
+    if (eventId) await prisma.playbackEvent.create({ data: { eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId, eventType: succeeded && e.timingVerified && !misplaced ? 'CREATIVE_COMPLETED' : 'CREATIVE_FAILED', occurredAt: ended ?? started, duration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, errorCode: !e.timingVerified ? 'OFFLINE_TIME_UNVERIFIED' : succeeded ? undefined : e.failureReason, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } }).catch((error: any) => error?.code === 'P2002' ? null : Promise.reject(error))
     accepted += 1
     acceptedEventIds.push(proofId)
   }
