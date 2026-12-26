@@ -8,7 +8,7 @@ import {registerAssignments, revokeDriverAccess} from "./assignments.js"
 import Fastify, { type FastifyRequest } from 'fastify'
 import { deliverOtp } from './domain/otp-delivery.js'
 import { registerNetworkOperations } from './network-operations.js'
-import { registerOperations, listedDisplays } from './operations.js'
+import { registerOperations } from './operations.js'
 import { registerAdminManagement } from './admin-management.js'
 import { registerAssetRoutes } from './asset-routes.js'
 import { registerHiringRoutes } from './hiring.js'
@@ -202,7 +202,7 @@ app.get('/api/health/db', async (request, reply) => {
 // eligibility. Screen delivery/assignment remains opt-in and disabled by default.
 app.get('/api/admin/layout-studio', async (request, reply) => {
   await requirePermission(request, 'device:read')
-  const layouts = await prisma.layoutTemplate.findMany({ orderBy: { updatedAt: 'desc' }, include: { revisions: { orderBy: { revision: 'desc' }, take: 1, select: { id: true, revision: true, contractHash: true, publishedAt: true } }, _count: { select: { assignments: { where: { state: 'ACTIVE', revokedAt: null } } } } } })
+  const layouts = await prisma.layoutTemplate.findMany({ orderBy: { updatedAt: 'desc' }, include: { revisions: { orderBy: { revision: 'desc' }, take: 1, select: { id: true, revision: true, contractHash: true, publishedAt: true } } } })
   return ok(request, { templates: [{ key: 'OORO_STANDARD_V3', name: 'OORO Standard V3', mode: 'STANDARD', locked: true, contract: standardV3Draft() }], layouts: asJson(layouts), liveAssignmentEnabled: liveLayoutEnabled(), profiles: profileOptions, mboxProfile }, reply)
 })
 app.get('/api/admin/layout-studio/content', async (request, reply) => {
@@ -285,8 +285,6 @@ app.post('/api/admin/layout-studio/:layoutId/publish', async (request, reply) =>
     if (issues.length) throw new ApiError('LAYOUT_VALIDATION_FAILED', issues.map(issue => issue.message).join(' '), 422)
     const contract = JSON.stringify(layout.draftContract)
     const contractHash = createHash('sha256').update(contract).digest('hex')
-    const identical = await tx.layoutRevision.findFirst({ where: { templateId: layoutId, contractHash }, select: { revision: true } })
-    if (identical) throw new ApiError('LAYOUT_REVISION_CONFLICT', `This draft is identical to published revision ${identical.revision}. Assign that revision, or change the draft before publishing.`, 409)
     const revision = await tx.layoutRevision.create({ data: { templateId: layoutId, revision: (await tx.layoutRevision.count({ where: { templateId: layoutId } })) + 1, contract: layout.draftContract as any, contractHash, validation: { valid: true, issues: [] }, publishedBy: auth.userId } })
     await tx.layoutTemplate.update({ where: { id: layoutId }, data: { state: 'PUBLISHED', rowVersion: { increment: 1 }, updatedBy: auth.userId } })
     await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'LAYOUT_REVISION_PUBLISHED', entityType: 'LayoutRevision', entityId: revision.id, after: { templateId: layoutId, revision: revision.revision, contractHash } as any, requestId: request.id } })
@@ -2164,17 +2162,7 @@ app.post('/api/admin/displays/:displayId/player-release', async (request, reply)
   const deployment = await createDeviceOsCampaign(prisma, { name: `Fleet update · ${display.name} · ${release.versionName}`, applicationId: release.applicationId, releaseId: release.id, targetingMode: 'DEVICES', deviceIds: [managed.id], idempotencyKey, createdBy: auth.userId })
   return ok(request, asDeviceOsJson({ ...deployment, silentInstall: capabilities.silentInstall === true ? 'CONFIRMED' : capabilities.silentInstall === false ? 'UNSUPPORTED' : 'UNCONFIRMED' }), reply)
 })
-app.get('/api/admin/displays/live-map', async (request, reply) => {
-  // Checked here as well as in the path-matching preHandler, which percent-encoded URLs skip.
-  await requireRoles(request, adminRoles); await requirePermission(request, 'device:read')
-  const now = new Date()
-  const rows = await prisma.display.findMany({ where: listedDisplays, orderBy: { name: 'asc' }, select: { id: true, name: true, deviceId: true, state: true, pairingStatus: true, vehicleId: true, vehicle: { select: { registrationNumber: true, city: true, area: true, type: true, routeId: true, depotId: true } }, lastLatitude: true, lastLongitude: true, lastLocationAccuracy: true, lastLocationAt: true, lastHeartbeatAt: true, currentCampaignId: true, currentCreativeId: true, currentAssetId: true, currentPlaybackState: true, currentPlaybackStartedAt: true, currentPlaybackPositionMs: true, currentExpectedDurationMs: true, manifestVersion: true } })
-  // Devices report campaign ids as free text; only real ids can be looked up.
-  const campaignIds = rows.flatMap((row) => z.string().uuid().safeParse(row.currentCampaignId).success ? [row.currentCampaignId!] : [])
-  const campaigns = await prisma.campaign.findMany({ where: { id: { in: campaignIds } }, select: { id: true, name: true } })
-  const campaignNames = new Map(campaigns.map((campaign) => [campaign.id, campaign.name]))
-  return ok(request, asJson(rows.map((display) => ({ ...display, campaignName: campaignNames.get(display.currentCampaignId ?? '') ?? null, connectivity: getDisplayConnectivity(display.lastHeartbeatAt ?? undefined, now, config.heartbeatOnlineSeconds, config.heartbeatDegradedSeconds) }))), reply)
-})
+app.get('/api/admin/displays/live-map', async (request, reply) => { await requireRoles(request, adminRoles); await requirePermission(request, 'device:read'); const now = new Date(); const rows = await prisma.display.findMany({ where: { lastLatitude: { not: null }, lastLongitude: { not: null }, lastLocationAt: { gte: new Date(now.getTime() - 24 * 60 * 60 * 1000) } }, select: { id: true, name: true, deviceId: true, vehicleId: true, vehicle: { select: { registrationNumber: true, city: true, area: true, type: true, routeId: true, depotId: true } }, lastLatitude: true, lastLongitude: true, lastLocationAccuracy: true, lastLocationAt: true, lastHeartbeatAt: true, currentCampaignId: true, currentCreativeId: true, currentAssetId: true, currentPlaybackState: true, currentPlaybackStartedAt: true, currentPlaybackPositionMs: true, currentExpectedDurationMs: true, manifestVersion: true } }); return ok(request, asJson(rows.map((display) => ({ ...display, connectivity: getDisplayConnectivity(display.lastHeartbeatAt ?? undefined, now, config.heartbeatOnlineSeconds, config.heartbeatDegradedSeconds) }))), reply) })
 app.get('/api/admin/displays/:displayId/location-history', async (request, reply) => { await requireRoles(request, adminRoles); await requirePermission(request, 'device:read'); const { displayId } = request.params as { displayId: string }; const query = request.query as { from?: string; to?: string; limit?: string }; const limit = boundedLocationLimit(query.limit); const from = query.from ? new Date(query.from) : new Date(Date.now() - 24 * 60 * 60 * 1000); const to = query.to ? new Date(query.to) : new Date(); if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || from > to) throw new ApiError('VALIDATION_ERROR', 'Invalid history range', 422); const points = await prisma.displayLocationEvent.findMany({ where: { displayId, occurredAt: { gte: from, lte: to } }, orderBy: { occurredAt: 'desc' }, take: limit }); return ok(request, asJson(points.reverse()), reply) })
 app.get('/api/admin/orders', async (request, reply) => { await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS', 'FINANCE']); const query = request.query as { status?: string; search?: string; skip?: string; take?: string }; const orders = await listGuestOrders({ status: query.status, search: query.search?.trim(), skip: Math.min(Number(query.skip ?? 0) || 0, 100000), take: Math.min(Number(query.take ?? 50) || 50, 100) }); return ok(request, orders, reply) })
 app.get('/api/admin/orders/:orderNumber', async (request, reply) => { await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS', 'FINANCE']); const { orderNumber } = request.params as { orderNumber: string }; const order = await findGuestOrder(orderNumber); if (!order) throw notFound('Order not found'); return ok(request, order, reply) })
