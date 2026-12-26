@@ -102,6 +102,7 @@ case $mode in
     export OORO_PLATFORM_TEST_URL=http://127.0.0.1:3137
     export OORO_PLATFORM_TEST_DATABASE=$DATABASE_URL
     PLAYWRIGHT_BASE_URL=$OORO_PLATFORM_TEST_URL run e2e "${specs[@]}"
+    export DOCUMENT_UPLOADS_ENABLED=true   # staff document decisions are part of this suite
     start_stack ooro_test_platform 3000
     export OORO_PLATFORM_TEST_URL=http://localhost:3000
     run platform --config playwright.platform.config.ts
