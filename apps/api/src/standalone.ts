@@ -4,6 +4,7 @@ import { deliverDuePartnerWebhooks } from './partner-runtime.js'
 import { ownerConfigProblem } from './domain/account-owner.js'
 import { prisma } from './prisma.js'
 import { runPublishJobs } from './domain/campaign-publish-job.js'
+import { sweepNotifications } from './domain/notifications.js'
 
 const address = await app.listen({ port: config.port, host: '0.0.0.0' })
 app.log.info(`OORO API listening at ${address}`)
@@ -27,7 +28,19 @@ const publishTimer = setInterval(() => {
 }, 2000)
 publishTimer.unref()
 
+// Alerts are derived from current state, so a missed or repeated run is harmless.
+// OORO_LOW_BALANCE_PAISE sets when a radius wallet is warned about; by default only when it is empty.
+let notifying = false
+const lowBalancePaise = /^\d+$/.test(process.env.OORO_LOW_BALANCE_PAISE ?? '') ? BigInt(process.env.OORO_LOW_BALANCE_PAISE!) : BigInt(0)
+const notificationTimer = setInterval(() => {
+  if (notifying) return
+  notifying = true
+  void sweepNotifications(prisma, { lowBalancePaise }).catch((error) => app.log.error({ err: error }, 'Notification sweep failed')).finally(() => { notifying = false })
+}, 60_000)
+notificationTimer.unref()
+
 const shutdown = async () => {
+  clearInterval(notificationTimer)
   clearInterval(publishTimer)
   clearInterval(partnerOutboxTimer)
   await app.close()
