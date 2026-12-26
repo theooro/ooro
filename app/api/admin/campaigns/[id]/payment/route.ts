@@ -8,7 +8,7 @@ const schema = z.object({ reference: z.string().trim().min(1).max(120), amountRu
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const admin = await requireAdminPermission("campaign:read");
+    const admin = await requireAdminPermission("finance:read");
     const { id } = await params;
     const parsed = schema.safeParse(await request.json().catch(() => null));
     if (!z.string().uuid().safeParse(id).success || !parsed.success) return NextResponse.json({ error: { message: "Enter the payment reference and the amount in rupees, for example 1500 or 1500.50." } }, { status: 422 });

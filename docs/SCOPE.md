@@ -27,7 +27,7 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 - **Rules:** roles enforced server-side; show playback only from device reports; destructive device actions only through the command queue.
 
 ## 4. Campaign management — IMPLEMENTED
-- **Core:** drafts, review, funding state, screen assignment, eligibility. Staff can create for a verified brand or business and record an offline payment (Finance or Super Admin). Screens are chosen exactly; an empty selection never means the fleet.
+- **Core:** drafts, review, funding state, screen assignment, eligibility. Staff can create for a verified brand or business and record an offline payment (Super Admin; Finance has no page for it yet). Screens are chosen exactly; an empty selection never means the fleet.
 - **Rules:** activation needs `ACTIVE` state, approval, recognized funding, approved verified asset, assignment and a capable player. Nothing is auto-activated. Delivery runs between inclusive start and end dates (Asia/Kolkata); daily time windows are retired. Clients can edit only before approval.
 - **Limitations:** no inventory capacity, reservation or overbooking control; no saved screen groups for campaigns; no invoices or payment gateway; agency campaigns cannot be created by staff.
 

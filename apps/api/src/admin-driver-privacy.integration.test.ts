@@ -21,18 +21,20 @@ test('driver data needs driver access and never carries credential hashes', { sk
   const driver = await prisma.driver.create({ data: { userId: account.id } })
   const vehicle = await prisma.vehicle.create({ data: { driverId: driver.id, type: 'AUTO', registrationNumber: suffix, manufacturer: 'A', model: 'B' } })
   const screen = await prisma.display.create({ data: { deviceId: `privacy-${suffix}`, name: 'Synthetic', vehicleId: vehicle.id, deviceTokenHash: `device-${suffix}` } })
+  const ride = await prisma.ride.create({ data: { driverId: driver.id, provider: 'SYNTHETIC', source: 'MANUAL' } })
   const get = (url: string, role: string) => app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${tokens.get(role)}` } })
   try {
     for (const path of ['review', 'duty-sessions', 'activation-history']) {
       for (const role of ['FINANCE', 'SUPPORT']) assert.equal((await get(`/api/admin/drivers/${driver.id}/${path}`, role)).statusCode, 403, `${role} ${path}`)
     }
-    for (const url of ['/api/admin/drivers', '/api/admin/vehicles', `/api/admin/drivers/${driver.id}/review`, '/api/admin/displays']) {
+    for (const url of ['/api/admin/drivers', '/api/admin/vehicles', `/api/admin/drivers/${driver.id}/review`, '/api/admin/displays', '/api/admin/rides']) {
       const response = await get(url, 'ADMIN')
       assert.equal(response.statusCode, 200, url)
       assert.doesNotMatch(response.body, /passwordHash|TokenHash|synthetic-hash/i, url)
     }
     assert.match((await get(`/api/admin/drivers/${driver.id}/review`, 'ADMIN')).body, /Synthetic driver/)
   } finally {
+    await prisma.ride.delete({ where: { id: ride.id } })
     await prisma.display.delete({ where: { id: screen.id } })
     await prisma.vehicle.delete({ where: { id: vehicle.id } })
     await prisma.driver.delete({ where: { id: driver.id } })

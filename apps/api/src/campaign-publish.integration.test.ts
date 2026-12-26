@@ -63,6 +63,16 @@ test('publishing reaches exactly the chosen screens', { skip: !enabled }, async 
     await t.test('going live with no usable screen is refused', async () => {
       await rejects(publish(b, { screenIds: [], activating: true, live: true }), 'DELIVERY_TARGET_REQUIRED')
     })
+    await t.test('a page loaded before someone else paused or retargeted cannot undo it', async () => {
+      const e = await newCampaign()
+      await publish(e, { screenIds: screens.slice(40, 45) })
+      const loaded = { status: 'APPROVED', screenIds: screens.slice(40, 45) }
+      await publish(e, { screenIds: screens.slice(40, 43) })
+      await rejects(publish(e, { screenIds: screens.slice(40, 45), expected: loaded }), 'CAMPAIGN_CHANGED')
+      await prisma.campaign.update({ where: { id: e }, data: { status: 'PAUSED' } })
+      await rejects(publish(e, { expected: { status: 'APPROVED' } }), 'CAMPAIGN_CHANGED')
+      await publish(e, { expected: { status: 'PAUSED', screenIds: [...screens.slice(40, 43)].reverse() } })
+    })
     await t.test('two operators saving at once cannot merge their selections', async () => {
       const d = await newCampaign()
       const read = (await prisma.campaign.findUniqueOrThrow({ where: { id: d } })).updatedAt

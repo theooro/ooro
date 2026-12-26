@@ -22,6 +22,8 @@ export type PublishRequest = {
   contentChanged: boolean
   /** The status being saved, recorded on the sync command. */
   status?: string
+  /** What the operator's page showed when it was loaded, so a stale page cannot undo a later pause or selection. */
+  expected?: { status?: string; screenIds?: string[] }
 }
 
 const grant = { offlinePlaysAuthorized: null, unlimitedOfflineAuthorized: true }
@@ -34,6 +36,9 @@ export async function applyCampaignScreens(tx: Prisma.TransactionClient, request
   if (campaign.updatedAt.getTime() !== request.expectedUpdatedAt.getTime()) throw new CampaignPublishError('CAMPAIGN_CHANGED', 'Someone else saved this campaign. Reload it and apply your change again.')
 
   const current = (await tx.displayCampaignAssignment.findMany({ where: { campaignId, active: true }, select: { displayId: true } })).map(item => item.displayId)
+  const { expected } = request
+  const selection = (ids: string[]) => [...new Set(ids)].sort().join()
+  if ((expected?.status && expected.status !== campaign.status) || (expected?.screenIds && selection(expected.screenIds) !== selection(current))) throw new CampaignPublishError('CAMPAIGN_CHANGED', 'This campaign changed since you opened it. Reload it and apply your change again.')
   const target = [...new Set(request.screenIds ?? current)]
   const added = target.filter(id => !current.includes(id))
   const removed = current.filter(id => !target.includes(id))
