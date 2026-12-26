@@ -191,6 +191,10 @@ Live Standard V3 assignment needs a Super Admin, a published revision and a scre
 
 Document malware scanning uses a private ClamAV (`ops/staging-clamav/docker-compose.yml`): same private network, no published port, pinned image. Test with a synthetic PDF and EICAR only; an outage must block uploads.
 
+## Required checks
+
+Pull requests to `main` must pass `validate` (types, lint, API, DeviceOS and Layout Studio tests, builds) and `e2e` (every browser suite, including the flag-gated ones, on disposable databases). Run the browser suites locally with `scripts/ci/e2e.sh public|gated|workspaces`; the header of that script lists what it needs. A skipped test fails the run.
+
 ## Release, migration and rollback
 
 1. Confirm the target database identity. Back it up and test a restore.
