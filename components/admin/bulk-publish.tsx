@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 type Job = { status: string; total: number; processed: number; rejected: number; refused: Array<{ reason: string; screens: number }> };
 
 /** Adds every matching screen on the server, in the background, however many there are. */
-export function BulkPublish({ campaignId, search, onFinished }: { campaignId: string; search: string; onFinished: () => void }) {
+export function BulkPublish({ campaignId, search, screenType, onFinished }: { campaignId: string; search: string; screenType: string; onFinished: () => void }) {
   const [job, setJob] = useState<Job | null>(null); const [error, setError] = useState(""); const [confirming, setConfirming] = useState(false);
   const url = `/api/admin/campaigns/${campaignId}/publish-jobs`;
   const running = job?.status === "QUEUED" || job?.status === "RUNNING";
@@ -24,13 +24,14 @@ export function BulkPublish({ campaignId, search, onFinished }: { campaignId: st
 
   async function send(method: "POST" | "DELETE") {
     setError(""); setConfirming(false);
-    const response = await fetch(url, { method, headers: { "content-type": "application/json" }, ...(method === "POST" ? { body: JSON.stringify(search.trim() ? { search: search.trim() } : {}) } : {}) });
+    const response = await fetch(url, { method, headers: { "content-type": "application/json" }, ...(method === "POST" ? { body: JSON.stringify({ ...(search.trim() ? { search: search.trim() } : {}), ...(screenType !== "ALL" ? { screenType } : {}) }) } : {}) });
     if (!response.ok) setError((await response.json().catch(() => null))?.error?.message || "Publishing could not be started.");
     else if (method === "POST") setSeen(true);
     await refresh();
   }
 
-  const scope = search.trim() ? `every available screen matching “${search.trim()}”` : "every available screen in the fleet";
+  const kind = screenType === "ALL" ? "screen" : `${screenType.replaceAll("_", " ").toLowerCase()}`;
+  const scope = search.trim() ? `every available ${kind} matching “${search.trim()}”` : `every available ${kind} in the fleet`;
   return <div className="mt-3 rounded border p-3 text-sm">
     {running ? <p role="status">Publishing: {job!.processed} of {job!.total} screens. <button type="button" onClick={() => void send("DELETE")} className="underline">Stop</button></p>
       : confirming ? <p>Add {scope}? Screens registered later are not added. <button type="button" onClick={() => void send("POST")} className="font-medium underline">Add them</button> <button type="button" onClick={() => setConfirming(false)} className="underline">Cancel</button></p>

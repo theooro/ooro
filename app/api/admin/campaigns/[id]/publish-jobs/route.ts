@@ -6,7 +6,7 @@ import { webPrisma } from "@/lib/web-prisma";
 
 export const dynamic = "force-dynamic";
 
-const schema = z.object({ search: z.string().trim().max(120).optional(), city: z.string().trim().max(120).optional() }).strict();
+const schema = z.object({ search: z.string().trim().max(120).optional(), screenType: z.string().trim().max(40).optional() }).strict();
 type Context = { params: Promise<{ id: string }> };
 
 function fail(error: unknown) {

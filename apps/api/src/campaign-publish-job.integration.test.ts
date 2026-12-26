@@ -27,7 +27,9 @@ test('publishing to every matching screen runs in batches, resumes, and never gr
     await prisma.display.update({ where: { id: ids[2599]! }, data: { state: 'MAINTENANCE' } })
 
     assert.equal(await runPublishBatch(prisma, 500), true)
-    assert.equal(await assigned(), 500)
+    // The broken screen may fall in any batch, so count what the batch handled rather than what it added.
+    const first = await prisma.campaignPublishJob.findUniqueOrThrow({ where: { id: job.id } })
+    assert.deepEqual([first.status, first.processed, await assigned()], ['RUNNING', 500, 500 - first.rejected])
     await Promise.all([runPublishJobs(prisma, 500), runPublishJobs(prisma, 500)])
     const done = await prisma.campaignPublishJob.findUniqueOrThrow({ where: { id: job.id } })
     assert.deepEqual([done.status, done.processed, done.rejected], ['DONE', 2500, 1])
@@ -75,5 +77,35 @@ test('activating and pausing do not depend on how many screens the campaign has'
   } finally {
     await prisma.campaign.delete({ where: { id: campaign.id } })
     await prisma.display.deleteMany({ where: { deviceId: { startsWith: `large-${run}-` } } })
+  }
+})
+
+test('bulk publishing picks exactly the screens the editor filters show', { skip: !enabled }, async () => {
+  const run = randomUUID().slice(0, 8)
+  const user = await prisma.user.create({ data: { email: `bulk-${run}@example.test`, name: 'Driver', passwordHash: 'x', role: 'DRIVER' } })
+  const driver = await prisma.driver.create({ data: { userId: user.id } })
+  const vehicle = await prisma.vehicle.create({ data: { driverId: driver.id, type: 'AUTO', registrationNumber: `KA-${run}`, manufacturer: 'A', model: 'B', city: `City ${run}`, area: `Area ${run}` } })
+  const screen = (suffix: string, extra: object = {}) => prisma.display.create({ data: { deviceId: `filter-${run}-${suffix}`, name: `Screen ${suffix}`, state: 'ONLINE', ...extra } })
+  const auto = await screen('auto', { vehicleId: vehicle.id })
+  const cab = await screen('cab', { vehicleId: vehicle.id, ownershipType: 'CAB_SCREEN' })
+  const shop = await screen('shop', { inventoryConfig: { create: { city: `City ${run}` } } })
+  const ids: string[] = [auto.id, cab.id, shop.id]
+  const campaign = await prisma.campaign.create({ data: { name: `Filter ${run}`, status: 'DRAFT' } })
+  const chosen = async (filter: { search?: string; screenType?: string }) => {
+    const job = await enqueuePublish(prisma, { campaignId: campaign.id, ...filter })
+    const targets = await prisma.campaignPublishTarget.findMany({ where: { jobId: job.id } })
+    await cancelPublishJob(prisma, job.id)
+    return targets.map(item => ids.indexOf(item.displayId)).sort()
+  }
+  try {
+    assert.deepEqual(await chosen({ search: `Area ${run}` }), [0, 1])
+    assert.deepEqual(await chosen({ search: `city ${run}` }), [0, 1, 2], 'a screen without a vehicle keeps its configured city')
+    assert.deepEqual(await chosen({ search: `city ${run}`, screenType: 'CAB_SCREEN' }), [1])
+    assert.deepEqual(await chosen({ search: `city ${run}`, screenType: 'AUTO_SCREEN' }), [0, 2], 'screens with no type are auto screens')
+  } finally {
+    await prisma.campaign.delete({ where: { id: campaign.id } })
+    await prisma.display.deleteMany({ where: { id: { in: ids } } })
+    await prisma.vehicle.delete({ where: { id: vehicle.id } })
+    await prisma.user.delete({ where: { id: user.id } })
   }
 })

@@ -14,7 +14,7 @@ const lockCampaign = (tx: Prisma.TransactionClient, id: string) => tx.$queryRaw`
  * Record every screen matching the filter that is not already on the campaign. The list is fixed
  * now: screens registered later are never added by this job.
  */
-export async function enqueuePublish(db: PrismaClient, request: { campaignId: string; city?: string; search?: string; actorId?: string }) {
+export async function enqueuePublish(db: PrismaClient, request: { campaignId: string; screenType?: string; search?: string; actorId?: string }) {
   return db.$transaction(async tx => {
     await lockCampaign(tx, request.campaignId)
     const campaign = await tx.campaign.findUnique({ where: { id: request.campaignId }, select: { status: true, deliverySlot: true, creatives: { where: { status: 'APPROVED', deliverySlot: 'SPONSORED' }, select: { id: true }, take: 1 } } })
@@ -23,14 +23,15 @@ export async function enqueuePublish(db: PrismaClient, request: { campaignId: st
     if (campaign.status === 'ACTIVE' && (campaign.deliverySlot === 'SPONSORED' || campaign.creatives.length)) throw new PublishJobError('SPONSORED_NEEDS_SELECTION', 'Pause this sponsored campaign before adding screens in bulk.')
     if (await tx.campaignPublishJob.count({ where: { campaignId: request.campaignId, status: { in: OPEN_JOB } } })) throw new PublishJobError('PUBLISH_IN_PROGRESS', 'This campaign is already being published. Wait for it to finish or cancel it.')
     const job = await tx.campaignPublishJob.create({ data: { campaignId: request.campaignId, actorId: request.actorId } })
-    const search = request.search?.trim(), city = request.city?.trim()
+    // These rules mirror the editor's filters (filterScreens over /api/admin/screens), so the count matches what is on screen.
+    const search = request.search?.trim(), screenType = request.screenType?.trim()
     const like = `%${(search ?? '').replace(/[\\%_]/g, '\\$&')}%`
     const total = await tx.$executeRaw(Prisma.sql`
       INSERT INTO "CampaignPublishTarget" ("jobId", "displayId")
-      SELECT ${job.id}::uuid, d.id FROM "Display" d LEFT JOIN "Vehicle" v ON v.id = d."vehicleId"
+      SELECT ${job.id}::uuid, d.id FROM "Display" d LEFT JOIN "Vehicle" v ON v.id = d."vehicleId" LEFT JOIN "ScreenInventoryConfig" c ON c."screenId" = d.id
       WHERE d.state NOT IN (${Prisma.join(UNASSIGNABLE_DISPLAY_STATES)})
-        ${search ? Prisma.sql`AND (d.name ILIKE ${like} OR d."deviceId" ILIKE ${like} OR v."registrationNumber" ILIKE ${like})` : Prisma.empty}
-        ${city ? Prisma.sql`AND lower(v.city) = lower(${city})` : Prisma.empty}
+        ${search ? Prisma.sql`AND (d.name ILIKE ${like} OR v."registrationNumber" ILIKE ${like} OR COALESCE(v.city, c.city) ILIKE ${like} OR v.area ILIKE ${like})` : Prisma.empty}
+        ${screenType ? Prisma.sql`AND COALESCE(d."ownershipType", 'AUTO_SCREEN') = ${screenType}` : Prisma.empty}
         AND NOT EXISTS (SELECT 1 FROM "DisplayCampaignAssignment" a WHERE a."displayId" = d.id AND a."campaignId" = ${request.campaignId}::uuid AND a.active)`)
     if (!total) throw new PublishJobError('NOTHING_TO_PUBLISH', 'No other available screen matches this selection.')
     return tx.campaignPublishJob.update({ where: { id: job.id }, data: { total } })
