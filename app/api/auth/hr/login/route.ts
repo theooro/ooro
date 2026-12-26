@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { backendApiUrl } from "@/lib/backend-url";
+import { visitorHeaders } from "@/lib/auth/visitor";
 
 export async function POST(request: Request) {
   const base = backendApiUrl();
   if (!base) return NextResponse.json({ error: { code: "HR_BACKEND_UNAVAILABLE", message: "Hiring sign-in is temporarily unavailable." } }, { status: 502 });
-  const response = await fetch(`${base}/api/auth/hr/login`, { method: "POST", headers: { "content-type": "application/json" }, body: await request.text(), cache: "no-store" }).catch(() => null);
+  const response = await fetch(`${base}/api/auth/hr/login`, { method: "POST", headers: { "content-type": "application/json", ...visitorHeaders(request.headers) }, body: await request.text(), cache: "no-store" }).catch(() => null);
   if (!response) return NextResponse.json({ error: { code: "HR_BACKEND_UNAVAILABLE", message: "Hiring sign-in is temporarily unavailable." } }, { status: 502 });
   const payload = await response.json().catch(() => null);
   // No session yet: hiring accounts complete the same second factor as administrators.

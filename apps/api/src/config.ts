@@ -83,6 +83,11 @@ export const config = {
   deviceOsS3SecretAccessKey: process.env.DEVICEOS_S3_SECRET_ACCESS_KEY ?? '',
   deviceOsDownloadBaseUrl: (process.env.DEVICEOS_DOWNLOAD_BASE_URL ?? '').replace(/\/$/, ''),
   deviceOsRequestReceiptRetentionDays: Number.isFinite(Number(process.env.DEVICEOS_REQUEST_RECEIPT_RETENTION_DAYS ?? 7)) ? Math.max(1, Math.floor(Number(process.env.DEVICEOS_REQUEST_RECEIPT_RETENTION_DAYS ?? 7))) : 7,
+  // Proxies whose X-Forwarded-For may be believed, as addresses or CIDR ranges. Empty trusts none.
+  trustedProxies: (process.env.OORO_TRUSTED_PROXIES ?? '').split(',').map(value => value.trim()).filter(Boolean),
+  // Shared with the web server so it can name the visitor it is signing in.
+  internalProxyKey: process.env.OORO_INTERNAL_PROXY_KEY ?? '',
+  otpDailyBudget: Number(process.env.OTP_DAILY_BUDGET ?? 5000),
   documentStorageMode: process.env.DOCUMENT_STORAGE_MODE?.trim().toLowerCase() ?? 'local',
   documentStorageDir: process.env.DOCUMENT_STORAGE_DIR ?? '/var/lib/ooro/private-documents',
   documentStorageKey: process.env.DOCUMENT_STORAGE_KEY ?? 'development-only-document-key-change-me',
