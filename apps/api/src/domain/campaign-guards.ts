@@ -3,16 +3,22 @@ import { standardLayoutDelivery } from './layout-delivery.js'
 import { CampaignPublishError, type RejectedScreen } from './campaign-publish.js'
 
 type Db = PrismaClient | Prisma.TransactionClient
-type Client = { organizationId: string | null; userId: string | null; email: string | null }
-type CampaignOwnerFields = { userId: string | null; ownerEmail: string | null; metadata: unknown }
+type Client = { organizationId: string | null; userId: string | null; email: string | null; agencyClientId: string | null; orderCampaignId: string | null }
+type CampaignOwnerFields = { id: string; userId: string | null; ownerEmail: string | null; metadata: unknown; agencyClientId: string | null }
 
-const ownerFields = { userId: true, ownerEmail: true, metadata: true } as const
+const ownerFields = { id: true, userId: true, ownerEmail: true, metadata: true, agencyClientId: true } as const
 
-/** The client a campaign belongs to, or null for an OORO house campaign. */
-function clientOf(campaign: CampaignOwnerFields): Client | null {
-  const metadata = campaign.metadata && typeof campaign.metadata === 'object' ? campaign.metadata as Record<string, unknown> : {}
-  const organizationId = typeof metadata.clientOrganizationId === 'string' ? metadata.clientOrganizationId : null
-  return organizationId || campaign.userId || campaign.ownerEmail ? { organizationId, userId: campaign.userId, email: campaign.ownerEmail?.toLowerCase() ?? null } : null
+/** The client each campaign belongs to; null for an OORO house campaign. */
+async function clientResolver(db: Db, campaigns: CampaignOwnerFields[]) {
+  // A paid guest order has no account, so the record of its creation is what marks it as a client's.
+  const orders = new Set((await db.auditLog.findMany({ where: { action: 'CAMPAIGN_CREATED_FROM_ORDER', entityType: 'Campaign', entityId: { in: campaigns.map(item => item.id) } }, select: { entityId: true } })).map(item => item.entityId))
+  return (campaign: CampaignOwnerFields): Client | null => {
+    const metadata = campaign.metadata && typeof campaign.metadata === 'object' ? campaign.metadata as Record<string, unknown> : {}
+    const organizationId = typeof metadata.clientOrganizationId === 'string' ? metadata.clientOrganizationId : null
+    const orderCampaignId = orders.has(campaign.id) ? campaign.id : null
+    return organizationId || campaign.userId || campaign.ownerEmail || campaign.agencyClientId || orderCampaignId
+      ? { organizationId, userId: campaign.userId, email: campaign.ownerEmail?.toLowerCase() ?? null, agencyClientId: campaign.agencyClientId, orderCampaignId } : null
+  }
 }
 
 /**
@@ -21,13 +27,18 @@ function clientOf(campaign: CampaignOwnerFields): Client | null {
  * OORO's to share. A client's submitted file stays theirs wherever it has been scheduled.
  */
 export async function foreignAssetKeys(db: Db, campaignId: string, storageKeys: string[]) {
-  const target = clientOf(await db.campaign.findUniqueOrThrow({ where: { id: campaignId }, select: ownerFields }))
+  const campaign = await db.campaign.findUniqueOrThrow({ where: { id: campaignId }, select: ownerFields })
   const [assets, submissions] = await Promise.all([
     db.asset.findMany({ where: { storageKey: { in: storageKeys } }, select: { storageKey: true, creative: { select: { campaign: { select: ownerFields } } } } }),
     db.creativeSubmission.findMany({ where: { storageKey: { in: storageKeys } }, select: { storageKey: true, organizationId: true } }),
   ])
+  const clientOf = await clientResolver(db, [campaign, ...assets.map(item => item.creative.campaign)])
+  const target = clientOf(campaign)
   const memberships = target?.userId ? (await db.organizationMember.findMany({ where: { userId: target.userId }, select: { organizationId: true } })).map(item => item.organizationId) : []
   const isTarget = (owner: Client) => !target ? false
+    // One agency account serves several clients, and each order stands alone.
+    : owner.orderCampaignId || target.orderCampaignId ? owner.orderCampaignId === target.orderCampaignId
+    : owner.agencyClientId || target.agencyClientId ? owner.agencyClientId === target.agencyClientId
     : owner.organizationId && target.organizationId ? owner.organizationId === target.organizationId
     : Boolean((owner.userId && owner.userId === target.userId) || (owner.email && owner.email === target.email))
   return storageKeys.filter((key, index) => {
@@ -53,20 +64,28 @@ export async function sponsoredPlacementProblems(db: Db, campaignId: string): Pr
   const assignments = await db.displayCampaignAssignment.findMany({ where: { campaignId, active: true }, select: { display: { select: {
     id: true, name: true, supportsSponsoredSlot: true, zoneConfig: { select: { layoutContractVersion: true } },
     layoutAssignments: { where: { state: 'ACTIVE', revokedAt: null }, orderBy: { assignedAt: 'desc' }, take: 1, include: { revision: true, template: { select: { state: true } } } },
+    sponsorSlotAuthorization: { select: { campaignId: true, campaign: { select: { status: true, startsAt: true, endsAt: true } } } },
     campaignAssignments: { where: { active: true, campaignId: { not: campaignId }, campaign: { status: 'ACTIVE', ...sponsored } }, select: { campaign: { select: { startsAt: true, endsAt: true } } } },
   } } } })
   const threeZone = (campaign.metadata as Record<string, unknown> | null)?.presentationLayout === 'THREE_ZONE_AD_SPONSOR_QR_V1'
   const overlaps = (other: { startsAt: Date | null; endsAt: Date | null }) => (!campaign.startsAt || !other.endsAt || other.endsAt > campaign.startsAt) && (!campaign.endsAt || !other.startsAt || other.startsAt < campaign.endsAt)
   return assignments.flatMap(({ display }) => {
+    const held = display.sponsorSlotAuthorization
+    // The authorized creative wins the slot over anything scheduled, including another campaign's.
+    const booked = held?.campaignId === campaignId ? false
+      : held?.campaign.status === 'ACTIVE' && overlaps(held.campaign) || display.campaignAssignments.some(item => overlaps(item.campaign))
     const version = standardLayoutDelivery(display.layoutAssignments[0]) ? 3 : display.zoneConfig?.layoutContractVersion ?? 2
     const reason = !display.supportsSponsoredSlot || (version < 3 && !threeZone) ? 'SPONSORED_SLOT_UNSUPPORTED'
-      : display.campaignAssignments.some(item => overlaps(item.campaign)) ? 'SPONSORED_SLOT_BOOKED' : null
+      : booked ? 'SPONSORED_SLOT_BOOKED' : null
     return reason ? [{ id: display.id, name: display.name, reason }] : []
   })
 }
 
 /** Call at the end of a transaction that leaves a campaign delivering, so the whole change rolls back. */
-export async function assertSponsoredPlacement(db: Db, campaignId: string) {
+export async function assertSponsoredPlacement(db: Prisma.TransactionClient, campaignId: string) {
+  if (!await db.campaign.count({ where: { id: campaignId, ...sponsored } })) return
+  // Held until commit, so a second activation reads this one before deciding the slot is free.
+  await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ooro:sponsored-slot'))`
   const rejected = await sponsoredPlacementProblems(db, campaignId)
   if (rejected.length) throw new CampaignPublishError('DISPLAY_NOT_ELIGIBLE', `The sponsored ad would not play on ${rejected.length} screen(s): ${rejected.slice(0, 5).map(item => `${item.name} (${item.reason})`).join(', ')}.`, rejected)
 }

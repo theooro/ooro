@@ -95,6 +95,8 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   expect([onlyCreative.status(), (await onlyCreative.json()).error.code], "a live campaign keeps a creative").toEqual([409, "ACTIVE_CAMPAIGN_REQUIRES_CREATIVE"]);
   await activate(b, fleet);
   await activate(c, fleet.slice(10, 60));
+  const moved = await admin.request.patch(`/api/admin/campaigns/${a}/creative/${uploaded.creativeId}`, { headers, data: { deliverySlot: "SPONSORED" } });
+  expect([moved.status(), (await moved.json()).error?.code], "a running ad cannot be moved where it would never play").toEqual([422, "DISPLAY_NOT_ELIGIBLE"]);
   expect(await assigned(a)).toEqual(fleet.slice(0, 20).map(item => item.id).sort());
   expect((await assigned(b)).length).toBe(100);
   expect((await assigned(c)).length).toBe(50);

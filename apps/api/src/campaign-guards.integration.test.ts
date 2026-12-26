@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { prisma } from './prisma.js'
-import { foreignAssetKeys, isOnlyCreativeOfLiveCampaign, sponsoredPlacementProblems } from './domain/campaign-guards.js'
+import { assertSponsoredPlacement, foreignAssetKeys, isOnlyCreativeOfLiveCampaign, sponsoredPlacementProblems } from './domain/campaign-guards.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
 
@@ -63,5 +63,56 @@ test('a sponsored ad is refused where it would never play, and a live campaign k
   } finally {
     await prisma.campaign.deleteMany({ where: { id: { in: [main.id, first.id, second.id, later.id] } } })
     await prisma.display.deleteMany({ where: { id: { in: [old.id, modern.id] } } })
+  }
+})
+
+test('paid-order and agency campaigns keep their files to their own client', { skip: !enabled }, async () => {
+  const suffix = randomUUID().slice(0, 12)
+  const organization = await prisma.organization.create({ data: { name: `Agency ${suffix}`, type: 'AGENCY', verificationStatus: 'VERIFIED' } })
+  const agency = { ownerEmail: `agency-${suffix}@example.test`, userId: randomUUID() }
+  const make = (name: string, data: object = {}) => prisma.campaign.create({ data: { name: `${name} ${suffix}`, status: 'DRAFT', ...data } })
+  const clients = await Promise.all(['x', 'y'].map(name => prisma.agencyClient.create({ data: { agencyOrganizationId: organization.id, clientName: `${name} ${suffix}` } })))
+  const order = await make('order'), otherOrder = await make('other order'), house = await make('house')
+  const forX = await make('x', { ...agency, agencyClientId: clients[0]!.id }), alsoX = await make('x2', { ...agency, agencyClientId: clients[0]!.id }), forY = await make('y', { ...agency, agencyClientId: clients[1]!.id })
+  for (const item of [order, otherOrder]) await prisma.auditLog.create({ data: { action: 'CAMPAIGN_CREATED_FROM_ORDER', entityType: 'Campaign', entityId: item.id } })
+  const key = (name: string) => `${name}-${suffix}`
+  for (const [campaignId, storageKey] of [[order.id, key('order')], [forX.id, key('x')]] as const) await prisma.creative.create({ data: { campaignId, name: storageKey, type: 'IMAGE', asset: { create: { fileName: storageKey, storageKey, url: `/${storageKey}`, active: true } } } })
+  const refused = async (campaignId: string, name: string) => (await foreignAssetKeys(prisma, campaignId, [key(name)])).length === 1
+  try {
+    assert.equal(await refused(order.id, 'order'), false)
+    for (const item of [otherOrder, house, forX]) assert.equal(await refused(item.id, 'order'), true, item.name)
+    assert.equal(await refused(alsoX.id, 'x'), false)
+    for (const item of [forY, house, order]) assert.equal(await refused(item.id, 'x'), true, item.name)
+  } finally {
+    await prisma.campaign.deleteMany({ where: { id: { in: [order, otherOrder, house, forX, alsoX, forY].map(item => item.id) } } })
+    await prisma.agencyClient.deleteMany({ where: { id: { in: clients.map(item => item.id) } } })
+    await prisma.organization.delete({ where: { id: organization.id } })
+  }
+})
+
+test('a sponsor authorization or a simultaneous activation also takes the only sponsored slot', { skip: !enabled }, async () => {
+  const suffix = randomUUID().slice(0, 12)
+  const make = (name: string) => prisma.campaign.create({ data: { name: `${name} ${suffix}`, status: 'ACTIVE' } })
+  const sponsor = async (name: string) => { const campaign = await make(name); const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name, type: 'IMAGE', status: 'APPROVED', deliverySlot: 'SPONSORED' } }); return { campaign, creative } }
+  const holder = await sponsor('holder'), rival = await sponsor('rival')
+  const screen = await prisma.display.create({ data: { deviceId: `lock-${suffix}`, name: 'screen', supportsSponsoredSlot: true, zoneConfig: { create: { layoutContractVersion: 3 } } } })
+  try {
+    await prisma.displayCampaignAssignment.create({ data: { campaignId: rival.campaign.id, displayId: screen.id } })
+    await prisma.displaySponsorSlotAuthorization.create({ data: { displayId: screen.id, campaignId: holder.campaign.id, creativeId: holder.creative.id } })
+    assert.deepEqual((await sponsoredPlacementProblems(prisma, rival.campaign.id)).map(item => item.reason), ['SPONSORED_SLOT_BOOKED'])
+    await prisma.displaySponsorSlotAuthorization.deleteMany({ where: { displayId: screen.id } })
+
+    await prisma.campaign.updateMany({ where: { id: { in: [holder.campaign.id, rival.campaign.id] } }, data: { status: 'APPROVED' } })
+    await prisma.displayCampaignAssignment.create({ data: { campaignId: holder.campaign.id, displayId: screen.id } })
+    const activate = (id: string) => prisma.$transaction(async tx => {
+      await tx.campaign.update({ where: { id }, data: { status: 'ACTIVE' } })
+      await new Promise(resolve => setTimeout(resolve, 200))
+      await assertSponsoredPlacement(tx, id)
+    })
+    const results = await Promise.allSettled([activate(holder.campaign.id), activate(rival.campaign.id)])
+    assert.deepEqual(results.map(item => item.status).sort(), ['fulfilled', 'rejected'])
+  } finally {
+    await prisma.campaign.deleteMany({ where: { id: { in: [holder.campaign.id, rival.campaign.id] } } })
+    await prisma.display.delete({ where: { id: screen.id } })
   }
 })
