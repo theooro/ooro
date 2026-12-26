@@ -64,7 +64,7 @@ jobs:
         run: pnpm --filter @ooro/api exec node --test --import tsx "../../lib/admin/*.test.ts" ../../lib/admin-map-provider.test.ts
       - name: Radius, fleet and live layout integration tests
         run: |
-          for file in radius delivery fleet-admin campaign-publish proof-placement campaign-payment campaign-client; do
+          for file in radius delivery fleet-admin campaign-publish proof-placement campaign-payment campaign-client campaign-fleet; do
             OORO_DELIVERY_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/$file.integration.test.ts
           done
           PGPASSWORD=postgres psql -h 127.0.0.1 -p 55432 -U postgres -d ooro_test -c 'CREATE SCHEMA IF NOT EXISTS p0_ci'
