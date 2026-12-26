@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { assertSponsoredPlacement } from './campaign-guards.js'
-import { UNASSIGNABLE_DISPLAY_STATES } from './campaign-publish.js'
+import { CampaignPublishError, UNASSIGNABLE_DISPLAY_STATES } from './campaign-publish.js'
 
 export class PublishJobError extends Error {
   constructor(readonly code: 'CAMPAIGN_UNAVAILABLE' | 'PUBLISH_IN_PROGRESS' | 'NOTHING_TO_PUBLISH' | 'SPONSORED_NEEDS_SELECTION', message: string) { super(message) }
@@ -44,9 +44,12 @@ export async function cancelPublishJob(db: PrismaClient, jobId: string) {
 
 /** Assign one batch. Safe to run from several processes; a crash rolls the batch back for the next run. */
 export async function runPublishBatch(db: PrismaClient, size = 500): Promise<boolean> {
+  let claimedId: string | undefined
   return db.$transaction(async tx => {
-    const [claimed] = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "CampaignPublishJob" WHERE status IN ('QUEUED', 'RUNNING') ORDER BY "createdAt" LIMIT 1 FOR UPDATE SKIP LOCKED`
+    // Least recently touched first, so a job that keeps failing cannot hold up the others.
+    const [claimed] = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "CampaignPublishJob" WHERE status IN ('QUEUED', 'RUNNING') ORDER BY "updatedAt" LIMIT 1 FOR UPDATE SKIP LOCKED`
     if (!claimed) return false
+    claimedId = claimed.id
     const job = await tx.campaignPublishJob.findUniqueOrThrow({ where: { id: claimed.id } })
     await lockCampaign(tx, job.campaignId)
     const campaign = await tx.campaign.findUniqueOrThrow({ where: { id: job.campaignId }, select: { status: true } })
@@ -80,7 +83,14 @@ export async function runPublishBatch(db: PrismaClient, size = 500): Promise<boo
     // Pages opened before this batch must not overwrite it.
     await tx.campaign.update({ where: { id: job.campaignId }, data: { updatedAt: new Date() } })
     return true
-  }, { timeout: 60_000 })
+  }, { timeout: 60_000 }).catch(async error => {
+    if (!claimedId) throw error
+    // A refused placement will be refused again; anything else may pass on a later run.
+    const refused = error instanceof CampaignPublishError
+    await db.campaignPublishJob.updateMany({ where: { id: claimedId, status: { in: OPEN_JOB } }, data: refused ? { status: 'FAILED', error: error.message } : { updatedAt: new Date() } })
+    if (!refused) throw error
+    return true
+  })
 }
 
 export async function runPublishJobs(db: PrismaClient, size = 500) {

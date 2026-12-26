@@ -109,3 +109,26 @@ test('bulk publishing picks exactly the screens the editor filters show', { skip
     await prisma.user.delete({ where: { id: user.id } })
   }
 })
+
+test('a job that cannot be applied fails with its reason and does not block later jobs', { skip: !enabled }, async () => {
+  const run = randomUUID().slice(0, 8)
+  // This screen has no sponsored slot, so a live sponsored campaign can never take it.
+  const display = await prisma.display.create({ data: { deviceId: `stall-${run}`, name: `Stall ${run}`, state: 'ONLINE', supportsDeliveryQuota: true, supportsSponsoredSlot: false } })
+  const sponsored = await prisma.campaign.create({ data: { name: `Stall sponsored ${run}`, status: 'APPROVED', deliverySlot: 'SPONSORED', commercialFundingStatus: 'INTERNAL_TEST' } })
+  const ordinary = await prisma.campaign.create({ data: { name: `Stall ordinary ${run}`, status: 'APPROVED', commercialFundingStatus: 'INTERNAL_TEST' } })
+  try {
+    const first = await enqueuePublish(prisma, { campaignId: sponsored.id, search: `Stall ${run}` })
+    const second = await enqueuePublish(prisma, { campaignId: ordinary.id, search: `Stall ${run}` })
+    // Activated after the request was accepted.
+    await prisma.campaign.update({ where: { id: sponsored.id }, data: { status: 'ACTIVE' } })
+    await runPublishJobs(prisma)
+    const failed = await prisma.campaignPublishJob.findUniqueOrThrow({ where: { id: first.id } })
+    assert.equal(failed.status, 'FAILED')
+    assert.match(failed.error ?? '', /sponsored ad would not play/i)
+    assert.equal(await prisma.displayCampaignAssignment.count({ where: { campaignId: sponsored.id, active: true } }), 0, 'the refused batch is rolled back')
+    assert.equal((await prisma.campaignPublishJob.findUniqueOrThrow({ where: { id: second.id } })).status, 'DONE')
+  } finally {
+    await prisma.campaign.deleteMany({ where: { id: { in: [sponsored.id, ordinary.id] } } })
+    await prisma.display.delete({ where: { id: display.id } })
+  }
+})

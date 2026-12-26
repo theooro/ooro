@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-type Job = { status: string; total: number; processed: number; rejected: number; refused: Array<{ reason: string; screens: number }> };
+type Job = { status: string; total: number; processed: number; rejected: number; error: string | null; refused: Array<{ reason: string; screens: number }> };
 
 /** Adds every matching screen on the server, in the background, however many there are. */
 export function BulkPublish({ campaignId, search, screenType, onFinished }: { campaignId: string; search: string; screenType: string; onFinished: () => void }) {
@@ -36,7 +36,7 @@ export function BulkPublish({ campaignId, search, screenType, onFinished }: { ca
     {running ? <p role="status">Publishing: {job!.processed} of {job!.total} screens. <button type="button" onClick={() => void send("DELETE")} className="underline">Stop</button></p>
       : confirming ? <p>Add {scope}? Screens registered later are not added. <button type="button" onClick={() => void send("POST")} className="font-medium underline">Add them</button> <button type="button" onClick={() => setConfirming(false)} className="underline">Cancel</button></p>
       : <button type="button" onClick={() => setConfirming(true)} className="underline">Add all matching screens (any number)</button>}
-    {job && !running && <p role="status" className="mt-1 text-neutral-500">Last bulk publish: {job.status.toLowerCase()}, {job.processed - job.rejected} added of {job.total}{job.refused.map(item => `, ${item.screens} refused (${item.reason})`).join("")}.</p>}
+    {job && !running && <p role="status" className="mt-1 text-neutral-500">Last bulk publish: {job.status.toLowerCase()}, {job.processed - job.rejected} added of {job.total}{job.refused.map(item => `, ${item.screens} refused (${item.reason})`).join("")}.{job.error ? ` ${job.error}` : ""}</p>}
     {error && <p role="alert" className="mt-1 text-red-700">{error}</p>}
     <p className="mt-1 text-xs text-neutral-500">Saved changes on this page are kept; unsaved screen choices are replaced when publishing finishes.</p>
   </div>;
