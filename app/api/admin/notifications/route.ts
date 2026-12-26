@@ -15,7 +15,7 @@ const fail = (error: unknown) => {
 
 export async function GET(request: Request) {
   try {
-    const admin = await requireAdminPermission("admin:read");
+    const admin = await requireAdminPermission("campaign:read");
     const query = new URL(request.url).searchParams;
     const data = await listNotifications(webPrisma, admin.userId, where, { skip: Math.max(0, Math.floor(Number(query.get("skip")) || 0)), unreadOnly: query.get("unread") === "true" });
     return NextResponse.json({ data }, { headers: { "cache-control": "no-store" } });
@@ -24,7 +24,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const admin = await requireAdminPermission("admin:read");
+    const admin = await requireAdminPermission("campaign:read");
     const parsed = body.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return NextResponse.json({ error: { message: "Invalid request." } }, { status: 422 });
     return NextResponse.json({ data: { read: await markRead(webPrisma, admin.userId, where, parsed.data.ids) } });

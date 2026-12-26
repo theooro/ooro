@@ -27,6 +27,8 @@ test('a client workspace holds only that client, and shows staff only what their
     await db.$disconnect()
   })
 
+  assert.equal((await listClients(db, { search: a.account.email })).total, 0, 'person search needs contact access')
+  assert.equal((await listClients(db, { search: a.account.email, searchPeople: true })).total, 1)
   const found = await listClients(db, { search: `alpha ${run}` })
   assert.deepEqual(found.clients.map(item => [item.name, item.campaigns, item.active]), [[`alpha ${run}`, 1, 1]])
 
