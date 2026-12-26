@@ -24,7 +24,7 @@ check_app() {
 
 status=0
 check_app web "$COOLIFY_APP_UUID" "OORO_SESSION_SECRET NEXT_PUBLIC_API_URL NEXT_PUBLIC_SITE_URL" || status=1
-check_app api "${COOLIFY_API_APP_UUID:-}" "NODE_ENV DATABASE_URL JWT_SECRET ADMIN_MFA_ENCRYPTION_KEY CORS_ORIGINS ADMIN_WEB_BASE_URL" || status=1
+check_app api "${COOLIFY_API_APP_UUID:-}" "NODE_ENV DATABASE_URL JWT_SECRET ADMIN_MFA_ENCRYPTION_KEY CORS_ORIGINS ADMIN_WEB_BASE_URL OORO_PRIMARY_OWNER_USER_ID" || status=1
 check_app deviceos "${COOLIFY_DEVICEOS_APP_UUID:-}" "NODE_ENV DATABASE_URL JWT_SECRET" || status=1
 if [[ -n "${COOLIFY_DB_UUID:-}" ]]; then
   get "databases/$COOLIFY_DB_UUID" | jq -r '"database: \(.name) status=\(.status // "unknown") public=\(if .is_public == null then "unknown" else (.is_public | tostring) end)"' || status=1

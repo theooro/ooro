@@ -52,7 +52,7 @@ export function HiringJobManager({ canManageHr }: { canManageHr: boolean }) {
     try {
       const [jobData, userData, grantData] = await Promise.all([
         call<{ jobs?: Job[] }>("/api/admin/hiring/jobs"),
-        canManageHr ? call<{ users?: AdminUser[] }>("/api/admin/users?take=100") : null,
+        canManageHr ? call<{ users?: AdminUser[] }>("/api/admin/users?take=100&scope=admins") : null,
         canManageHr ? call<{ grants?: Grant[] }>("/api/admin/hiring/hr-access") : null,
       ]);
       setJobs(jobData.jobs ?? []); setUsers(userData?.users ?? []); setGrants(grantData?.grants ?? []);
@@ -120,7 +120,7 @@ export function HiringJobManager({ canManageHr }: { canManageHr: boolean }) {
   function mfaCode(item: Grant) {
     if (!window.confirm("Issue a new MFA enrolment code? The account is signed out and must set up its authenticator again.")) return;
     void run(async () => {
-      const data = await call<{ enrollmentCode?: string }>(`/api/admin/users/${encodeURIComponent(item.userId)}/mfa-reset`, { method: "POST" });
+      const data = await call<{ enrollmentCode?: string }>(`/api/admin/users/${encodeURIComponent(item.userId)}/mfa-reset`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ reason: "New enrolment code for HR access" }) });
       if (!data?.enrollmentCode) throw new Error("The enrolment code could not be issued.");
       return `One-time enrolment code: ${data.enrollmentCode}. Give it to the account owner directly. It expires in 24 hours and is not shown again.`;
     });

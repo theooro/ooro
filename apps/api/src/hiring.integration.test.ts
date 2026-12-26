@@ -74,6 +74,7 @@ test('HR access is explicitly provisioned, isolated from Admin APIs, and revocab
   const superAdmin = await prisma.user.create({ data: { phone: `hiring-super-${suffix}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const admin = await prisma.user.create({ data: { phone: `hiring-admin-${suffix}`, role: 'ADMIN', accountStatus: 'ACTIVE' } })
   const hrCandidate = await prisma.user.create({ data: { phone: `hiring-hr-${suffix}`, email: `hr-${suffix}@example.test`, passwordHash: await hashPassword('synthetic test password 123'), role: 'ADMIN', accountStatus: 'ACTIVE' } })
+  process.env.OORO_PRIMARY_OWNER_USER_ID = superAdmin.id
   const superTokens = await issueTokens(superAdmin.id, superAdmin.role, undefined, { mfaVerifiedAt: new Date() })
   const adminTokens = await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })
   const hrTokens = await issueTokens(hrCandidate.id, hrCandidate.role, undefined, { mfaVerifiedAt: new Date() })

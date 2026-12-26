@@ -69,10 +69,12 @@ Next.js App Router with React, Tailwind and route-scoped CSS. Customer routes li
 
 Actions needing a code from the last ten minutes: administrator accounts and HR access, deleting an applicant, everything under screens and DeviceOS, screen recovery codes, brightness, driver access, radius and location grants, vehicle network changes, driver identity, approval and payout decisions, document cleanup, partner credentials, and layout publication. `apps/api/src/admin-mfa.integration.test.ts` classifies every privileged write, so a new route fails CI until someone decides.
 
+**Account ownership.** Editing, closing, restoring or deleting another account, changing roles or HR access, sending reset links, revoking sessions and resetting MFA are limited to one account: the active Super Admin whose user ID is `OORO_PRIMARY_OWNER_USER_ID` (API runtime). Unset means nobody can do these. Set it before deploying. The owner cannot be deactivated or deleted, and another administrator cannot alter it; if the owner loses their authenticator, use a recovery code or the server CLI. Delete is soft; permanent deletion is refused while any record depends on the account. A new invitation never merges accounts: the owner corrects the conflicting account or invites that account explicitly, and it must then enter its current password. Client web accounts (`WebAccount`) are not managed here.
+
 **Enrolment procedure.** Enrolling needs a one-time code (24 hours) in addition to the password, so a stolen password cannot take over an account.
 
 1. First Super Admin, with server access: `node dist/reset-admin-mfa.js <email>` in `apps/api`. Verify the person first; hand the code over directly, never by email next to anything password related.
-2. Everyone else: a signed-in Super Admin verifies them, then uses "Reset MFA" (Admin users) or "MFA code" (HR access) and passes the code on directly.
+2. Everyone else: the signed-in primary owner verifies them, then uses "Reset MFA" (Team access) and passes the code on directly.
 3. Check the `ADMIN_MFA_RESET` and `ADMIN_MFA_ENROLLED` audit entries match the people you expected.
 
 **Cutover.** The migration revokes every administrator and HR session. Until they enrol, those accounts cannot sign in, so run step 1 as part of the release.

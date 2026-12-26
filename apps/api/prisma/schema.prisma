@@ -28,6 +28,9 @@ model User {
   passwordChangedAt           DateTime?
   failedLoginAttempts         Int        @default(0)
   lockedUntil                 DateTime?
+  deactivatedAt               DateTime?
+  deletedAt                   DateTime?
+  statusBeforeDeactivation    String?
   createdAt                   DateTime   @default(now())
   updatedAt                   DateTime   @updatedAt
   sessions                    Session[]
@@ -48,6 +51,10 @@ model AdminInvitation {
   revokedAt   DateTime?
   createdAt   DateTime  @default(now())
   createdById String    @db.Uuid
+  // Set only when the owner invites an existing account to take the role.
+  targetUserId   String?   @db.Uuid
+  // The account that blocked the last acceptance attempt.
+  conflictUserId String?   @db.Uuid
   createdBy   User      @relation("AdminInvitationCreator", fields: [createdById], references: [id])
 
   @@index([email, createdAt])

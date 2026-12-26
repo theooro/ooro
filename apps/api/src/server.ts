@@ -21,7 +21,8 @@ import { config } from './config.js'
 import { prisma } from './prisma.js'
 import { registerPartnerRuntime } from './partner-runtime.js'
 import { ApiError, forbidden, notFound, unauthorized } from './errors.js'
-import { requireHiringHr, authenticateDeviceOs, authenticateDisplay, hashSecret, issueTokens, randomSecret, authenticate, requireAuth, requirePermission, requireRoles, response } from './http.js'
+import { isPrimaryOwner } from './domain/account-owner.js'
+import { requireOwner, requireHiringHr, authenticateDeviceOs, authenticateDisplay, hashSecret, issueTokens, randomSecret, authenticate, requireAuth, requirePermission, requireRoles, response } from './http.js'
 import { createDisplayRecoveryCode, decryptDisplayRecoveryCode, encryptDisplayRecoveryCode } from './domain/display-recovery-code.js'
 import { assertRideTransition, stateForEvent } from './domain/ride-state.js'
 import { verifyRide } from './domain/verification.js'
@@ -131,6 +132,15 @@ const driverFrom = async (auth: { driverId?: string }) => {
 const hashOtp = (phone: string, code: string) => createHash('sha256').update(`${phone}:${code}`).digest('hex')
 const driverAuthResponse = (user: { id: string; phone: string | null; email: string | null; name: string | null }, driver: { id: string; onboardingStatus: string }, tokens: { accessToken: string; refreshToken: string }) => ({ ...tokens, user: { id: user.id, phone: user.phone, email: user.email, name: user.name, role: 'DRIVER' }, driver: { id: driver.id, onboardingStatus: driver.onboardingStatus } })
 const generatePairingCode = () => { const alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; const bytes = randomBytes(6); return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join('') }
+
+/** Driver workflows must not reopen or alter an account the owner closed. */
+/** Call first in the transaction: it locks the account until the driver change commits. */
+async function assertDriverAccountOpen(tx: Prisma.TransactionClient, userId: string) {
+  const [user] = await tx.$queryRaw<{ deactivatedAt: Date | null; role: string }[]>`SELECT "deactivatedAt", role::text AS role FROM "User" WHERE id = ${userId}::uuid FOR UPDATE`
+  if (user?.deactivatedAt) throw new ApiError('ACCOUNT_DEACTIVATED', 'This account is deactivated. The account owner must restore it first.', 409)
+  // A driver profile must not become a way to suspend or reactivate staff.
+  if (isPrimaryOwner(userId) || requiresMfa(user?.role)) throw forbidden()
+}
 
 async function getOrCreateDisplayRecoveryCode(displayId: string, rotate = false) {
   const existing = await prisma.displayRecoveryCode.findUnique({ where: { displayId } })
@@ -699,13 +709,15 @@ app.post('/api/auth/admin/mfa/step-up', async (request, reply) => {
 })
 
 app.post('/api/admin/users/:id/mfa-reset', async (request, reply) => {
-  const actor = await requireRoles(request, ['SUPER_ADMIN'])
-  const { id } = z.object({ id: z.string().uuid() }).parse(request.params)
+  const actor = await requireOwner(request)
+  const { id } = z.object({ id: z.string().uuid().transform((value) => value.toLowerCase()) }).parse(request.params)
   if (id === actor.userId) throw new ApiError('MFA_SELF_RESET', 'Another Super Admin must reset your MFA, or use a recovery code.', 409)
   const target = await prisma.user.findUnique({ where: { id }, select: { role: true } })
   if (!target || !requiresMfa(target.role)) throw notFound('Administrator not found')
+  const { reason } = z.object({ reason: z.string().trim().min(3).max(500) }).strict().parse(request.body)
   reply.header('Cache-Control', 'no-store')
-  return ok(request, { reset: true, ...(await resetAdminMfa(id, actor, request.id)) }, reply)
+  const result = await resetAdminMfa(id, actor, request.id, reason)
+  return ok(request, { reset: true, ...result }, reply)
 })
 
 // Screen control, device releases, layout publication, credentials, driver
@@ -770,6 +782,8 @@ app.post('/api/auth/refresh', async (request, reply) => {
   const session = await prisma.session.findUnique({ where: { refreshTokenHash: hashSecret(refreshToken) }, include: { user: { include: { driver: true } } } })
   if (!session || session.revokedAt || session.expiresAt <= new Date() || session.user.accountStatus !== 'ACTIVE' || (requiresMfa(session.user.role) && !session.mfaVerifiedAt)) throw new ApiError('INVALID_SESSION', 'Refresh session is invalid', 401)
   const tokens = await prisma.$transaction(async tx => {
+    // Account before session, the order deactivation uses, so the two cannot deadlock.
+    await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${session.userId}::uuid FOR SHARE`
     const claimed = await tx.session.updateMany({ where: { id: session.id, revokedAt: null, expiresAt: { gt: new Date() } }, data: { revokedAt: new Date() } })
     if (claimed.count !== 1) throw new ApiError('INVALID_SESSION', 'Refresh session is invalid', 401)
     return issueTokens(session.userId, session.user.role, session.user.driver?.id, { mfaVerifiedAt: session.mfaVerifiedAt ?? undefined }, tx)
@@ -781,7 +795,7 @@ app.post('/api/auth/logout', async (request, reply) => {
   await prisma.session.updateMany({ where: { refreshTokenHash: hashSecret(refreshToken) }, data: { revokedAt: new Date() } })
   return ok(request, { loggedOut: true }, reply)
 })
-app.get('/api/auth/session', async (request, reply) => { const auth = await requireAuth(request); return ok(request, auth, reply) })
+app.get('/api/auth/session', async (request, reply) => { const auth = await requireAuth(request); return ok(request, { ...auth, isOwner: isPrimaryOwner(auth.userId) && auth.role === 'SUPER_ADMIN' }, reply) })
 app.get('/api/auth/hr/session', async (request, reply) => { const auth = await requireHiringHr(request); return ok(request, auth, reply) })
 
 app.get('/api/drivers/me', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); return ok(request, asJson(driver), reply) })
@@ -1976,6 +1990,7 @@ app.post('/api/admin/drivers/:driverId/approval', async (request, reply) => {
     if (missing.length) throw new ApiError('ONBOARDING_INCOMPLETE', `Required verified documents missing: ${missing.join(', ')}`, 409)
   }
   const updated = await prisma.$transaction(async (tx) => {
+    await assertDriverAccountOpen(tx, driver.userId)
     const nextStatus = input.decision === 'APPROVE' ? 'APPROVED' : input.decision === 'REJECT' ? 'REJECTED' : input.decision
     transitionDriverOnboarding(driver.onboardingStatus, nextStatus as any)
     const accountStatus = input.decision === 'APPROVE' ? 'ACTIVE' : 'PENDING'
@@ -2191,8 +2206,8 @@ app.get('/api/admin/proof-of-play', async (request, reply) => {
 })
 app.get('/api/admin/earnings', async (request, reply) => { await requirePermission(request, 'finance:read'); return ok(request, asJson(await prisma.earningEntry.findMany({ orderBy: { createdAt: 'desc' }, take: 500 })), reply) })
 app.get('/api/admin/payouts', async (request, reply) => { await requirePermission(request, 'finance:read'); return ok(request, asJson(await prisma.payout.findMany({ orderBy: { createdAt: 'desc' }, take: 500 })), reply) })
-app.post('/api/admin/drivers/:driverId/restrict', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN','SUPER_ADMIN']); const { driverId } = request.params as { driverId: string }; const driver = await prisma.driver.findUnique({ where: { id: driverId } }); if (!driver) throw notFound('Driver not found'); await prisma.$transaction(async (tx) => { await tx.user.update({ where: { id: driver.userId }, data: { accountStatus: 'SUSPENDED' } }); await tx.driver.update({ where: { id: driverId }, data: { onboardingStatus: 'SUSPENDED' } }); await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_SUSPENDED', entityType: 'Driver', entityId: driverId, requestId: request.id } }) }); return ok(request, { suspended: true }, reply) })
-app.post('/api/admin/drivers/:driverId/reactivate', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN','SUPER_ADMIN']); const { driverId } = request.params as { driverId: string }; const driver = await prisma.driver.findUnique({ where: { id: driverId } }); if (!driver) throw notFound('Driver not found'); transitionDriverOnboarding(driver.onboardingStatus, 'APPROVED'); await prisma.$transaction(async (tx) => { await tx.user.update({ where: { id: driver.userId }, data: { accountStatus: 'ACTIVE' } }); await tx.driver.update({ where: { id: driverId }, data: { onboardingStatus: 'APPROVED' } }); await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_REACTIVATED', entityType: 'Driver', entityId: driverId, requestId: request.id } }) }); return ok(request, { reactivated: true }, reply) })
+app.post('/api/admin/drivers/:driverId/restrict', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN','SUPER_ADMIN']); const { driverId } = request.params as { driverId: string }; const driver = await prisma.driver.findUnique({ where: { id: driverId } }); if (!driver) throw notFound('Driver not found'); await prisma.$transaction(async (tx) => { await assertDriverAccountOpen(tx, driver.userId); await tx.user.update({ where: { id: driver.userId }, data: { accountStatus: 'SUSPENDED' } }); await tx.driver.update({ where: { id: driverId }, data: { onboardingStatus: 'SUSPENDED' } }); await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_SUSPENDED', entityType: 'Driver', entityId: driverId, requestId: request.id } }) }); return ok(request, { suspended: true }, reply) })
+app.post('/api/admin/drivers/:driverId/reactivate', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN','SUPER_ADMIN']); const { driverId } = request.params as { driverId: string }; const driver = await prisma.driver.findUnique({ where: { id: driverId } }); if (!driver) throw notFound('Driver not found'); transitionDriverOnboarding(driver.onboardingStatus, 'APPROVED'); await prisma.$transaction(async (tx) => { await assertDriverAccountOpen(tx, driver.userId); await tx.user.update({ where: { id: driver.userId }, data: { accountStatus: 'ACTIVE' } }); await tx.driver.update({ where: { id: driverId }, data: { onboardingStatus: 'APPROVED' } }); await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_REACTIVATED', entityType: 'Driver', entityId: driverId, requestId: request.id } }) }); return ok(request, { reactivated: true }, reply) })
 app.get('/api/admin/displays/:displayId/sponsor-slot', async (request, reply) => {
   await requireRoles(request, ['ADMIN', 'SUPER_ADMIN'])
   const { displayId } = request.params as { displayId: string }

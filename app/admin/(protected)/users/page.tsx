@@ -9,7 +9,7 @@ export default async function Page() {
   try {
     const admin = await getAuthenticatedAdmin({ refreshSession: false });
     if (!canAdmin(admin.role, "admin-users:manage")) redirect("/unauthorized");
-    return <AdminUsersPage actorId={admin.userId} />;
+    return <AdminUsersPage actorId={admin.userId} isOwner={admin.isOwner} />;
   } catch (error) {
     if (error instanceof AdminAuthError && error.status === 401) redirect("/admin/login");
     if (error instanceof AdminAuthError && error.status === 403) redirect("/unauthorized");

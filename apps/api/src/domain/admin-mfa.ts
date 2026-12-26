@@ -157,7 +157,7 @@ export async function stepUpMfa(userId: string, role: string, sessionId: string,
  * Removes the second factor and every session, then returns the one-time code the
  * account owner needs to enrol again. Also how a new administrator is approved.
  */
-export async function resetAdminMfa(userId: string, actor: { userId: string | null; role: string }, requestId: string) {
+export async function resetAdminMfa(userId: string, actor: { userId: string | null; role: string }, requestId: string, reason?: string) {
   const enrollmentCode = base32Encode(randomBytes(10)).slice(0, 16)
   const expiresAt = new Date(Date.now() + enrollmentSeconds * 1000)
   await prisma.$transaction([
@@ -168,7 +168,7 @@ export async function resetAdminMfa(userId: string, actor: { userId: string | nu
     prisma.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } }),
     prisma.adminMfaEnrollment.deleteMany({ where: { userId } }),
     prisma.adminMfaEnrollment.create({ data: { userId, codeHash: recoveryHash(enrollmentCode), expiresAt } }),
-    prisma.auditLog.create({ data: { actorId: actor.userId, actorRole: actor.role, action: 'ADMIN_MFA_RESET', entityType: 'User', entityId: userId, after: { enrollmentExpiresAt: expiresAt.toISOString() }, requestId } }),
+    prisma.auditLog.create({ data: { actorId: actor.userId, actorRole: actor.role, action: 'ADMIN_MFA_RESET', entityType: 'User', entityId: userId, after: { enrollmentExpiresAt: expiresAt.toISOString(), ...(reason ? { reason } : {}) }, requestId } }),
   ])
   return { enrollmentCode, expiresAt }
 }

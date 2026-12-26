@@ -19,6 +19,7 @@ test('Phase 2: Super Admin directory, invitation, lifecycle and immediately revo
   })
   }
   const primary = await make('SUPER_ADMIN')
+  process.env.OORO_PRIMARY_OWNER_USER_ID = primary.id
   const secondary = await make('SUPER_ADMIN')
   const finance = await make('FINANCE')
   const support = await make('SUPPORT')
@@ -117,14 +118,14 @@ test('Phase 2: Super Admin directory, invitation, lifecycle and immediately revo
 
   // Never disable the final active Super Admin.
   const stopSecondary = await app.inject({ method: 'PATCH', url: `/api/admin/users/${secondary.id}`,
-    headers: auth(adminToken), payload: { accountStatus: 'SUSPENDED' } })
+    headers: auth(adminToken), payload: { accountStatus: 'SUSPENDED', reason: 'Test suspension' } })
   assert.equal(stopSecondary.statusCode, 200, stopSecondary.body)
   const stopPrimary = await app.inject({ method: 'PATCH', url: `/api/admin/users/${primary.id}`,
-    headers: auth(adminToken), payload: { accountStatus: 'SUSPENDED' } })
+    headers: auth(adminToken), payload: { accountStatus: 'SUSPENDED', reason: 'Test suspension' } })
   assert.equal(stopPrimary.statusCode, 403)
 
   // Revoking sessions invalidates an already-issued admin access token.
-  const revoke = await app.inject({ method: 'POST', url: `/api/admin/users/${finance.id}/revoke-sessions`, headers: auth(adminToken) })
+  const revoke = await app.inject({ method: 'POST', url: `/api/admin/users/${finance.id}/revoke-sessions`, headers: auth(adminToken), payload: { reason: 'Test revoke' } })
   assert.equal(revoke.statusCode, 200, revoke.body)
   assert.equal((await app.inject({ method: 'GET', url: '/api/auth/session', headers: auth(financeToken) })).statusCode, 401)
 

@@ -6,7 +6,7 @@ import { SESSION_COOKIE } from "@/lib/auth/session";
 import { canAdmin, type AdminPermission } from "@/apps/api/src/domain/admin-auth";
 
 type TokenSet = { accessToken: string; refreshToken: string };
-type BackendAuth = { userId: string; role: string; driverId?: string };
+type BackendAuth = { userId: string; role: string; driverId?: string; isOwner?: boolean };
 
 export class AdminAuthError extends Error {
   constructor(public readonly code: "ADMIN_AUTH_REQUIRED" | "ADMIN_ACCESS_DENIED" | "SESSION_EXPIRED" | "ADMIN_BACKEND_UNAVAILABLE", public readonly status: 401 | 403 | 502) { super(code); }
@@ -101,7 +101,7 @@ export async function getAuthenticatedAdmin({ refreshSession = true } = {}) {
     current = await refresh(current); auth = await backendAuth("/api/auth/session", current.accessToken);
   }
   if (!["ADMIN", "SUPER_ADMIN", "OPERATIONS", "SUPPORT", "FINANCE"].includes(auth.role)) throw new AdminAuthError("ADMIN_ACCESS_DENIED", 403);
-  return { accessToken: current.accessToken, role: auth.role, userId: auth.userId };
+  return { accessToken: current.accessToken, role: auth.role, userId: auth.userId, isOwner: auth.isOwner === true };
 }
 
 export async function getAuthenticatedHiringHr({ refreshSession = true } = {}) {
