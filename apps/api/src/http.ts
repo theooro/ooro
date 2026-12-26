@@ -13,7 +13,10 @@ export type AuthContext = { userId: string; role: string; driverId?: string; dis
 export const hashSecret = (value: string) => createHash('sha256').update(value).digest('hex')
 export const randomSecret = (bytes = 32) => randomBytes(bytes).toString('hex')
 
-export async function issueTokens(userId: string, role: string, driverId?: string, sessionMeta?: { userAgent?: string; ipAddress?: string; mfaVerifiedAt?: Date }, database: Pick<Prisma.TransactionClient, "session"> = prisma) {
+export async function issueTokens(userId: string, role: string, driverId?: string, sessionMeta?: { userAgent?: string; ipAddress?: string; mfaVerifiedAt?: Date }, database: Pick<Prisma.TransactionClient, "session" | "user"> = prisma) {
+  // A newer release closes accounts with these statuses; every sign-in path ends here.
+  const account = await database.user.findUnique({ where: { id: userId }, select: { accountStatus: true } })
+  if (account?.accountStatus === 'DEACTIVATED' || account?.accountStatus === 'DELETED') throw forbidden('This account is closed')
   const refreshToken = randomSecret()
   const session = await database.session.create({ data: { userId, refreshTokenHash: hashSecret(refreshToken), expiresAt: new Date(Date.now() + config.refreshTtlSeconds * 1000), userAgent: sessionMeta?.userAgent?.slice(0, 512), ipAddress: sessionMeta?.ipAddress?.slice(0, 64), mfaVerifiedAt: sessionMeta?.mfaVerifiedAt } })
   const accessToken = await new SignJWT({ role, ...(driverId ? { driverId } : {}), sid: session.id })
