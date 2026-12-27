@@ -66,6 +66,7 @@ async function publishJob(admin: Session, id: string, search: string) {
   const started = Date.now()
   const reply = await admin('web publish', `/api/admin/campaigns/${id}/publish-jobs`, { body: { search } })
   check(reply.ok, `publish job refused: ${reply.status} ${reply.code}`)
+  if (!reply.ok) return { seconds: null, screens: 0, refused: 0 }
   for (let attempt = 0; attempt < 600; attempt++) {
     const job = (await admin('web publish poll', `/api/admin/campaigns/${id}/publish-jobs`)).data as unknown as { status: string; total: number; refused: unknown[] } | undefined
     if (job?.status === 'DONE') return { seconds: (Date.now() - started) / 1000, screens: job.total, refused: job.refused.length }
@@ -134,7 +135,7 @@ export async function publishing(run: string, admin: Session, screens: Screen[])
   for (const size of [100, 500, 1000].filter(size => size <= screens.length)) {
     const campaign = await draftCampaign(admin, run, `group${size}`)
     check(await activate(admin, campaign.id, screens[0]!.id), 'group campaign not activated')
-    const job = await publishJob(admin, campaign.id, `Load ${run} ${size === 1000 ? '[all]' : size === 500 ? '[g500]' : '[g100]'}`)
+    const job = await publishJob(admin, campaign.id, `${size === 1000 ? 'all' : size === 500 ? 'g500' : 'g100'}-${run}`)
     const stored = await prisma.displayCampaignAssignment.count({ where: { campaignId: campaign.id, active: true } })
     check(stored === Math.min(size, screens.length), `publish to ${size} assigned ${stored}`)
     outcome[`publish${size}`] = { ...job, assigned: stored, sampleManifestSeconds: await reaches(screens.slice(0, size).filter((_, index) => index % Math.ceil(size / 50) === 0), campaign.id, true) }
@@ -146,7 +147,7 @@ export async function publishing(run: string, admin: Session, screens: Screen[])
   const many = await Promise.all(Array.from({ length: 5 }, (_, index) => draftCampaign(admin, run, `concurrent${index}`)))
   for (const campaign of many) check(await activate(admin, campaign.id, screens[0]!.id), 'concurrent campaign not activated')
   const started = Date.now()
-  const jobs = await Promise.all(many.map(campaign => publishJob(admin, campaign.id, `Load ${run} [all]`)))
+  const jobs = await Promise.all(many.map(campaign => publishJob(admin, campaign.id, `all-${run}`)))
   const assigned = await prisma.displayCampaignAssignment.count({ where: { campaignId: { in: many.map(campaign => campaign.id) }, active: true } })
   check(assigned === 5 * screens.length, `concurrent publishing assigned ${assigned} of ${5 * screens.length}`)
   outcome.concurrent = { campaigns: 5, seconds: (Date.now() - started) / 1000, assigned, refused: jobs.reduce((sum, job) => sum + job.refused, 0) }

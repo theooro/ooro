@@ -33,7 +33,7 @@ export async function seedDriver(email: string) {
 export async function seedFleet(run: string, size: number) {
   campaigns = await Promise.all(Array.from({ length: ITEMS }, (_, index) => makeCampaign(run, `base${index}`)))
   // The name carries the groups a publish can select with one search: every screen is in "all".
-  const screens: Screen[] = Array.from({ length: size }, (_, index) => ({ id: randomUUID(), token: `load-${run}-${index}`, name: `Load ${run} ${index < 100 ? '[g100] ' : ''}${index < 500 ? '[g500] ' : ''}[all] ${String(index).padStart(5, '0')}`, pending: [], offline: false, uploading: false, failures: 0, synced: true }))
+  const screens: Screen[] = Array.from({ length: size }, (_, index) => ({ id: randomUUID(), token: `load-${run}-${index}`, name: `Load ${String(index).padStart(5, '0')}${index < 100 ? ` g100-${run}` : ''}${index < 500 ? ` g500-${run}` : ''} all-${run}`, pending: [], offline: false, uploading: false, failures: 0, synced: true }))
   await prisma.display.createMany({ data: screens.map((screen, index) => ({ id: screen.id, deviceId: `load-${run}-${index}`, name: screen.name, deviceTokenHash: hashSecret(screen.token), state: 'ONLINE', pairingStatus: 'PAIRED', supportsDeliveryQuota: true })) })
   await prisma.displayCampaignAssignment.createMany({ data: screens.flatMap(screen => campaigns.map(item => ({ campaignId: item.id, displayId: screen.id, offlinePlaysAuthorized: null, unlimitedOfflineAuthorized: true }))) })
   const drivers: Driver[] = []
