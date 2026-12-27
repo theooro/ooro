@@ -53,6 +53,9 @@ export async function money(run: string, rides: number, walletScreens: number, r
   check((await setStatus(admin, campaign.id, 'APPROVED')).ok, 'campaign not approved')
 
   // ---- rides: each driver has a vehicle and screen; expected earnings are computed from what is sent
+  // Synthetic rates, agreed and approved for this run only: base per ride and an incentive per minute.
+  const author = await prisma.user.create({ data: { role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
+  const plan = await prisma.compensationPlan.create({ data: { name: `Load ${run}`, createdBy: author.id, approvedBy: author.id, approvedAt: new Date(), rules: { basePaise: 800, baseBasis: 'RIDE', minDutyMinutes: 0, maxBasePerDay: 1, ridePaise: 0, adPerMinutePaise: 100, compensateCachedPlays: false } } })
   const drivers: Array<{ id: string; userId: string; token: string; device: string; display: string; expected: bigint; rideId: string; completion: string; events: object[] }> = []
   for (let index = 0; index < rides; index++) {
     const driver = await seedDriver(`load-${run}-ride${index}@example.test`)
@@ -60,6 +63,7 @@ export async function money(run: string, rides: number, walletScreens: number, r
     const token = `ride-${run}-${index}`
     const display = await prisma.display.create({ data: { deviceId: token, name: `Ride ${run} ${index}`, deviceTokenHash: hashSecret(token), vehicleId: vehicle.id, state: 'ONLINE', pairingStatus: 'PAIRED', supportsDeliveryQuota: true, lastHeartbeatAt: new Date() } })
     await prisma.displayHeartbeat.create({ data: { displayId: display.id, occurredAt: new Date(Date.now() + 600_000) } })
+    await prisma.driverCompensation.create({ data: { driverId: driver.id, planId: plan.id, effectiveFrom: new Date(Date.now() - 86_400_000), createdBy: author.id } })
     drivers.push({ ...driver, token: driver.token, device: token, display: display.id, expected: 0n, rideId: '', completion: randomUUID(), events: [] as object[] })
   }
   check((await setScreens(admin, campaign.id, { addScreenIds: drivers.map(driver => driver.display) })).ok, 'ride screens not assigned')
@@ -78,10 +82,14 @@ export async function money(run: string, rides: number, walletScreens: number, r
     const eligible = Array.from({ length: full }, () => proof(DURATION))
     const inflated = proof(1_000_000)
     driver.events = [...eligible, inflated, proof(3), proof(DURATION, { playbackCompleted: false }), proof(DURATION, { slot: 'SPONSORED' }), proof(DURATION, { campaignId: undefined, creativeId: undefined, deliveryGrantId: undefined, deliveryQuotaRevision: undefined })]
+    // Every tenth ride plays no advertising at all and must still be paid its base.
+    const silent = index % 10 === 9
+    if (silent) driver.events = []
     // 800 paise a ride and 100 a whole minute of eligible playback; the inflated play counts as one full play.
-    driver.expected = 800n + BigInt(Math.floor((full + 1) * DURATION / 60)) * 100n
+    driver.expected = 800n + (silent ? 0n : BigInt(Math.floor((full + 1) * DURATION / 60)) * 100n)
     // As the player does: a busy or failed upload is sent again until the server answers for it.
     const upload = async () => {
+      if (silent) return
       for (let attempt = 0; attempt < 60; attempt++) {
         if ((await call('proofs', '/api/device/proof-of-play', driver.device, { body: { events: driver.events } })).ok) return
         await sleep(1000 + Math.random() * 2000)
@@ -109,7 +117,7 @@ export async function money(run: string, rides: number, walletScreens: number, r
   // What the app does after a failure: send the completion again.
   await inBatches(drivers, 10, complete)
   const entries = await prisma.earningEntry.findMany({ where: { driverId: { in: drivers.map(driver => driver.id) } } })
-  const wrong = drivers.filter(driver => { const own = entries.filter(entry => entry.driverId === driver.id); return own.length !== 1 || own[0]!.amountMinor !== driver.expected })
+  const wrong = drivers.filter(driver => { const own = entries.filter(entry => entry.driverId === driver.id); return own.length !== (driver.expected > 800n ? 2 : 1) || own.reduce((sum, entry) => sum + entry.amountMinor, 0n) !== driver.expected })
   check(!wrong.length, `${wrong.length} drivers with wrong earnings, e.g. expected ${wrong[0]?.expected} got ${entries.filter(entry => entry.driverId === wrong[0]?.id).map(entry => entry.amountMinor)}`)
   outcome.earnings = { rides: drivers.length, restartedDuringCompletion: restart, entries: entries.length, expectedPaise: String(drivers.reduce((sum, driver) => sum + driver.expected, 0n)), storedPaise: String(entries.reduce((sum, entry) => sum + entry.amountMinor, 0n)) }
 

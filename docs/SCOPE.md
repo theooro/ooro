@@ -104,7 +104,7 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 | Duty sessions and duty location | Implemented, not verified | |
 | Ride detection | Partially implemented | Opt-in notification reading only; needs privacy review. No manual start, stop or platform choice |
 | Trip capture | Partially implemented | Per-ride capture API is not used by the app |
-| Earnings and payouts | Partially implemented | Balances and history shown; staff verify and approve through the API; no admin screen or dispute flow |
+| Earnings and payouts | Partially implemented | Plan-based pay, Finance verification, manual payouts and reconciliation in OORO Control; no dispute flow, no money transfer; rates and policies await approval |
 | Brightness request | Implemented, not verified on a device or panel | Needs a screen shift and a calibrated `dim-floor-N` tag |
 | Emergency assistance | Not implemented | No SOS or direct emergency call |
 | Road-rage and accident assistance | Not implemented | |

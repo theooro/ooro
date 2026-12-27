@@ -314,17 +314,46 @@ For admin 5xx errors, run `node scripts/diagnose-super-admin.mjs` in both the we
 
 ## Money, delivery authorization and history
 
-- **Authorization windows.** Triggers record in `DeliveryAuthorization` when each screen was delivering each campaign. A proof counts only if playback started inside a window and within the upload age limit. Refused proofs are stored as `REJECTED` with a reason.
-- **Campaign billing.** Fixed-price. `CampaignLedgerEntry` is append-only; with an agreed amount set, delivery waits until it has been received. No per-play charges. Radius bookings keep their own prepaid wallet.
-- **Earnings.** `PENDING`, `VERIFIED`, `AVAILABLE`, or `REVERSED`. Payouts go `REQUESTED`, `UNDER_REVIEW`, `PROCESSING`, `COMPLETED`, or `REJECTED`, `FAILED`, `REVERSED`. Finance moves each step under `/api/admin/earnings`, `/api/admin/payout-methods` and `/api/admin/payouts`; there is no admin screen for these yet, and nothing transfers money.
-- **History.** `scripts/retention.mts` totals, archives, verifies and restores. It never deletes proofs or financial rows.
+### Driver pay
+
+Pay follows a `CompensationPlan` agreed with the driver: Finance drafts it, a Super Admin approves it, and it is assigned with a start date. **No rate is built in; without an assigned plan nothing accrues.**
+
+| Entry | Created when | Needs playback |
+| --- | --- | --- |
+| `BASE_COMPENSATION` | a duty session ends (of at least the plan's length, up to its daily limit) or a ride completes, as the plan says | No |
+| `RIDE_EARNING` | a ride completes | No |
+| `AD_INCENTIVE` | a ride completes with verified playback | Yes |
+| `OORO_FUNDED_INCENTIVE` | cached playback after an advertiser's cutoff, only if the plan allows it; never billed | Yes |
+| `BONUS`, `ADJUSTMENT` | entered by Finance with a reason and a reference used once | No |
+
+Entries go `PENDING`, `VERIFIED`, `AVAILABLE`, or `REVERSED`. Payouts go `REQUESTED`, `UNDER_REVIEW`, `PROCESSING`, `COMPLETED`, or `REJECTED`, `FAILED`, `REVERSED`. OORO Control's Finance page drives every step; each change needs a fresh authenticator code. **Nothing transfers money.** "Calculate pay" accrues finished work of the last 90 days that was missed, and is safe to repeat.
+
+### Delivery authorization
+
+Triggers record in `DeliveryAuthorization` when each screen was delivering each campaign, with the campaign's dates as they then stood. A proof is judged by when playback started:
+
+- inside a window: `VALID`, however late it arrives, up to `OORO_PROOF_MAX_AGE_DAYS`;
+- within the 15-minute lease after a cutoff, by a screen that had not acknowledged a sync since: `AUTHORIZATION_ENDED`. Not billed to the advertiser; the driver's incentive can be OORO funded;
+- after the lease, or after the screen heard of the change: `AUTHORIZATION_EXPIRED`;
+- otherwise: `NOT_AUTHORIZED_AT_PLAYBACK`.
+
+The time comes from the screen's clock, so a screen with a wrong clock has its plays misjudged.
+
+### Campaign billing
+
+Fixed price. `CampaignLedgerEntry` is append-only; with an agreed amount set, delivery waits until it has been received. No per-play charges. Radius bookings keep their own prepaid wallet.
+
+### Proof history
+
+`scripts/retention.mts` `archive` totals, compresses, uploads to the private archive bucket and checks each day older than `OORO_PROOF_RETENTION_DAYS`. `prune` removes archived playback events (`OORO_PRUNE_PLAYBACK_EVENTS`) and proofs (`OORO_PRUNE_PROOFS`); both are **off by default**. A removed proof stays counted in `ProofRollup`, which every all-time report adds in, and recognised by `ArchivedProofKey`, so a resend is never stored or billed again. Proofs behind an unpaid incentive are kept. `reconcile` checks the three counts agree; `restore <day>` puts rows back. Earnings, ledgers and audit logs are never removed. Latest-play columns show only proofs still held.
 
 ### Deploying these changes
 
 1. Back up the database. Stop the old API.
 2. Check there is no duplicate ride earning: `SELECT "rideId" FROM "EarningEntry" WHERE type = 'AD_EARNING' AND "rideId" IS NOT NULL GROUP BY 1 HAVING count(*) > 1;`
 3. Set `OORO_PAYOUT_DATA_KEY`. Keep it: losing it makes stored payout details unreadable.
-4. Run `prisma migrate deploy` (migrations `20261231090900` to `20261231091200`), then deploy the API and web together.
-5. Drivers must add payout methods again: older ones kept only a hash.
+4. Run `prisma migrate deploy` (migrations `20261231090900` to `20261231091400`), then deploy the API and web together.
+5. In Finance, draft, approve and assign compensation plans. **Until then rides earn nothing**; use "Calculate pay" afterwards for work already done.
+6. Drivers must add payout methods again: older ones kept only a hash.
 
 Windows are backfilled for what is delivering at migration time. A queued play for a campaign already paused or removed by then will be refused.
