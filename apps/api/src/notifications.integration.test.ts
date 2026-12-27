@@ -39,6 +39,16 @@ test('alerts are raised once, separated by audience, updated, resolved and marke
   await sweepNotifications(db, { now })
   assert.deepEqual((await outage()).map(item => item.resolvedAt), [null])
 
+  // A campaign activated long ago is announced when its start date arrives.
+  await db.notification.deleteMany({ where: { campaignId: campaign.id, type: 'CAMPAIGN_LIVE' } })
+  await db.$executeRaw`UPDATE "Campaign" SET "updatedAt" = ${new Date(now.getTime() - 30 * 86_400_000)}, "startsAt" = ${new Date(now.getTime() - 60_000)} WHERE id = ${campaign.id}::uuid`
+  await sweepNotifications(db, { now })
+  assert.ok((await mine('CLIENT')).includes('CAMPAIGN_LIVE'))
+  // The review reminder closes once the creative is handled.
+  await db.creative.updateMany({ where: { campaignId: campaign.id }, data: { status: 'APPROVED' } })
+  await sweepNotifications(db, { now })
+  assert.ok((await db.notification.findFirstOrThrow({ where: { campaignId: campaign.id, type: 'CREATIVE_SUBMITTED' } })).resolvedAt)
+
   const client = { audience: 'CLIENT', campaign: { userId } }
   const [first, second] = [randomUUID(), randomUUID()]
   assert.equal((await listNotifications(db, first, client)).unread, 3)

@@ -41,7 +41,7 @@ function screens(campaign: string | 'ALL_ACTIVE', now: Date) {
         WHEN beat."storageTotal" > 0 AND beat."storageFree" * 10 < beat."storageTotal" THEN 'LOW_STORAGE'
         WHEN c."radiusKm" IS NOT NULL AND (d."lastLocationAt" IS NULL OR d."lastLocationAt" < ${since(600)}) THEN 'GPS_STALE'
         WHEN sync.status IN (${Prisma.join(PENDING)}) THEN 'SYNC_PENDING'
-        WHEN c.status <> 'ACTIVE' THEN 'READY'
+        WHEN c.status <> 'ACTIVE' OR c."startsAt" > ${now} OR c."endsAt" <= ${now} THEN 'READY'
         WHEN proof."playbackStartedAt" >= ${since(3600)} THEN 'DELIVERING'
         ELSE 'NO_RECENT_PLAY'
       END AS state
@@ -54,7 +54,7 @@ function screens(campaign: string | 'ALL_ACTIVE', now: Date) {
     LEFT JOIN LATERAL (SELECT "playbackStartedAt" FROM "ProofOfPlay" WHERE "displayId" = d.id AND "campaignId" = c.id::text AND status = 'VALID' ORDER BY "playbackStartedAt" DESC LIMIT 1) proof ON TRUE
     LEFT JOIN LATERAL (SELECT count(*)::int AS count FROM "PlaybackEvent" WHERE "displayId" = d.id AND "campaignId" = c.id::text AND "eventType" = 'PLAY_FAILED' AND "occurredAt" >= ${since(3600)}) failed ON TRUE
     LEFT JOIN LATERAL (SELECT "storageFree", "storageTotal" FROM "DisplayHeartbeat" WHERE "displayId" = d.id ORDER BY "receivedAt" DESC LIMIT 1) beat ON TRUE
-    WHERE a.active AND ${campaign === 'ALL_ACTIVE' ? Prisma.sql`c.status = 'ACTIVE'` : Prisma.sql`a."campaignId" = ${campaign}::uuid`}`
+    WHERE a.active AND ${campaign === 'ALL_ACTIVE' ? Prisma.sql`c.status = 'ACTIVE' AND (c."startsAt" IS NULL OR c."startsAt" <= ${now}) AND (c."endsAt" IS NULL OR c."endsAt" > ${now})` : Prisma.sql`a."campaignId" = ${campaign}::uuid`}`
 }
 
 const stateFilter = (state?: DeliveryState | 'PROBLEMS') => state === 'PROBLEMS' ? Prisma.sql`WHERE s.state IN (${Prisma.join(PROBLEM_STATES)})` : state ? Prisma.sql`WHERE s.state = ${state}` : Prisma.empty
@@ -79,12 +79,16 @@ export async function retryDelivery(db: PrismaClient, campaignId: string, target
   const chosen = target.displayIds?.length
     ? Prisma.sql`WHERE s."displayId" IN (${Prisma.join(target.displayIds.map(id => Prisma.sql`${id}::uuid`))})`
     : stateFilter(target.state ?? 'PROBLEMS')
-  return db.$executeRaw(Prisma.sql`
+  const insert = Prisma.sql`
     INSERT INTO "DisplayCommand" (id, "displayId", "commandType", payload, "createdAt")
     SELECT gen_random_uuid(), s."displayId", 'SYNC_MANIFEST', jsonb_build_object('campaignId', ${campaignId}::text, 'reason', 'OPERATOR_RETRY'), ${now}
     FROM (${screens(campaignId, now)}) s ${chosen}
       AND s.state <> 'NOT_ELIGIBLE'
-      AND NOT EXISTS (SELECT 1 FROM "DisplayCommand" p WHERE p."displayId" = s."displayId" AND p."commandType" IN (${Prisma.join(SYNC_TYPES)}) AND p.status IN (${Prisma.join(PENDING)}) AND (p."expiresAt" IS NULL OR p."expiresAt" > ${now}))`)
+      AND NOT EXISTS (SELECT 1 FROM "DisplayCommand" p WHERE p."displayId" = s."displayId" AND p."commandType" IN (${Prisma.join(SYNC_TYPES)}) AND p.status IN (${Prisma.join(PENDING)}) AND (p."expiresAt" IS NULL OR p."expiresAt" > ${now}))`
+  return db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('campaign-delivery-retry'))`
+    return tx.$executeRaw(insert)
+  })
 }
 
 /** Screen counts by delivery state for every active campaign, in one query. */
