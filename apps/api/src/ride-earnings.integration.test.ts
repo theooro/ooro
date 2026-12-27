@@ -95,3 +95,14 @@ test('a completed ride pays its base when no advertising could play at all', { s
   await fixture.send('RIDE_COMPLETED')
   assert.deepEqual((await fixture.earnings()).map(entry => [entry.type, entry.amountMinor]), [['BASE_COMPENSATION', 800n]])
 })
+
+test('ending a duty session records the base its plan agreed', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  const driver = await prisma.dutySession.findFirstOrThrow({ orderBy: { createdAt: 'desc' }, include: { driver: true } })
+  await prisma.compensationPlan.updateMany({ where: { id: { in: (await prisma.driverCompensation.findMany({ where: { driverId: driver.driverId } })).map(item => item.planId) } }, data: { rules: { basePaise: 500, baseBasis: 'DUTY_SESSION', minDutyMinutes: 0, maxBasePerDay: 1, ridePaise: 0, adPerMinutePaise: 0, compensateCachedPlays: false } } })
+  const bearer = (await issueTokens(driver.driver.userId, 'DRIVER', driver.driverId)).accessToken
+  const stop = () => app.inject({ method: 'POST', url: `/api/driver/duty-sessions/${driver.id}/stop`, headers: { authorization: `Bearer ${bearer}` }, payload: { idempotencyKey: randomUUID() } })
+  assert.equal((await stop()).statusCode, 200)
+  assert.equal((await stop()).statusCode, 200)
+  assert.deepEqual((await fixture.earnings()).map(entry => [entry.type, entry.amountMinor]), [['BASE_COMPENSATION', 500n]])
+})

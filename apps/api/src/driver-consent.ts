@@ -1,3 +1,4 @@
+import { accrueDuty } from './domain/compensation.js'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { prisma } from './prisma.js'
@@ -28,7 +29,10 @@ async function withdraw(id: string, chosen: ConsentPurpose, language: ConsentLoc
       const event = await tx.driverConsentEvent.create({ data: { driverId: id, purpose: chosen, version: agreed.version, locale: agreed.locale, contentHash: agreed.contentHash, action: 'WITHDRAWN', source: via.source } })
       await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_CONSENT_WITHDRAWN', entityType: 'DriverConsentEvent', entityId: event.id, after: { purpose: chosen, version: agreed.version, driverId: id, ...via }, requestId } })
     }
+    const open = await tx.dutySession.findMany({ where: { driverId: id, status: 'ACTIVE' }, select: { id: true } })
     await tx.dutySession.updateMany({ where: { driverId: id, status: 'ACTIVE' }, data: { status: 'ENDED', endedAt: new Date(), endReason: 'CONSENT_WITHDRAWN' } })
+    // Duty already worked is still paid.
+    for (const session of open) await accrueDuty(tx, session.id)
     await endDriverShifts(tx, id, { userId: auth.userId, role: auth.role }, requestId)
     return effective
   })
