@@ -45,7 +45,7 @@ export async function money(run: string, rides: number, walletScreens: number, r
   check((await money({ action: 'AGREE', reference: 'AGREE', amountRupees: '10000.01' })).ok, 'agreed amount not recorded')
   for (const [index, amountRupees] of ['2500.00', '2500.00', '5000.01'].entries()) await Promise.all([1, 2, 3].map(() => money({ reference: `CON-${run}-${index}`, amountRupees })))
   check(!(await money({ reference: `CON-${run}-over`, amountRupees: '0.01' }, [409, 422])).ok, 'money beyond the agreed amount was accepted')
-  const account = (await admin<{ data: { fundingStatus: string; paidPaise: string; outstandingPaise: string } }>('web read', `/api/admin/campaigns/${contract.id}/payment`, { method: 'GET' })).data?.data
+  const account = ((await admin('web read', `/api/admin/campaigns/${contract.id}/payment`, { method: 'GET' })).body as { data?: { fundingStatus: string; paidPaise: string; outstandingPaise: string } } | undefined)?.data
   check(account?.fundingStatus === 'PAID' && account.paidPaise === '1000001' && account.outstandingPaise === '0', `contract account ${JSON.stringify(account)}`)
 
   // ---- approval and assignment
