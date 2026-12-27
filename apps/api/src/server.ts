@@ -781,11 +781,13 @@ app.post('/api/admin/users/:id/mfa-reset', async (request, reply) => {
 // Screen control, device releases, layout publication, credentials, driver
 // identity and payout decisions, and administrator accounts need a second-factor
 // check from the last ten minutes. admin-mfa.integration.test.ts classifies every write.
-const sensitiveRoute = /^\/api\/(admin\/(users|hiring\/hr-access|displays|deviceos|drivers|documents|network|v1\/(brightness|access|radius|location-grants)|partners(?!\/(submissions|webhooks))|layout-studio\/:layoutId\/(assign|publish|rollback|archive))(\/|$)|displays\/(pairing-code$|:displayId\/recovery-code\/))/
+const sensitiveRoute = /^\/api\/(admin\/(earnings|payout-methods|payouts|users|hiring\/hr-access|displays|deviceos|drivers|documents|network|v1\/(brightness|access|radius|location-grants)|partners(?!\/(submissions|webhooks))|layout-studio\/:layoutId\/(assign|publish|rollback|archive))(\/|$)|displays\/(pairing-code$|:displayId\/recovery-code\/))/
 app.addHook('preHandler', async (request) => {
   const url = request.routeOptions.url ?? ''
   const deletesApplicant = request.method === 'DELETE' && url === '/api/hr/applications/:id'
-  if (['GET', 'HEAD', 'OPTIONS'].includes(request.method) || (!sensitiveRoute.test(url) && !deletesApplicant)) return
+  // Reading payout account details is as sensitive as deciding a payout.
+  const revealsPayout = url === '/api/admin/payout-methods/:id/value'
+  if (!revealsPayout && (['GET', 'HEAD', 'OPTIONS'].includes(request.method) || (!sensitiveRoute.test(url) && !deletesApplicant))) return
   const auth = await authenticate(request).catch(() => null) // the route itself rejects anonymous callers
   if (!auth?.sessionId || !requiresMfa(auth.role)) return
   const session = await prisma.session.findFirst({ where: { id: auth.sessionId }, select: { mfaVerifiedAt: true } })

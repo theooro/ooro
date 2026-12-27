@@ -129,7 +129,7 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   const screen = fleet[0]!;
   const item = (await manifest(screen)).items.find(entry => entry.campaignId === a)!;
   const revision = (await prisma.displayCampaignAssignment.findUniqueOrThrow({ where: { displayId_campaignId: { displayId: screen.id, campaignId: a } } })).offlineQuotaRevision;
-  const proof = { eventId: id(), campaignId: a, creativeId: item.creativeId, assetId: item.assetId, scheduleItemId: item.id, deliveryGrantId: `${a}:${screen.id}`, deliveryQuotaRevision: revision, startedAt: new Date(Date.now() - 10_000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 10, actualDuration: 10, playbackCompleted: true };
+  const proof = { eventId: id(), campaignId: a, creativeId: item.creativeId, assetId: item.assetId, scheduleItemId: item.id, deliveryGrantId: `${a}:${screen.id}`, deliveryQuotaRevision: revision, startedAt: new Date().toISOString(), endedAt: new Date(Date.now() + 10_000).toISOString(), expectedDuration: 10, actualDuration: 10, playbackCompleted: true };
   for (let attempt = 0; attempt < 2; attempt++) await data(await admin.request.post(`${api}/api/device/proof-of-play`, { headers: { authorization: `Bearer ${screen.token}` }, data: { events: [proof] } }));
   const after = await delivery();
   expect(after.summary.verifiedPlays).toBe(1);

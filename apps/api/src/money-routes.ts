@@ -52,9 +52,9 @@ export function registerMoneyRoutes(app: FastifyInstance) {
     const input = z.object({ to: z.enum(PAYOUT_TARGETS), reference: z.string().max(120).optional(), reason }).parse(request.body ?? {})
     return reply.send(response(request, asJson(await prisma.$transaction(tx => movePayout(tx, id.parse(request.params).id, input, auth)))))
   })
-  app.get('/api/admin/drivers/:id/reconciliation', async (request, reply) => {
+  app.get('/api/admin/drivers/:driverId/reconciliation', async (request, reply) => {
     await requireRoles(request, MONEY_ROLES)
-    const driverId = id.parse(request.params).id
+    const { driverId } = z.object({ driverId: z.string().uuid() }).parse(request.params)
     return reply.send(response(request, asJson(await prisma.$transaction(tx => reconcileDriver(tx, driverId), { isolationLevel: 'RepeatableRead' }))))
   })
 }

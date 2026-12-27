@@ -247,6 +247,7 @@ const sensitive = [
   'POST /api/admin/drivers/:driverId/kyc/:documentId/decision', 'POST /api/admin/drivers/:driverId/vehicles/:vehicleId/decision', 'POST /api/admin/drivers/:driverId/beneficiaries/:beneficiaryId/decision', 'POST /api/admin/documents/cleanup',
   'POST /api/admin/partners', 'POST /api/admin/partners/:partnerId/clients', 'POST /api/admin/partners/clients/:clientId/rotate', 'POST /api/admin/partners/clients/:clientId/revoke',
   'POST /api/admin/layout-studio/:layoutId/assign', 'POST /api/admin/layout-studio/:layoutId/publish', 'POST /api/admin/layout-studio/:layoutId/rollback', 'POST /api/admin/layout-studio/:layoutId/archive',
+  'POST /api/admin/earnings/:id/:step', 'POST /api/admin/payout-methods/:id/:decision', 'POST /api/admin/payouts/:id/transition',
   'POST /api/admin/deviceos/displays/:displayId/enrollment-code', 'POST /api/admin/deviceos/devices/:managedDeviceId/installer-capability-verification',
   'POST /api/admin/deviceos/devices/:managedDeviceId/revoke', 'POST /api/admin/deviceos/devices/:managedDeviceId/rotate-credential', 'POST /api/admin/deviceos/devices/:managedDeviceId/commands',
   'POST /api/admin/deviceos/applications', 'POST /api/admin/deviceos/applications/:applicationId/allowlist', 'POST /api/admin/deviceos/applications/:applicationId/releases',

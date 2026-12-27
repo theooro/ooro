@@ -65,6 +65,10 @@ test('money moves only through staff verification, release, approval and an exte
   const listed = (await call(token, 'GET', '/api/payouts')).data as Array<{ id: string; status: string; stage: string }>
   assert.deepEqual([second.id, third.id].map(id => listed.find(item => item.id === id)).map(item => [item!.status, item!.stage]), [['FAILED', 'FAILED'], ['FAILED', 'REJECTED']], 'old driver apps know FAILED but not REJECTED')
 
+  // A session whose authenticator code is old cannot read account details.
+  await prisma.session.updateMany({ where: { user: { role: 'FINANCE' } }, data: { mfaVerifiedAt: new Date(Date.now() - 11 * 60_000) } })
+  assert.equal((await call(finance, 'GET', `/api/admin/payout-methods/${method.id}/value`)).code, 'MFA_REAUTH_REQUIRED')
+  await prisma.session.updateMany({ where: { user: { role: 'FINANCE' } }, data: { mfaVerifiedAt: new Date() } })
   const books = (await call(finance, 'GET', `/api/admin/drivers/${driver.id}/reconciliation`)).data
   assert.deepEqual([books.released, books.paid, books.reserved, books.available, books.balanced], ['500000', '200000', '0', '300000', true])
   assert.ok(await prisma.auditLog.count({ where: { entityId: created.data.id } }) >= 4)
