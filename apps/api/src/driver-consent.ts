@@ -65,9 +65,12 @@ export function registerDriverConsent(app: FastifyInstance) {
     await prisma.$transaction(async tx => {
       await lockDriver(tx, id)
       const latest = await tx.driverConsentEvent.findFirst({ where: { driverId: id, purpose: input.purpose }, orderBy: { sequence: 'desc' } })
-      if (latest?.action === 'GRANTED') {
-        const event = await tx.driverConsentEvent.create({ data: { driverId: id, purpose: input.purpose, version: latest.version, locale: latest.locale, contentHash: latest.contentHash, action: 'WITHDRAWN', source: 'DRIVER_APP' } })
-        await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_CONSENT_WITHDRAWN', entityType: 'DriverConsentEvent', entityId: event.id, after: { purpose: input.purpose, version: latest.version }, requestId: request.id } })
+      // Drivers tracked on the earlier permission records can withdraw too, without ever having agreed here.
+      const legacy = await tx.driverPermissionGrant.updateMany({ where: { driverId: id, permission: input.purpose, granted: true, revokedAt: null }, data: { granted: false, revokedAt: new Date() } })
+      if (latest?.action === 'GRANTED' || (latest?.action !== 'WITHDRAWN' && legacy.count)) {
+        const agreed = latest ?? { version: CONSENT_DOCUMENTS[input.purpose].version, locale: input.locale, contentHash: consentHash(input.purpose, input.locale) }
+        const event = await tx.driverConsentEvent.create({ data: { driverId: id, purpose: input.purpose, version: agreed.version, locale: agreed.locale, contentHash: agreed.contentHash, action: 'WITHDRAWN', source: 'DRIVER_APP' } })
+        await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_CONSENT_WITHDRAWN', entityType: 'DriverConsentEvent', entityId: event.id, after: { purpose: input.purpose, version: agreed.version }, requestId: request.id } })
       }
       await tx.dutySession.updateMany({ where: { driverId: id, status: 'ACTIVE' }, data: { status: 'ENDED', endedAt: new Date(), endReason: 'CONSENT_WITHDRAWN' } })
       await endDriverShifts(tx, id, { userId: auth.userId, role: auth.role }, request.id)

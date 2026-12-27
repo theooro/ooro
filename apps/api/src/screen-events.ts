@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
+import { missingConsents } from './domain/driver-consent.js'
 import { prisma } from './prisma.js'
 import {
   authenticateDisplay,
@@ -164,6 +165,8 @@ export function registerScreenEvents(app: FastifyInstance) {
           tx,
           await tx.driverShift.findUnique({ where: { id: grant.shiftId } }),
         )
+        // A shift can outlive consent: enforcement can begin, or the wording change, while it is open.
+        if ((await missingConsents(tx, shift.driverId)).length) throw forbidden('Driver consent is required to share location')
         const changed = await tx.partnerLocationGrant.updateMany({
           where: {
             id: grant.id,
