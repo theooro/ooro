@@ -44,7 +44,7 @@ export async function startApi() {
 export const stopApi = () => stop(api)
 export async function startWeb() {
   const root = `${process.cwd()}/../..`
-  web = await start('web', WEB_PORT, `${root}/node_modules/.bin/next`, ['start', '-p', String(WEB_PORT)], root, { NODE_ENV: 'production', ADMIN_WEB_BASE_URL: WEB, DATABASE_URL: process.env.DATABASE_URL!.replace('application_name=harness', 'application_name=web') }, '/')
+  web = await start('web', WEB_PORT, `${root}/node_modules/.bin/next`, ['start', '-p', String(WEB_PORT)], root, { NODE_ENV: 'production', ADMIN_WEB_BASE_URL: WEB, OORO_BACKEND_API_URL: `http://127.0.0.1:${API_PORT}`, NEXT_PUBLIC_API_URL: `http://127.0.0.1:${API_PORT}`, DATABASE_URL: process.env.DATABASE_URL!.replace('application_name=harness', 'application_name=web') }, '/')
 }
 export const stopWeb = () => stop(web)
 
