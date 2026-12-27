@@ -143,27 +143,33 @@ await sleep(3000)
 await report('duplicates_and_drain', 30)
 
 const ids = screens.map(screen => screen.id)
-const stored = await prisma.proofOfPlay.findMany({ where: { displayId: { in: ids } }, select: { proofId: true, actualDuration: true, status: true } })
-const storedIds = new Set(stored.map(row => row.proofId))
-const generated = [...sent]
-let playbackEvents = 0
-for (let at = 0; at < generated.length; at += 10_000) playbackEvents += await prisma.playbackEvent.count({ where: { eventId: { in: generated.slice(at, at + 10_000) } } })
+// Counted in slices: holding every stored proof at once does not fit beside a large fleet.
+const fleetProofs = { displayId: { in: ids } }
+const generated = [...sent], acknowledged = [...acked]
+let found = 0, ackedFound = 0, playbackEvents = 0
+for (let at = 0; at < generated.length; at += 5_000) {
+  found += await prisma.proofOfPlay.count({ where: { proofId: { in: generated.slice(at, at + 5_000) } } })
+  playbackEvents += await prisma.playbackEvent.count({ where: { eventId: { in: generated.slice(at, at + 5_000) } } })
+}
+for (let at = 0; at < acknowledged.length; at += 5_000) ackedFound += await prisma.proofOfPlay.count({ where: { proofId: { in: acknowledged.slice(at, at + 5_000) } } })
+const totals = await prisma.proofOfPlay.aggregate({ where: fleetProofs, _count: true, _sum: { actualDuration: true } })
+const notValid = await prisma.proofOfPlay.count({ where: { ...fleetProofs, status: { not: 'VALID' } } })
 const reconciliation = {
-  proofsGenerated: sent.size, proofsAcknowledged: acked.size, proofsStored: stored.length,
+  proofsGenerated: sent.size, proofsAcknowledged: acked.size, proofsStored: totals._count,
   stillQueuedOnScreens: screens.reduce((sum, screen) => sum + screen.pending.length, 0),
-  missingProofs: generated.filter(id => !storedIds.has(id)).length,
-  acknowledgedButNotStored: [...acked].filter(id => !storedIds.has(id)).length,
-  duplicateProofRows: stored.length - storedIds.size,
-  unexpectedProofRows: stored.filter(row => !sent.has(row.proofId!)).length,
-  notValid: stored.filter(row => row.status !== 'VALID').length,
-  secondsGenerated: sent.size * 10, secondsStored: stored.reduce((sum, row) => sum + (row.actualDuration ?? 0), 0),
+  missingProofs: sent.size - found,
+  acknowledgedButNotStored: acked.size - ackedFound,
+  // proofId is unique in the database, so any surplus row is one that was never generated.
+  unexpectedProofRows: totals._count - found,
+  notValid,
+  secondsGenerated: sent.size * 10, secondsStored: totals._sum.actualDuration ?? 0,
   playbackEventsFromProofs: playbackEvents,
   pointsGenerated: sentPoints.size, pointsAcknowledged: ackedPoints.size,
   pointsStored: await prisma.dutyLocationEvent.count({ where: { dutySessionId: { in: drivers.map(driver => driver.session) } } }),
 }
 results.reconciliation = reconciliation
 console.log('\n== reconciliation', JSON.stringify(reconciliation, null, 2))
-for (const key of ['missingProofs', 'acknowledgedButNotStored', 'duplicateProofRows', 'unexpectedProofRows', 'notValid'] as const) check(reconciliation[key] === 0, `${key} = ${reconciliation[key]}`)
+for (const key of ['missingProofs', 'acknowledgedButNotStored', 'unexpectedProofRows', 'notValid'] as const) check(reconciliation[key] === 0, `${key} = ${reconciliation[key]}`)
 check(reconciliation.secondsGenerated === reconciliation.secondsStored, 'stored playback time differs from what was generated')
 check(reconciliation.pointsAcknowledged === reconciliation.pointsStored && reconciliation.pointsGenerated === reconciliation.pointsStored, 'GPS points differ')
 if (!results.problems.length) console.log('NO PROBLEMS FOUND BY THE HARNESS')
