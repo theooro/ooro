@@ -1,3 +1,4 @@
+import { playTotals } from "@/apps/api/src/domain/proof-totals";
 import { byDisplay, latestCampaignCommandIds, latestCampaignProofIds } from "@/apps/api/src/domain/latest-per-display";
 import { PAYMENT_ROLES } from "@/apps/api/src/domain/campaign-payment";
 import { assertSponsoredPlacement } from "@/apps/api/src/domain/campaign-guards";
@@ -52,7 +53,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     ]);
     const latestCommands = byDisplay(commandRows), latestProofs = byDisplay(proofRows);
     const [completedPlays, qrScans] = await Promise.all([
-      webPrisma.proofOfPlay.count({ where: { campaignId: id, playbackCompleted: true, status: "VALID" } }),
+      playTotals(webPrisma, { campaignId: id, completed: true, status: "VALID" }).then(total => total.plays),
       webPrisma.qrScan.count({ where: { campaignId: id } }),
     ]);
     const assignments = campaign.assignments.map(assignment => ({ ...assignment, display: { ...assignment.display, commands: latestCommands.get(assignment.displayId) ?? [], proofs: latestProofs.get(assignment.displayId) ?? [], connectivity: getDisplayConnectivity(assignment.display.lastHeartbeatAt ?? undefined) } }));

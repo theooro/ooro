@@ -1,3 +1,4 @@
+import { playTotals } from './domain/proof-totals.js'
 import { byDisplay, latestHeartbeatIds, latestVerifiedProofIds, recentCommandIds } from './domain/latest-per-display.js'
 import { registerLiveLayoutRoutes, liveLayoutEnabled, recordIssuedLayout } from './live-layout.js'
 import { requireDocumentUploads } from './document-uploads.js'
@@ -39,6 +40,7 @@ import { boundedLocationLimit, shouldRecordDisplayLocation, validDisplayLocation
 import { getDisplayConnectivity, isVerifiedCurrentPlayback } from './domain/display-health.js'
 import { pairingStateAfterAdminRecoveryRequest, pairingStateAfterAuthenticatedHeartbeat } from './domain/display-pairing-state.js'
 import { accrueRide } from './domain/compensation.js'
+import { proofKey } from './domain/proof-retention.js'
 import { sealPayoutValue, validPayoutValue } from './domain/payout-data.js'
 import { cutoffBefore, maxPlaybackAgeDays, playbackRefusal } from './domain/playback-authorization.js'
 import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand } from './domain/display-command.js'
@@ -432,7 +434,7 @@ app.get('/api/admin/campaigns/:campaignId/qr-analytics', async (request, reply) 
   await requireRoles(request, adminRoles)
   const { campaignId } = request.params as { campaignId: string }
   const [completedPlays, qrScans] = await Promise.all([
-    prisma.proofOfPlay.count({ where: { campaignId, playbackCompleted: true, status: 'VALID' } }),
+    playTotals(prisma, { campaignId, completed: true, status: 'VALID' }).then(total => total.plays),
     prisma.qrScan.count({ where: { campaignId } }),
   ])
   return ok(request, { completedPlays, qrScans, scanRate: completedPlays === 0 ? null : (qrScans / completedPlays) * 100 }, reply)
@@ -1835,6 +1837,8 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     ? prisma.deliveryAuthorization.findMany({ where: { displayId: display.id, campaignId }, select: { validFrom: true, validUntil: true, campaignStartsAt: true, campaignEndsAt: true } }) : Promise.resolve([]))
   const ids = input.events.map(e => canonicalProofId(e.proofId, e.eventId)).filter((id): id is string => !!id && !id.includes('\0'))
   const stored = new Map<string, any>((await prisma.proofOfPlay.findMany({ where: { proofId: { in: ids } } })).map(item => [item.proofId, item]))
+  // Proofs that were archived and removed are still on record: acknowledged, never stored again.
+  const removed = new Set((await prisma.archivedProofKey.findMany({ where: { key: { in: ids.map(proofKey) } }, select: { key: true } })).map(row => row.key))
   // Written together after every proof has been judged; nothing is acknowledged before that commits.
   const fresh = new Map<string, { row: any; timed: boolean }>()
   const playback: any[] = []
@@ -1867,6 +1871,7 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     if (slot === 'V3_SPONSOR' && (!e.campaignId || !e.creativeId || !assetId || !e.scheduleItemId)) throw new ApiError('V3_SPONSOR_PROOF_IDENTITY_REQUIRED', 'V3 sponsor proof must identify its campaign, creative, asset, and scheduled manifest item', 422)
     const proofId = canonicalProofId(e.proofId, e.eventId)
     if (!proofId) throw new ApiError('PROOF_ID_REQUIRED', 'Proof identity is required', 422)
+    if (removed.size && removed.has(proofKey(proofId))) { accepted += 1; acceptedEventIds.push(proofId); continue }
     // The batch is written in one statement, so a value the database would refuse is turned away here.
     if ([e.proofId, e.eventId, e.campaignId, e.creativeId, e.assetId, e.scheduleItemId, e.failureReason, e.playerVersion, e.appVersion].some(value => value?.includes('\0')) || [e.manifestVersion, expected, actual].some(value => value !== undefined && Math.abs(value) > 2_147_483_647)) throw new ApiError('PROOF_INVALID', 'Proof contains a value that cannot be stored', 422)
     if (!proofIdentityBelongsToDisplay(stored.get(proofId)?.displayId, display.id)) throw forbidden('Proof identity belongs to another display')

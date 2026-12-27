@@ -2449,6 +2449,8 @@ model ProofArchive {
   verifiedAt     DateTime?
   eventsPrunedAt DateTime?
   eventsPruned   Int       @default(0)
+  proofsPrunedAt DateTime?
+  proofsPruned   Int       @default(0)
 
   @@unique([day, revision, part])
 }
@@ -2517,4 +2519,27 @@ model DriverCompensation {
   createdAt      DateTime  @default(now())
 
   @@index([driverId, effectiveFrom])
+}
+
+// Totals of proofs removed after archiving. Reports add these to the proofs still held.
+model ProofRollup {
+  day           DateTime
+  displayId     String    @db.Uuid
+  campaignId    String
+  creativeId    String
+  status        String
+  completed     Boolean
+  plays         Int
+  actualSeconds BigInt
+  lastStartedAt DateTime
+  lastEndedAt   DateTime?
+
+  @@id([day, displayId, campaignId, creativeId, status, completed])
+  @@index([campaignId, status])
+  @@index([displayId])
+}
+
+// md5 of each removed proofId, so a resend is recognised.
+model ArchivedProofKey {
+  key String @id @db.Uuid
 }
