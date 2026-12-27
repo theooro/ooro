@@ -240,6 +240,10 @@ sampling = false; await Promise.all(sampler)
 const ids = screens.map(screen => screen.id)
 const stored = await prisma.proofOfPlay.findMany({ where: { displayId: { in: ids } }, select: { proofId: true, actualDuration: true, status: true } })
 const storedIds = new Set(stored.map(row => row.proofId))
+// Counted in slices: one query cannot carry this many ids.
+const generated = [...sent]
+let playbackEventsFromProofs = 0
+for (let at = 0; at < generated.length; at += 10_000) playbackEventsFromProofs += await prisma.playbackEvent.count({ where: { eventId: { in: generated.slice(at, at + 10_000) } } })
 results.reconciliation = {
   proofsGenerated: sent.size, proofsAcknowledged: acked.size, proofsStored: stored.length,
   missingProofs: [...sent].filter(id => !storedIds.has(id)).length,
@@ -248,7 +252,7 @@ results.reconciliation = {
   unexpectedProofRows: stored.filter(row => !sent.has(row.proofId)).length,
   notValid: stored.filter(row => row.status !== 'VALID').length,
   secondsGenerated: sent.size * 10, secondsStored: stored.reduce((sum, row) => sum + (row.actualDuration ?? 0), 0),
-  playbackEventsFromProofs: await prisma.playbackEvent.count({ where: { eventId: { in: [...sent] } } }),
+  playbackEventsFromProofs,
   pointsGenerated: sentPoints.size, pointsAcknowledged: ackedPoints.size,
   pointsStored: await prisma.dutyLocationEvent.count({ where: { dutySessionId: { in: drivers.map(driver => driver.session) } } }),
   earningEntries: await prisma.earningEntry.count(),

@@ -1796,7 +1796,7 @@ app.post('/api/driver/duty-sessions/:sessionId/locations', async (request, reply
  return ok(request, result, reply) })
 app.post('/api/device/proof-of-play', async (request, reply) => {
   const display = await authenticateDisplay(request)
-  const input = bodyOf(request, z.object({ events: z.array(z.object({ eventId: z.string().optional(), proofId: z.string().optional(), slot: z.enum(['MAIN','SPONSORED','V3_SPONSOR']).optional(), rideId: z.string().uuid().optional(), campaignSessionId: z.string().uuid().optional(), campaignId: z.string().optional(), creativeId: z.string().optional(), assetId: z.string().optional(), deliveryGrantId: z.string().max(160).optional(), deliveryQuotaRevision: z.number().int().positive().optional(), scheduleItemId: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackEndedAt: z.coerce.date().optional(), startedAt: z.coerce.date().optional(), endedAt: z.coerce.date().optional(), expectedDuration: z.number().int().positive().optional(), actualDuration: z.number().int().nonnegative().optional(), manifestVersion: z.number().int().optional(), playerVersion: z.string().optional(), appVersion: z.string().optional(), playbackCompleted: z.boolean().optional(), success: z.boolean().optional(), timingVerified: z.boolean().default(true), failureReason: z.string().optional() })).min(1).max(100) }))
+  const input = bodyOf(request, z.object({ events: z.array(z.object({ eventId: z.string().optional(), proofId: z.string().optional(), slot: z.enum(['MAIN','SPONSORED','V3_SPONSOR']).optional(), rideId: z.string().uuid().transform(value => value.toLowerCase()).optional(), campaignSessionId: z.string().uuid().transform(value => value.toLowerCase()).optional(), campaignId: z.string().optional(), creativeId: z.string().optional(), assetId: z.string().optional(), deliveryGrantId: z.string().max(160).optional(), deliveryQuotaRevision: z.number().int().positive().optional(), scheduleItemId: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackEndedAt: z.coerce.date().optional(), startedAt: z.coerce.date().optional(), endedAt: z.coerce.date().optional(), expectedDuration: z.number().int().positive().optional(), actualDuration: z.number().int().nonnegative().optional(), manifestVersion: z.number().int().optional(), playerVersion: z.string().optional(), appVersion: z.string().optional(), playbackCompleted: z.boolean().optional(), success: z.boolean().optional(), timingVerified: z.boolean().default(true), failureReason: z.string().optional() })).min(1).max(100) }))
 
   const auditFault = process.env.OORO_INTEGRATION_TESTS === 'true' && /127\.0\.0\.1:55432\/ooro_audit/.test(process.env.DATABASE_URL ?? '') ? process.env.OORO_TEST_PROOF_FAULT : undefined
   if (auditFault === 'HTTP_500') throw new ApiError('TEST_INJECTED_PROOF_FAILURE', 'Test-only proof failure', 500)
@@ -1810,7 +1810,7 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
   const looked = new Map<string, Promise<unknown>>()
   const once = <T>(key: string, load: () => Promise<T>) => (looked.get(key) ?? looked.set(key, load()).get(key)!) as Promise<T>
   const assignment = (campaignId: string) => once(`assignment:${campaignId}`, () => prisma.displayCampaignAssignment.findUnique({ where: { displayId_campaignId: { displayId: display.id, campaignId } }, select: { id: true, offlineQuotaRevision: true } }))
-  const ids = input.events.map(e => canonicalProofId(e.proofId, e.eventId)).filter((id): id is string => !!id)
+  const ids = input.events.map(e => canonicalProofId(e.proofId, e.eventId)).filter((id): id is string => !!id && !id.includes('\0'))
   const stored = new Map<string, any>((await prisma.proofOfPlay.findMany({ where: { proofId: { in: ids } } })).map(item => [item.proofId, item]))
   // Written together after every proof has been judged; nothing is acknowledged before that commits.
   const fresh = new Map<string, { row: any; timed: boolean }>()
@@ -1844,6 +1844,8 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     if (slot === 'V3_SPONSOR' && (!e.campaignId || !e.creativeId || !assetId || !e.scheduleItemId)) throw new ApiError('V3_SPONSOR_PROOF_IDENTITY_REQUIRED', 'V3 sponsor proof must identify its campaign, creative, asset, and scheduled manifest item', 422)
     const proofId = canonicalProofId(e.proofId, e.eventId)
     if (!proofId) throw new ApiError('PROOF_ID_REQUIRED', 'Proof identity is required', 422)
+    // The batch is written in one statement, so a value the database would refuse is turned away here.
+    if ([e.proofId, e.eventId, e.campaignId, e.creativeId, e.assetId, e.scheduleItemId, e.failureReason, e.playerVersion, e.appVersion].some(value => value?.includes('\0')) || [e.manifestVersion, expected, actual].some(value => value !== undefined && Math.abs(value) > 2_147_483_647)) throw new ApiError('PROOF_INVALID', 'Proof contains a value that cannot be stored', 422)
     if (!proofIdentityBelongsToDisplay(stored.get(proofId)?.displayId, display.id)) throw forbidden('Proof identity belongs to another display')
     if (e.rideId && !(await prisma.ride.findFirst({ where: { id: e.rideId, displayId: display.id }, select: { id: true } }))) throw notFound('Ride not found')
     if (e.campaignSessionId && !(await prisma.campaignSession.findFirst({ where: { id: e.campaignSessionId, displayId: display.id, rideId: e.rideId }, select: { id: true } }))) throw notFound('Session not found')
@@ -1889,6 +1891,8 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     acceptedEventIds.push(proofId)
     } catch (error) {
       const eventId = canonicalProofId(e.proofId, e.eventId)
+      // Without an identity there is nothing to answer for, and it must not hold back the others.
+      if (input.events.length > 1 && !eventId) { request.log.warn('proof without an identity ignored'); continue }
       // A lone proof keeps the plain error. Anything that may succeed later fails the request.
       if (input.events.length === 1 || !eventId || !(error instanceof ApiError) || ![403, 404, 409, 422].includes(error.statusCode)) throw error
       rejected.push({ eventId, code: error.code })
@@ -1901,10 +1905,10 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
       // One order for every request, so overlapping batches wait for each other instead of deadlocking.
       // The unique proofId and eventId indexes arbitrate concurrent uploads of the same records.
       const rows = [...fresh.keys()].sort().map(id => fresh.get(id)!.row)
-      const written = rows.length ? await tx.proofOfPlay.createMany({ data: rows, skipDuplicates: true }) : { count: 0 }
-      if (written.count < rows.length) {
+      const written = new Set(rows.length ? (await tx.proofOfPlay.createManyAndReturn({ data: rows, skipDuplicates: true, select: { proofId: true } })).map(row => row.proofId) : [])
+      if (written.size < rows.length) {
         // Another request stored some of them first: check those really are the same proofs.
-        for (const held of await tx.proofOfPlay.findMany({ where: { proofId: { in: [...fresh.keys()] } } })) {
+        for (const held of await tx.proofOfPlay.findMany({ where: { proofId: { in: [...fresh.keys()].filter(id => !written.has(id)) } } })) {
           const sent = fresh.get(held.proofId)!
           if (!sameProof(held, sent.row, sent.timed)) refused.add(held.proofId)
         }

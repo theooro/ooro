@@ -152,3 +152,25 @@ test('nothing is acknowledged or half stored when the write fails, and the resen
     await prisma.display.delete({ where: { id: only.display.id } })
   }
 })
+
+test('a proof the database cannot hold, or two versions of one in a batch, do not hold back the rest', { skip: !enabled }, async () => {
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic invalid ${randomUUID()}`, status: 'ACTIVE' } })
+  const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'main', type: 'IMAGE', status: 'APPROVED' } })
+  const only = await screen(campaign.id)
+  const event = () => ({ eventId: randomUUID(), campaignId: campaign.id, creativeId: creative.id, slot: 'MAIN', deliveryGrantId: `${campaign.id}:${only.display.id}`, deliveryQuotaRevision: 1, startedAt: new Date(Date.now() - 6000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 6, actualDuration: 6, playbackCompleted: true })
+  try {
+    const good = event(), nul = { ...event(), failureReason: 'bad\u0000text' }, huge = { ...event(), manifestVersion: 3_000_000_000 }
+    const { eventId: _, ...anonymous } = event()
+    const reply = await only.upload([nul, good, huge, anonymous, { ...good, actualDuration: 5 }])
+    assert.equal(reply.statusCode, 200, reply.body)
+    assert.deepEqual(reply.json().data.acceptedEventIds, [good.eventId])
+    assert.deepEqual(reply.json().data.rejected.map((item: { eventId: string; code: string }) => [item.eventId, item.code]), [[nul.eventId, 'PROOF_INVALID'], [huge.eventId, 'PROOF_INVALID'], [good.eventId, 'PROOF_IDEMPOTENCY_CONFLICT']])
+    assert.deepEqual((await prisma.proofOfPlay.findMany({ where: { displayId: only.display.id } })).map(row => [row.proofId, row.actualDuration]), [[good.eventId, 6]])
+    assert.equal((await only.upload([nul])).statusCode, 422)
+  } finally {
+    await prisma.playbackEvent.deleteMany({ where: { displayId: only.display.id } })
+    await prisma.proofOfPlay.deleteMany({ where: { displayId: only.display.id } })
+    await prisma.campaign.delete({ where: { id: campaign.id } })
+    await prisma.display.delete({ where: { id: only.display.id } })
+  }
+})
