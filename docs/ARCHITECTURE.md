@@ -334,11 +334,15 @@ Entries go `PENDING`, `VERIFIED`, `AVAILABLE`, or `REVERSED`. Payouts go `REQUES
 | --- | --- |
 | Verify a bonus or adjustment | whoever entered it |
 | Release any earning | whoever entered or verified it |
-| Approve a payout | whoever reviewed it |
+| Approve a payout | whoever reviewed it or verified the account |
+| Record a payout as paid | whoever verified the account |
+| Confirm an advertiser payment (only then is it in the ledger and the campaign funded) | whoever recorded it |
 | Approve a refund (only then it enters the ledger) | whoever asked for it |
 | Approve a compensation plan or assignment | anyone but the primary owner; the owner cannot propose one |
 
-Refused steps answer `SECOND_PERSON_REQUIRED`. Launch needs the owner and at least two Finance or Super Admin users. Financial audit rows cannot be updated or deleted through the database; a database superuser could still disable the trigger.
+Refused steps answer `SECOND_PERSON_REQUIRED`. A payout also needs its account to be verified at that moment (`PAYOUT_METHOD_UNVERIFIED`).
+
+The upgrade sets unpaid `AD_EARNING` entries to `HELD`, amounts unchanged. They cannot be verified or released; Finance reverses one and, if money is owed, enters an adjustment. Launch needs the owner and at least two Finance or Super Admin users. Financial audit rows cannot be updated or deleted through the database; a database superuser could still disable the trigger.
 
 ### Delivery authorization
 
@@ -379,6 +383,6 @@ The migrations stay. Database triggers then protect the money, with nothing to s
 - rides, duty sessions, proofs and authorization windows are kept;
 - a ride that release starts verifying stays unfinished; the reconciliation lists it for a person to decide.
 
-Record payments made meanwhile: the earlier web app marks a campaign paid without writing the ledger. Keep proof pruning off, since earlier releases cannot read the rolled-up totals.
+The earlier web app marks a campaign paid on one person's word, without writing the ledger. Avoid recording advertiser payments while it runs; enter any that were, and have a second person confirm them. Keep proof pruning off, since earlier releases cannot read the rolled-up totals.
 
-After deploying this release again, run `scripts/rollback-reconcile.mts <time the earlier release started>`, check the report, then repeat with `--apply`. It rejects plays no screen was authorized for, pays held rides and ended duty sessions from approved plans, and lists payments missing from the ledger.
+After deploying this release again, run `scripts/rollback-reconcile.mts <time the earlier release started>`, check the report, then repeat with `--apply`. It rejects plays no screen was authorized for, pays held or unpaid completed rides and ended duty sessions from approved plans, and lists unfinished rides and payments missing from the ledger. A driver can finish a stranded ride in this release once consent is given.
