@@ -23,7 +23,10 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 // ---------------------------------------------------------------- measurement
 let timings = new Map<string, number[]>(), errors = new Map<string, number>(), aborted = 0, expected = 0
-async function call(kind: string, path: string, token: string, options: { body?: unknown; abortAfter?: number; allow?: number[] } = {}): Promise<any> {
+/** What the workload reads from a response. */
+type Reply = { status?: number; items?: Array<{ campaignId: string }>; acceptedEventIds?: string[]; acceptedIds?: string[] }
+type Play = { eventId: string; [field: string]: unknown }
+async function call(kind: string, path: string, token: string, options: { body?: unknown; abortAfter?: number; allow?: number[] } = {}): Promise<Reply | null> {
   const started = performance.now()
   const timeout = AbortSignal.timeout(options.abortAfter ? Math.ceil(options.abortAfter) : (kind.startsWith('admin') ? 30_000 : 15_000))
   try {
@@ -35,7 +38,7 @@ async function call(kind: string, path: string, token: string, options: { body?:
     return JSON.parse(text).data
   } catch (error) {
     if (options.abortAfter) { aborted++; return null }
-    const key = `${kind} ${(error as Error).name} ${(error as any).cause?.code ?? ''}`
+    const key = `${kind} ${(error as Error).name} ${(error as { cause?: { code?: string } }).cause?.code ?? ''}`
     errors.set(key, (errors.get(key) ?? 0) + 1)
     return null
   }
@@ -67,7 +70,7 @@ async function samplePostgres() {
 // Connections the kernel dropped because a listen queue was full (machine-wide counter).
 const overflows = () => { const [names, values] = readFileSync('/proc/net/netstat', 'utf8').split('\n').filter(line => line.startsWith('TcpExt:')).map(line => line.split(' ')); return Number(values![names!.indexOf('ListenOverflows')]) }
 let overflowsBefore = overflows()
-const results: any = { commit: process.env.COMMIT, screens: SCREENS, phases: {} }
+const results: { [key: string]: unknown; phases: Record<string, unknown> } = { commit: process.env.COMMIT, screens: SCREENS, phases: {} }
 function report(phase: string, seconds: number, extra: Record<string, unknown> = {}) {
   const share = (values: number[], at: number) => Math.round(values[Math.min(values.length - 1, Math.floor(values.length * at))]!)
   const latency = Object.fromEntries([...timings].sort().map(([kind, values]) => { values.sort((a, b) => a - b); return [kind, { n: values.length, rps: +(values.length / seconds).toFixed(1), p50: share(values, 0.5), p95: share(values, 0.95), p99: share(values, 0.99), max: share(values, 1) }] }))
@@ -88,7 +91,7 @@ async function campaign(name: string) {
   return prisma.campaign.create({ data: { name: `Load ${run} ${name}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST', startsAt: new Date(Date.now() - 86_400_000), endsAt: new Date(Date.now() + 7 * 86_400_000), creatives: { create: { name: `${name} creative`, type: 'IMAGE', status: 'APPROVED', asset: { create: { url: `https://media.example.test/${run}/${name}.jpg`, checksum: 'a'.repeat(64), mimeType: 'image/jpeg', sizeBytes: 400_000, width: 1920, height: 1080, durationSeconds: 10 } } } } }, include: { creatives: true } })
 }
 const campaigns = await Promise.all(Array.from({ length: ITEMS }, (_, index) => campaign(`base${index}`)))
-const screens = Array.from({ length: SCREENS }, (_, index) => ({ id: randomUUID(), token: `load-${run}-${index}`, pending: [] as any[] }))
+const screens = Array.from({ length: SCREENS }, (_, index) => ({ id: randomUUID(), token: `load-${run}-${index}`, pending: [] as Play[] }))
 type Screen = (typeof screens)[number]
 await prisma.display.createMany({ data: screens.map((screen, index) => ({ id: screen.id, deviceId: `load-${run}-${index}`, name: `Load ${run} ${String(index).padStart(5, '0')}`, deviceTokenHash: hashSecret(screen.token), state: 'ONLINE', pairingStatus: 'PAIRED', supportsDeliveryQuota: true })) })
 await prisma.displayCampaignAssignment.createMany({ data: screens.flatMap(screen => campaigns.map(item => ({ campaignId: item.id, displayId: screen.id, offlinePlaysAuthorized: null, unlimitedOfflineAuthorized: true }))) })
@@ -115,14 +118,14 @@ function play(screen: Screen, secondsAgo = 0) {
   sent.add(eventId)
   screen.pending.push({ eventId, campaignId: item.id, creativeId: item.creatives[0]!.id, slot: 'MAIN', deliveryGrantId: `${item.id}:${screen.id}`, deliveryQuotaRevision: 1, startedAt: new Date(end - 10_000).toISOString(), endedAt: new Date(end).toISOString(), expectedDuration: 10, actualDuration: 10, playbackCompleted: true, timingVerified: true, manifestVersion: 1, playerVersion: '1.2.0' })
 }
-const send = (screen: Screen, events: any[], abortAfter?: number) => call('proofs', '/api/device/proof-of-play', screen.token, { body: { events }, abortAfter })
+const send = (screen: Screen, events: Play[], abortAfter?: number) => call('proofs', '/api/device/proof-of-play', screen.token, { body: { events }, abortAfter })
 /** One sync worker run: the oldest 50, removed only when the server names them. */
 async function upload(screen: Screen, abortAfter?: number): Promise<boolean> {
   const batch = screen.pending.slice(0, 50)
   if (!batch.length) return true
   const data = await send(screen, batch, abortAfter)
   if (!data) return false
-  for (const id of data.acceptedEventIds) acked.add(id)
+  for (const id of data.acceptedEventIds!) acked.add(id)
   screen.pending = screen.pending.filter(event => !acked.has(event.eventId))
   return true
 }
@@ -135,7 +138,7 @@ async function points(driver: (typeof drivers)[number], count: number) {
   // The app keeps what was not acknowledged and sends it again.
   for (let attempt = 0; attempt < 5; attempt++) {
     const data = await call('gps', `/api/driver/duty-sessions/${driver.session}/locations`, driver.token, { body: { points: batch } })
-    if (data) { for (const id of data.acceptedIds) ackedPoints.add(id); return }
+    if (data) { for (const id of data.acceptedIds!) ackedPoints.add(id); return }
     await sleep(5000 * 2 ** attempt)
   }
 }
@@ -217,7 +220,7 @@ report('publishing_under_load', published, { publishing })
 const chosenIds = new Set(chosen.map(screen => screen.id))
 let unauthorized = 0, missing = 0
 for (let at = 0; at < screens.length; at += 25) await Promise.all(screens.slice(at, at + 25).map(async screen => {
-  const ids = new Set((await manifest(screen))?.items?.map((item: any) => item.campaignId) ?? [])
+  const ids = new Set((await manifest(screen))?.items?.map(item => item.campaignId) ?? [])
   if (!chosenIds.has(screen.id) && ids.has(selective.id)) unauthorized++
   if (chosenIds.has(screen.id) && !ids.has(selective.id)) missing++
   if (!ids.has(bulk.id)) missing++
