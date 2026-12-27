@@ -58,6 +58,10 @@ export async function setStatus(admin: Session, id: string, status: string, expe
   return reply
 }
 export const setScreens = (admin: Session, id: string, change: { addScreenIds?: string[]; removeScreenIds?: string[] }) => admin('web screens', `/api/admin/campaigns/${id}`, { method: 'PATCH', body: change })
+/** Delivery cannot start without a screen, so a campaign starts on one and is then published wider. */
+async function activate(admin: Session, id: string, firstScreen: string) {
+  return (await setStatus(admin, id, 'APPROVED')).ok && (await setScreens(admin, id, { addScreenIds: [firstScreen] })).ok && (await setStatus(admin, id, 'ACTIVE')).ok
+}
 async function publishJob(admin: Session, id: string, search: string) {
   const started = Date.now()
   const reply = await admin('web publish', `/api/admin/campaigns/${id}/publish-jobs`, { body: { search } })
@@ -97,8 +101,8 @@ export async function publishing(run: string, admin: Session, screens: Screen[])
   const selected = await draftCampaign(admin, run, 'selected', alpha)
   check((await admin('web payment', `/api/admin/campaigns/${selected.id}/payment`, { body: { reference: `LOAD-${run}-A`, amountRupees: '1500.50' } })).ok, 'payment refused')
   check((await setStatus(admin, selected.id, 'APPROVED')).ok, 'approval refused')
-  check((await setStatus(admin, selected.id, 'ACTIVE')).ok, 'activation refused')
   check((await setScreens(admin, selected.id, { addScreenIds: chosen.map(screen => screen.id) })).ok, 'selected publish refused')
+  check((await setStatus(admin, selected.id, 'ACTIVE')).ok, 'activation refused')
   const others = screens.filter(screen => !chosen.includes(screen))
   outcome.selected = { screens: chosen.length, secondsToManifests: await reaches(chosen, selected.id, true) }
   if (others.length) await reaches(others.slice(0, 200), selected.id, false)
@@ -129,7 +133,7 @@ export async function publishing(run: string, admin: Session, screens: Screen[])
   // Whole groups through the publish job.
   for (const size of [100, 500, 1000].filter(size => size <= screens.length)) {
     const campaign = await draftCampaign(admin, run, `group${size}`)
-    check((await setStatus(admin, campaign.id, 'APPROVED')).ok && (await setStatus(admin, campaign.id, 'ACTIVE')).ok, 'group campaign not activated')
+    check(await activate(admin, campaign.id, screens[0]!.id), 'group campaign not activated')
     const job = await publishJob(admin, campaign.id, `Load ${run} ${size === 1000 ? '[all]' : size === 500 ? '[g500]' : '[g100]'}`)
     const stored = await prisma.displayCampaignAssignment.count({ where: { campaignId: campaign.id, active: true } })
     check(stored === Math.min(size, screens.length), `publish to ${size} assigned ${stored}`)
@@ -140,7 +144,7 @@ export async function publishing(run: string, admin: Session, screens: Screen[])
 
   // Five campaigns published at once to the whole fleet.
   const many = await Promise.all(Array.from({ length: 5 }, (_, index) => draftCampaign(admin, run, `concurrent${index}`)))
-  for (const campaign of many) check((await setStatus(admin, campaign.id, 'APPROVED')).ok && (await setStatus(admin, campaign.id, 'ACTIVE')).ok, 'concurrent campaign not activated')
+  for (const campaign of many) check(await activate(admin, campaign.id, screens[0]!.id), 'concurrent campaign not activated')
   const started = Date.now()
   const jobs = await Promise.all(many.map(campaign => publishJob(admin, campaign.id, `Load ${run} [all]`)))
   const assigned = await prisma.displayCampaignAssignment.count({ where: { campaignId: { in: many.map(campaign => campaign.id) }, active: true } })

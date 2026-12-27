@@ -41,7 +41,7 @@ export async function money(run: string, rides: number, walletScreens: number, r
 
   // ---- approval and assignment
   const campaign = funded[0]!
-  for (const status of ['APPROVED', 'ACTIVE']) check((await setStatus(admin, campaign.id, status)).ok, `campaign not ${status}`)
+  check((await setStatus(admin, campaign.id, 'APPROVED')).ok, 'campaign not approved')
 
   // ---- rides: each driver has a vehicle and screen; expected earnings are computed from what is sent
   const drivers: Array<{ id: string; userId: string; token: string; device: string; display: string; expected: bigint; rideId: string; completion: string; events: object[] }> = []
@@ -54,6 +54,7 @@ export async function money(run: string, rides: number, walletScreens: number, r
     drivers.push({ ...driver, token: driver.token, device: token, display: display.id, expected: 0n, rideId: '', completion: randomUUID(), events: [] as object[] })
   }
   check((await setScreens(admin, campaign.id, { addScreenIds: drivers.map(driver => driver.display) })).ok, 'ride screens not assigned')
+  check((await setStatus(admin, campaign.id, 'ACTIVE')).ok, 'campaign not activated')
   const event = (driver: (typeof drivers)[number], eventType: string, eventId: string = randomUUID()) => call('ride event', '/api/mobility/events', driver.token, { body: { events: [{ eventId, provider: 'OORO_NATIVE', eventType }] }, expect: [409] })
   await inBatches(drivers, 10, async (driver, index) => {
     await call('duty start', '/api/driver/duty-sessions', driver.token, { body: { idempotencyKey: randomUUID() }, expect: [403, 409, 422] })
