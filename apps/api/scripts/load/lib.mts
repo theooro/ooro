@@ -16,11 +16,16 @@ let api: Server | undefined, web: Server | undefined
 const listening = (port: number) => execFileSync('ss', ['-ltnpH', `sport = :${port}`]).toString()
 const groupOf = (pid: number) => { try { return Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]!.split(' ')[2]) } catch { return 0 } }
 
+// The servers run in their own groups, so they must be stopped however this process ends.
+process.on('exit', () => { for (const server of [api, web]) if (server?.child.pid) try { process.kill(-server.child.pid, 'SIGTERM') } catch { /* already gone */ } })
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => process.exit(1))
+
 /** Start a server in its own process group, and prove the thing now listening is that server. */
 async function start(name: string, port: number, command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, health: string): Promise<Server> {
   if (listening(port)) throw new Error(`Port ${port} is in use: a stale server would be measured`)
   const log = openSync(`${OUT}/${name}.log`, 'a')
   const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, detached: true, stdio: ['ignore', log, log] })
+  if (name === 'api') api = { child, port }; else web = { child, port }
   for (let attempt = 0; attempt < 240; attempt++) {
     await sleep(250)
     if (child.exitCode !== null) throw new Error(`${name} exited; see ${OUT}/${name}.log`)
