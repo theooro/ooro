@@ -37,7 +37,7 @@ export async function moveEarning(tx: Prisma.TransactionClient, id: string, step
   if (step === 'verify' && entry.rideId) {
     const ride = await tx.ride.findUnique({ where: { id: entry.rideId }, select: { state: true, driverId: true } })
     const plays = await tx.proofOfPlay.count({ where: { rideId: entry.rideId, status: 'VALID' } })
-    if (ride?.state !== 'RIDE_COMPLETED' || ride.driverId !== entry.driverId || !plays) throw new ApiError('RIDE_NOT_VERIFIED', 'The ride behind this earning does not reconcile', 409)
+    if (ride?.state !== 'COMPLETED' || ride.driverId !== entry.driverId || !plays) throw new ApiError('RIDE_NOT_VERIFIED', 'The ride behind this earning does not reconcile', 409)
   }
   const updated = await tx.earningEntry.update({ where: { id }, data: { status: rule.to, ...(step === 'release' ? { availableAt: new Date() } : {}) } })
   await audit(tx, actor, `EARNING_${rule.to}`, 'EarningEntry', id, { status: entry.status }, { status: rule.to, amountMinor: entry.amountMinor.toString(), reason: reason ?? null })

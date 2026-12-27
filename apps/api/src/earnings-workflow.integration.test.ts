@@ -71,7 +71,7 @@ test('money moves only through staff verification, release, approval and an exte
 
 test('one ride can never hold two earnings', { skip: !enabled }, async () => {
   const { prisma, driver } = await fixture()
-  const ride = await prisma.ride.create({ data: { driverId: driver.id, provider: 'OORO_NATIVE', source: 'SYNTHETIC', state: 'RIDE_COMPLETED' } })
+  const ride = await prisma.ride.create({ data: { driverId: driver.id, provider: 'OORO_NATIVE', source: 'SYNTHETIC', state: 'COMPLETED' } })
   const add = () => prisma.earningEntry.create({ data: { driverId: driver.id, rideId: ride.id, type: 'AD_EARNING', amountMinor: 1n } })
   await add()
   await assert.rejects(add(), /Unique/)

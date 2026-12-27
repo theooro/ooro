@@ -62,6 +62,20 @@ test('playback earns no more than the creative lasts, and only for a named campa
   assert.deepEqual((await fixture.earnings()).map(entry => entry.amountMinor), [1000n])
 })
 
+test('finance can verify and release the earning of a real completed ride', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  const rideId = await fixture.start()
+  await fixture.upload([fixture.proof(rideId, 60)])
+  await fixture.send('RIDE_COMPLETED')
+  const [entry] = await fixture.earnings()
+  const staff = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
+  const bearer = (await issueTokens(staff.id, 'FINANCE', undefined, { mfaVerifiedAt: new Date() })).accessToken
+  for (const [step, status] of [['verify', 'VERIFIED'], ['release', 'AVAILABLE']] as const) {
+    const response = await app.inject({ method: 'POST', url: `/api/admin/earnings/${entry!.id}/${step}`, headers: { authorization: `Bearer ${bearer}` } })
+    assert.equal(response.json().data?.status, status, response.body)
+  }
+})
+
 test('a ride left unfinished does not swallow the next one', { skip: !enabled }, async () => {
   const fixture = await rideFixture()
   const first = await fixture.start()
