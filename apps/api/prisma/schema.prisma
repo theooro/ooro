@@ -2424,3 +2424,37 @@ model NotificationRead {
   @@id([notificationId, readerId])
   @@index([readerId])
 }
+
+// One row per archived object of proofs and their playback events. See src/domain/proof-retention.ts.
+model ProofArchive {
+  id             String    @id @default(uuid()) @db.Uuid
+  day            DateTime  @db.Date
+  revision       Int
+  part           Int
+  objectKey      String
+  sha256         String
+  bytes          Int
+  proofCount     Int
+  eventCount     Int
+  actualSeconds  BigInt
+  createdAt      DateTime  @default(now())
+  verifiedAt     DateTime?
+  eventsPrunedAt DateTime?
+  eventsPruned   Int       @default(0)
+
+  @@unique([day, revision, part])
+}
+
+model ProofHourlyAggregate {
+  hour          DateTime
+  displayId     String   @db.Uuid
+  campaignId    String
+  creativeId    String
+  status        String
+  plays         Int
+  completed     Int
+  actualSeconds BigInt
+
+  @@id([hour, displayId, campaignId, creativeId, status])
+  @@index([campaignId, hour])
+}
