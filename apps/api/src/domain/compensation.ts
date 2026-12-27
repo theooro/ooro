@@ -1,0 +1,131 @@
+/**
+ * Driver pay, from a plan agreed with the driver. No rate is built in: without an approved plan in
+ * force nothing accrues. Components are separate entries:
+ *
+ *   BASE_COMPENSATION      per verified duty session or per completed ride; no advertising needed
+ *   RIDE_EARNING           per completed, verified ride
+ *   AD_INCENTIVE           verified minutes of eligible playback, chargeable to advertising
+ *   OORO_FUNDED_INCENTIVE  minutes a screen played from cache after the advertiser's cutoff, inside its
+ *                          lease; paid by OORO and never billed
+ *   BONUS, ADJUSTMENT      entered by Finance with a reason
+ */
+import type { Prisma } from '@prisma/client'
+import { z } from 'zod'
+import { ApiError, notFound } from '../errors.js'
+
+type Tx = Prisma.TransactionClient
+type Actor = { userId: string; role: string }
+
+const paise = z.number().int().min(0).max(1_000_000_00)
+export const planRules = z.object({
+  basePaise: paise, baseBasis: z.enum(['DUTY_SESSION', 'RIDE']), minDutyMinutes: z.number().int().min(0).max(1440), maxBasePerDay: z.number().int().min(1).max(100),
+  ridePaise: paise, adPerMinutePaise: paise, compensateCachedPlays: z.boolean(),
+}).strict()
+export type PlanRules = z.infer<typeof planRules>
+
+const audit = (tx: Tx, actor: Actor, action: string, entityType: string, entityId: string, after: Prisma.InputJsonValue) =>
+  tx.auditLog.create({ data: { actorId: actor.userId, actorRole: actor.role, action, entityType, entityId, after } })
+
+export async function createPlan(tx: Tx, input: { name: string; rules: PlanRules }, actor: Actor) {
+  const plan = await tx.compensationPlan.create({ data: { name: input.name, rules: planRules.parse(input.rules), createdBy: actor.userId } })
+  await audit(tx, actor, 'COMPENSATION_PLAN_DRAFTED', 'CompensationPlan', plan.id, plan.rules as Prisma.InputJsonValue)
+  return plan
+}
+
+export async function approvePlan(tx: Tx, planId: string, actor: Actor) {
+  if (actor.role !== 'SUPER_ADMIN') throw new ApiError('FORBIDDEN', 'Only a Super Admin can approve pay rates', 403)
+  const plan = await tx.compensationPlan.findUnique({ where: { id: planId } })
+  if (!plan) throw notFound('Plan not found')
+  if (plan.approvedAt) return plan
+  const approved = await tx.compensationPlan.update({ where: { id: planId }, data: { approvedBy: actor.userId, approvedAt: new Date() } })
+  await audit(tx, actor, 'COMPENSATION_PLAN_APPROVED', 'CompensationPlan', planId, plan.rules as Prisma.InputJsonValue)
+  return approved
+}
+
+/** One plan is in force for a driver at a time; assigning another closes the earlier one. */
+export async function assignPlan(tx: Tx, input: { planId: string; driverId: string; effectiveFrom: Date }, actor: Actor) {
+  await lockDriver(tx, input.driverId)
+  const plan = await tx.compensationPlan.findUnique({ where: { id: input.planId } })
+  if (!plan?.approvedAt) throw new ApiError('PLAN_NOT_APPROVED', 'Only an approved plan can be assigned', 409)
+  if (!await tx.driver.findUnique({ where: { id: input.driverId }, select: { id: true } })) throw notFound('Driver not found')
+  const later = await tx.driverCompensation.findFirst({ where: { driverId: input.driverId, effectiveFrom: { gte: input.effectiveFrom } } })
+  if (later) throw new ApiError('PLAN_OVERLAP', 'A plan already starts on or after that date', 409)
+  await tx.driverCompensation.updateMany({ where: { driverId: input.driverId, OR: [{ effectiveUntil: null }, { effectiveUntil: { gt: input.effectiveFrom } }] }, data: { effectiveUntil: input.effectiveFrom } })
+  const assignment = await tx.driverCompensation.create({ data: { ...input, createdBy: actor.userId } })
+  await audit(tx, actor, 'COMPENSATION_ASSIGNED', 'Driver', input.driverId, { planId: input.planId, effectiveFrom: input.effectiveFrom.toISOString() })
+  return assignment
+}
+
+// The same lock ride events take, so accrual cannot race a completing ride.
+const lockDriver = (tx: Tx, driverId: string) => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${driverId}))`
+
+async function planAt(tx: Tx, driverId: string, at: Date) {
+  const assignment = await tx.driverCompensation.findFirst({ where: { driverId, effectiveFrom: { lte: at }, OR: [{ effectiveUntil: null }, { effectiveUntil: { gt: at } }] } })
+  if (!assignment) return null
+  const plan = await tx.compensationPlan.findUnique({ where: { id: assignment.planId } })
+  return plan?.approvedAt ? { id: plan.id, rules: planRules.parse(plan.rules) } : null
+}
+
+type Line = { driverId: string; rideId?: string; dutySessionId?: string; type: string; sourceKey: string; amount: number; planId: string; workedAt?: Date; metadata: Prisma.InputJsonValue }
+/** Written once per source. A later run may correct an amount only while it is still unverified. */
+async function put(tx: Tx, line: Line) {
+  const { amount, ...data } = line
+  const held = await tx.earningEntry.findUnique({ where: { sourceKey: line.sourceKey } })
+  if (!held) { if (amount > 0) await tx.earningEntry.create({ data: { ...data, amountMinor: BigInt(amount), status: 'PENDING' } }) }
+  else if (held.status === 'PENDING' && held.amountMinor !== BigInt(amount)) await tx.earningEntry.update({ where: { id: held.id }, data: { amountMinor: BigInt(amount), metadata: line.metadata } })
+}
+
+export async function accrueRide(tx: Tx, rideId: string) {
+  const ride = await tx.ride.findUnique({ where: { id: rideId }, select: { driverId: true, state: true, completedAt: true } })
+  if (!ride || ride.state !== 'COMPLETED' || !ride.completedAt) return
+  await lockDriver(tx, ride.driverId)
+  // Rides paid under the earlier single-entry rule are left as they are.
+  if (await tx.earningEntry.findFirst({ where: { rideId, type: 'AD_EARNING' }, select: { id: true } })) return
+  const plan = await planAt(tx, ride.driverId, ride.completedAt)
+  if (!plan) return
+  const { rules } = plan
+  const proofs = await tx.proofOfPlay.findMany({ where: { rideId, campaignId: { not: null }, creativeId: { not: null }, playbackCompleted: true, timingVerified: true, OR: [{ status: 'VALID' }, { invalidReason: 'AUTHORIZATION_ENDED' }] }, select: { status: true, creativeId: true, campaignId: true, actualDuration: true } })
+  const creatives = await tx.creative.findMany({ where: { id: { in: proofs.map(proof => proof.creativeId!) } }, select: { id: true, campaignId: true, durationSeconds: true, asset: { select: { durationSeconds: true } } } })
+  // A play counts for no longer than the creative lasts, whatever the screen reported.
+  const minutes = (valid: boolean) => Math.floor(proofs.filter(proof => (proof.status === 'VALID') === valid).reduce((sum, proof) => {
+    const creative = creatives.find(item => item.id === proof.creativeId && item.campaignId === proof.campaignId)
+    return sum + (creative ? Math.max(0, Math.min(proof.actualDuration ?? 0, creative.asset?.durationSeconds ?? creative.durationSeconds)) : 0)
+  }, 0) / 60)
+  const line = (type: string, amount: number, metadata: Prisma.InputJsonValue = {}) => put(tx, { driverId: ride.driverId, rideId, type, sourceKey: `ride:${rideId}:${type}`, amount, planId: plan.id, workedAt: ride.completedAt!, metadata })
+  if (rules.baseBasis === 'RIDE') await line('BASE_COMPENSATION', rules.basePaise)
+  await line('RIDE_EARNING', rules.ridePaise)
+  await line('AD_INCENTIVE', minutes(true) * rules.adPerMinutePaise, { minutes: minutes(true) })
+  await line('OORO_FUNDED_INCENTIVE', rules.compensateCachedPlays ? minutes(false) * rules.adPerMinutePaise : 0, { minutes: minutes(false), reason: 'Cached playback after the advertiser cutoff' })
+}
+
+const istDayStart = (at: Date) => new Date(Math.floor((at.getTime() + 19_800_000) / 86_400_000) * 86_400_000 - 19_800_000)
+
+export async function accrueDuty(tx: Tx, sessionId: string) {
+  const session = await tx.dutySession.findUnique({ where: { id: sessionId }, select: { driverId: true, startedAt: true, endedAt: true } })
+  if (!session?.endedAt) return
+  await lockDriver(tx, session.driverId)
+  const plan = await planAt(tx, session.driverId, session.startedAt)
+  if (!plan || plan.rules.baseBasis !== 'DUTY_SESSION') return
+  if (session.endedAt.getTime() - session.startedAt.getTime() < plan.rules.minDutyMinutes * 60_000) return
+  const sourceKey = `duty:${sessionId}:BASE_COMPENSATION`
+  if (await tx.earningEntry.findUnique({ where: { sourceKey } })) return
+  const day = istDayStart(session.startedAt)
+  const held = await tx.earningEntry.count({ where: { driverId: session.driverId, type: 'BASE_COMPENSATION', status: { not: 'REVERSED' }, workedAt: { gte: day, lt: new Date(day.getTime() + 86_400_000) } } })
+  if (held >= plan.rules.maxBasePerDay) return
+  await put(tx, { driverId: session.driverId, dutySessionId: sessionId, type: 'BASE_COMPENSATION', sourceKey, amount: plan.rules.basePaise, planId: plan.id, workedAt: session.startedAt, metadata: {} })
+}
+
+/** A bonus or correction, entered by a person, once per reference. */
+export async function addManualEarning(tx: Tx, input: { driverId: string; type: 'BONUS' | 'ADJUSTMENT'; amountPaise: number; reason: string; reference: string }, actor: Actor) {
+  await lockDriver(tx, input.driverId)
+  const sourceKey = `manual:${input.reference.trim().toUpperCase()}`
+  const held = await tx.earningEntry.findUnique({ where: { sourceKey } })
+  if (held) {
+    if (held.driverId === input.driverId && held.type === input.type && held.amountMinor === BigInt(input.amountPaise)) return held
+    throw new ApiError('REFERENCE_USED', 'This reference is already used', 409)
+  }
+  if (!await tx.driver.findUnique({ where: { id: input.driverId }, select: { id: true } })) throw notFound('Driver not found')
+  const entry = await tx.earningEntry.create({ data: { driverId: input.driverId, type: input.type, amountMinor: BigInt(input.amountPaise), status: 'PENDING', sourceKey, metadata: { reason: input.reason, enteredBy: actor.userId } } })
+  await audit(tx, actor, `EARNING_${input.type}_ENTERED`, 'EarningEntry', entry.id, { driverId: input.driverId, amountPaise: input.amountPaise, reason: input.reason, reference: input.reference })
+  return entry
+}

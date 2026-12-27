@@ -38,9 +38,9 @@ import { receiptPdf } from './domain/receipt.js'
 import { boundedLocationLimit, shouldRecordDisplayLocation, validDisplayLocation } from './domain/display-location.js'
 import { getDisplayConnectivity, isVerifiedCurrentPlayback } from './domain/display-health.js'
 import { pairingStateAfterAdminRecoveryRequest, pairingStateAfterAuthenticatedHeartbeat } from './domain/display-pairing-state.js'
-import { earningRule, rideEarning } from './domain/earning-rule.js'
+import { accrueRide } from './domain/compensation.js'
 import { sealPayoutValue, validPayoutValue } from './domain/payout-data.js'
-import { maxPlaybackAgeDays, playbackRefusal } from './domain/playback-authorization.js'
+import { cutoffBefore, maxPlaybackAgeDays, playbackRefusal } from './domain/playback-authorization.js'
 import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand } from './domain/display-command.js'
 import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay } from './domain/proof-policy.js'
 import { completeMfaChallenge, mfaFreshMillis, resetAdminMfa, startMfaChallenge, stepUpMfa, unlockEnrollment } from './domain/admin-mfa.js'
@@ -1794,22 +1794,12 @@ async function verifyAndStartSession(db: Prisma.TransactionClient, rideId: strin
   if (ride.displayId) await db.displayCommand.create({ data: { displayId: ride.displayId, commandType: 'START_SESSION', payload: { rideId, campaignSessionId: session.id, issuedAt: new Date().toISOString(), requestId } as any, expiresAt: new Date(Date.now() + 120000) } })
 }
 async function finishRide(db: Prisma.TransactionClient, rideId: string, requestId: string) {
-  const ride = await db.ride.findUnique({ where: { id: rideId }, include: { campaignSessions: true, proofs: true, locations: true, earnings: true } }); if (!ride || ride.earnings.length) return
+  const ride = await db.ride.findUnique({ where: { id: rideId }, include: { campaignSessions: true } }); if (!ride || ride.completedAt) return
   if (ride.displayId) await db.displayCommand.create({ data: { displayId: ride.displayId, commandType: 'STOP_SESSION', payload: { rideId, requestId } as any, expiresAt: new Date(Date.now() + 120000) } })
   await db.ride.update({ where: { id: rideId }, data: { state: 'COMPLETED', completedAt: new Date(), verificationStatus: ride.verificationStatus } })
   if (ride.campaignSessions[0]) await db.campaignSession.update({ where: { id: ride.campaignSessions[0].id }, data: { status: 'COMPLETED', endedAt: new Date() } })
-  // A screen reports how long it played; no play counts for longer than the creative lasts, and a proof
-  // that names no campaign and creative passed none of the delivery checks.
-  const counted = ride.proofs.filter((p) => p.status === 'VALID' && p.campaignId && p.creativeId)
-  const creatives = await db.creative.findMany({ where: { id: { in: counted.map((p) => p.creativeId!) } }, select: { id: true, campaignId: true, durationSeconds: true, asset: { select: { durationSeconds: true } } } })
-  const validSeconds = counted.reduce((sum, p) => {
-    const creative = creatives.find((item) => item.id === p.creativeId && item.campaignId === p.campaignId)
-    return sum + (creative ? Math.max(0, Math.min(p.actualDuration ?? 0, creative.asset?.durationSeconds ?? creative.durationSeconds)) : 0)
-  }, 0)
-  const rule = earningRule()
-  const amount = rideEarning(rule, validSeconds)
-  if (amount <= 0n) return
-  await db.earningEntry.create({ data: { driverId: ride.driverId, rideId, campaignSessionId: ride.campaignSessions[0]?.id, type: 'AD_EARNING', amountMinor: amount, status: 'PENDING', metadata: { validSeconds, ruleVersion: rule.version } as any } })
+  // Pay follows the driver's agreed plan; none of it waits on the screen except the advertising incentive.
+  await accrueRide(db, rideId)
 }
 app.post('/api/mobility/events', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const input = bodyOf(request, z.object({ events: z.array(eventSchema).min(1).max(50).optional(), event: eventSchema.optional() })); const events = input.events ?? (input.event ? [input.event] : []); if (!events.length) throw new ApiError('VALIDATION_ERROR', 'At least one event is required', 422); const activeDuty = await prisma.dutySession.findFirst({ where: { driverId: driver.id, status: 'ACTIVE' } }); if ((await missingConsents(prisma, driver.id, ['DATA_PROCESSING'])).length) throw new ApiError('CONSENT_REQUIRED', 'Data processing consent is required', 403); if (events.some((event) => event.source === 'NOTIFICATION') && !activeDuty) throw new ApiError('DUTY_SESSION_REQUIRED', 'Notification ride events require an active duty session', 409); const results = []; for (const event of events) results.push(await processMobilityEvent(driver, event, request.id)); if (activeDuty) await prisma.dutySession.update({ where: { id: activeDuty.id }, data: { lastEventAt: new Date() } }); return ok(request, results, reply) })
 app.post('/api/rides/:rideId/locations', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const { rideId } = request.params as { rideId: string }; const ride = await prisma.ride.findFirst({ where: { id: rideId, driverId: driver.id } }); if (!ride) throw notFound('Ride not found'); if (ride.shiftId) throw forbidden("Use versioned ride sync"); if ((await missingConsents(prisma, driver.id)).length) throw new ApiError('CONSENT_REQUIRED', 'Consent is required to record location', 403); const since = new Date(onPhoneClock(+(await keepPointsSince(prisma, driver.id)), request.headers['x-ooro-device-time'])); const { points } = bodyOf(request, z.object({ points: z.array(z.object({ timestamp: z.coerce.date(), latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180), accuracy: z.number().nonnegative(), speed: z.number().nonnegative().optional(), bearing: z.number().optional() })).max(500) })); await prisma.rideLocation.createMany({ data: points.filter((p) => p.timestamp >= since).map((p) => ({ rideId, occurredAt: p.timestamp, latitude: p.latitude, longitude: p.longitude, accuracy: p.accuracy, speed: p.speed, bearing: p.bearing })) }); return ok(request, { accepted: points.length }, reply) })
@@ -1842,7 +1832,7 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
   const once = <T>(key: string, load: () => Promise<T>) => (looked.get(key) ?? looked.set(key, load()).get(key)!) as Promise<T>
   const assignment = (campaignId: string) => once(`assignment:${campaignId}`, () => prisma.displayCampaignAssignment.findUnique({ where: { displayId_campaignId: { displayId: display.id, campaignId } }, select: { id: true, offlineQuotaRevision: true } }))
   const windows = (campaignId: string) => once(`windows:${campaignId}`, () => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(campaignId)
-    ? prisma.deliveryAuthorization.findMany({ where: { displayId: display.id, campaignId }, select: { validFrom: true, validUntil: true } }) : Promise.resolve([]))
+    ? prisma.deliveryAuthorization.findMany({ where: { displayId: display.id, campaignId }, select: { validFrom: true, validUntil: true, campaignStartsAt: true, campaignEndsAt: true } }) : Promise.resolve([]))
   const ids = input.events.map(e => canonicalProofId(e.proofId, e.eventId)).filter((id): id is string => !!id && !id.includes('\0'))
   const stored = new Map<string, any>((await prisma.proofOfPlay.findMany({ where: { proofId: { in: ids } } })).map(item => [item.proofId, item]))
   // Written together after every proof has been judged; nothing is acknowledged before that commits.
@@ -1901,7 +1891,12 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
       }
       if (assetId && !(await once(`asset:${assetId}:${e.creativeId}`, () => prisma.asset.findFirst({ where: { id: assetId, creativeId: e.creativeId }, select: { id: true } })))) throw new ApiError('PROOF_ASSET_CREATIVE_MISMATCH', 'Asset does not belong to creative', 422)
     }
-    const refusal = e.campaignId ? playbackRefusal(await windows(e.campaignId), started, new Date(), MANIFEST_AUTHORIZATION_LEASE_MS, maxPlaybackAgeDays()) : null
+    let refusal = e.campaignId ? playbackRefusal(await windows(e.campaignId), started, new Date(), MANIFEST_AUTHORIZATION_LEASE_MS, maxPlaybackAgeDays()) : null
+    // A screen that acknowledged a sync after the cutoff had heard: that play is not from a cached authorization.
+    if (refusal === 'AUTHORIZATION_ENDED') {
+      const cutoff = cutoffBefore(await windows(e.campaignId!), started.getTime())!
+      if (await prisma.displayCommand.findFirst({ where: { displayId: display.id, commandType: 'SYNC_MANIFEST', acknowledgedAt: { gt: new Date(cutoff), lte: started } }, select: { id: true } })) refusal = 'AUTHORIZATION_EXPIRED'
+    }
     const location = await locationAt(started)
     const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, timingVerified: e.timingVerified, status: misplaced || refusal ? 'REJECTED' : canonicalProofStatus(succeeded, actual, expected, e.timingVerified), invalidReason: misplaced ? 'PROOF_SLOT_MISMATCH' : refusal ?? (e.timingVerified ? e.failureReason : 'OFFLINE_TIME_UNVERIFIED'), slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any
     if (e.campaignId) {

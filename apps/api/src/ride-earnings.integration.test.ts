@@ -19,6 +19,8 @@ async function rideFixture() {
   await prisma.displayHeartbeat.create({ data: { displayId: display.id, occurredAt: new Date() } })
   await prisma.driverConsentEvent.createMany({ data: CONSENT_PURPOSES.map(purpose => ({ driverId, purpose, action: 'GRANTED', version: CONSENT_DOCUMENTS[purpose].version, locale: 'en', contentHash: consentHash(purpose, 'en'), source: 'DRIVER_APP' })) })
   await prisma.dutySession.create({ data: { driverId, status: 'ACTIVE', startedAt: new Date() } })
+  const plan = await prisma.compensationPlan.create({ data: { name: `Synthetic ${token}`, createdBy: user.id, approvedBy: user.id, approvedAt: new Date(), rules: { basePaise: 800, baseBasis: 'RIDE', minDutyMinutes: 0, maxBasePerDay: 1, ridePaise: 0, adPerMinutePaise: 100, compensateCachedPlays: false } } })
+  await prisma.driverCompensation.create({ data: { driverId, planId: plan.id, effectiveFrom: new Date(Date.now() - 86_400_000), createdBy: user.id } })
   const campaign = await prisma.campaign.create({ data: { name: `Synthetic earnings ${token}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST' } })
   const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'main', type: 'IMAGE', status: 'APPROVED', durationSeconds: 60 } })
   await prisma.displayCampaignAssignment.create({ data: { campaignId: campaign.id, displayId: display.id } })
@@ -35,7 +37,7 @@ async function rideFixture() {
   }
   const proof = (rideId: string, seconds: number, extra: Record<string, unknown> = {}) => ({ eventId: randomUUID(), rideId, campaignId: campaign.id, creativeId: creative.id, slot: 'MAIN', startedAt: new Date(Date.now() - 60_000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 60, actualDuration: seconds, playbackCompleted: true, ...extra })
   const upload = (events: object[]) => app.inject({ method: 'POST', url: '/api/device/proof-of-play', headers: { authorization: `Bearer ${token}` }, payload: { events } })
-  const earnings = () => prisma.earningEntry.findMany({ where: { driverId } })
+  const earnings = () => prisma.earningEntry.findMany({ where: { driverId }, orderBy: { type: 'asc' } })
   return { driverId, start, send, proof, upload, earnings }
 }
 
@@ -49,7 +51,7 @@ test('a completed ride earns once, however often completion is reported', { skip
   const replies = await Promise.all([fixture.send('RIDE_COMPLETED', completion), fixture.send('RIDE_COMPLETED', completion), ...Array.from({ length: 6 }, () => fixture.send('RIDE_COMPLETED'))])
   for (const reply of replies) assert.equal(reply.statusCode, 200, reply.body)
   // 800 paise for the ride and 100 for each of the three verified minutes.
-  assert.deepEqual((await fixture.earnings()).map(entry => [entry.amountMinor, entry.status]), [[1100n, 'PENDING']])
+  assert.deepEqual((await fixture.earnings()).map(entry => [entry.type, entry.amountMinor, entry.status]), [['AD_INCENTIVE', 300n, 'PENDING'], ['BASE_COMPENSATION', 800n, 'PENDING']])
   assert.equal((await prisma.ride.findUniqueOrThrow({ where: { id: rideId } })).state, 'COMPLETED')
 })
 
@@ -59,7 +61,7 @@ test('playback earns no more than the creative lasts, and only for a named campa
   const unnamed = fixture.proof(rideId, 60, { campaignId: undefined, creativeId: undefined })
   assert.equal((await fixture.upload([fixture.proof(rideId, 2_000_000_000, { expectedDuration: 1 }), fixture.proof(rideId, 60), unnamed])).statusCode, 200)
   await fixture.send('RIDE_COMPLETED')
-  assert.deepEqual((await fixture.earnings()).map(entry => entry.amountMinor), [1000n])
+  assert.deepEqual((await fixture.earnings()).map(entry => entry.amountMinor), [200n, 800n])
 })
 
 test('finance can verify and release the earning of a real completed ride', { skip: !enabled }, async () => {
@@ -67,7 +69,7 @@ test('finance can verify and release the earning of a real completed ride', { sk
   const rideId = await fixture.start()
   await fixture.upload([fixture.proof(rideId, 60)])
   await fixture.send('RIDE_COMPLETED')
-  const [entry] = await fixture.earnings()
+  const entry = (await fixture.earnings()).find(item => item.type === 'BASE_COMPENSATION')
   const staff = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
   const bearer = (await issueTokens(staff.id, 'FINANCE', undefined, { mfaVerifiedAt: new Date() })).accessToken
   for (const [step, status] of [['verify', 'VERIFIED'], ['release', 'AVAILABLE']] as const) {
@@ -84,5 +86,12 @@ test('a ride left unfinished does not swallow the next one', { skip: !enabled },
   await fixture.upload([fixture.proof(second, 60)])
   await fixture.send('RIDE_COMPLETED')
   assert.equal((await prisma.ride.findUniqueOrThrow({ where: { id: second } })).state, 'COMPLETED')
-  assert.equal((await fixture.earnings()).length, 1)
+  assert.deepEqual((await fixture.earnings()).map(entry => entry.type), ['AD_INCENTIVE', 'BASE_COMPENSATION'])
+})
+
+test('a completed ride pays its base when no advertising could play at all', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  await fixture.start()
+  await fixture.send('RIDE_COMPLETED')
+  assert.deepEqual((await fixture.earnings()).map(entry => [entry.type, entry.amountMinor]), [['BASE_COMPENSATION', 800n]])
 })

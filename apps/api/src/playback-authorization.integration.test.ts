@@ -83,3 +83,25 @@ test('concurrent assignment and status changes leave exactly the current authori
   await prisma.displayCampaignAssignment.deleteMany({ where: { displayId: screen.display.id } })
   assert.equal(await prisma.deliveryAuthorization.count({ where: { displayId: screen.display.id, validUntil: null } }), 0)
 })
+
+test('a screen that had already heard of the removal is not playing from cache', { skip: !enabled }, async () => {
+  const screen = await screenFixture()
+  await screen.assign(false); await tick()
+  const unaware = screen.proof()
+  await tick()
+  await prisma.displayCommand.create({ data: { displayId: screen.display.id, commandType: 'SYNC_MANIFEST', status: 'ACKNOWLEDGED', acknowledgedAt: new Date() } })
+  await tick()
+  assert.equal(await screen.judged(unaware), 'AUTHORIZATION_ENDED', 'played before the screen heard')
+  assert.equal(await screen.judged(screen.proof()), 'AUTHORIZATION_EXPIRED', 'played after it acknowledged the change')
+})
+
+test('the campaign end date cuts delivery off, and changing it later reaches back to nothing', { skip: !enabled }, async () => {
+  const screen = await screenFixture()
+  await tick()
+  const authorized = screen.proof()
+  await tick()
+  await prisma.campaign.update({ where: { id: screen.campaign.id }, data: { endsAt: new Date() } })
+  await tick()
+  assert.equal(await screen.judged(authorized), 'VALID', 'played before the date was changed')
+  assert.equal(await screen.judged(screen.proof()), 'AUTHORIZATION_ENDED', 'played after the new end')
+})

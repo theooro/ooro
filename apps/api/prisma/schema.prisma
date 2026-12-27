@@ -1256,6 +1256,10 @@ model EarningEntry {
   status            String           @default("PENDING")
   availableAt       DateTime?
   metadata          Json?
+  dutySessionId     String?          @db.Uuid
+  planId            String?          @db.Uuid
+  sourceKey         String?          @unique
+  workedAt          DateTime?
   createdAt         DateTime         @default(now())
   driver            Driver           @relation(fields: [driverId], references: [id])
   ride              Ride?            @relation(fields: [rideId], references: [id])
@@ -2471,6 +2475,8 @@ model DeliveryAuthorization {
   revision   Int
   validFrom  DateTime
   validUntil DateTime?
+  campaignStartsAt DateTime?
+  campaignEndsAt   DateTime?
 
   @@index([displayId, campaignId])
 }
@@ -2488,4 +2494,27 @@ model CampaignLedgerEntry {
 
   @@unique([type, reference])
   @@index([campaignId])
+}
+
+// Pay rates agreed with drivers. Usable only once a Super Admin has approved them.
+model CompensationPlan {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name       String
+  rules      Json
+  createdBy  String    @db.Uuid
+  createdAt  DateTime  @default(now())
+  approvedBy String?   @db.Uuid
+  approvedAt DateTime?
+}
+
+model DriverCompensation {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  driverId       String    @db.Uuid
+  planId         String    @db.Uuid
+  effectiveFrom  DateTime
+  effectiveUntil DateTime?
+  createdBy      String    @db.Uuid
+  createdAt      DateTime  @default(now())
+
+  @@index([driverId, effectiveFrom])
 }

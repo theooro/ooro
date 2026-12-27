@@ -33,11 +33,16 @@ export async function moveEarning(tx: Prisma.TransactionClient, id: string, step
   if (entry.status === rule.to) return entry
   if (!(rule.from as readonly string[]).includes(entry.status)) throw new ApiError('EARNING_STATE', `An earning that is ${entry.status} cannot be ${step}d`, 409)
   if (step === 'reverse' && !reason) throw new ApiError('REASON_REQUIRED', 'Say why the earning is reversed', 422)
-  // A ride earning is verified against a completed ride that has playback behind it.
+  // Each component is checked against what it pays for. Base and ride pay never depend on a screen.
   if (step === 'verify' && entry.rideId) {
     const ride = await tx.ride.findUnique({ where: { id: entry.rideId }, select: { state: true, driverId: true } })
-    const plays = await tx.proofOfPlay.count({ where: { rideId: entry.rideId, status: 'VALID' } })
-    if (ride?.state !== 'COMPLETED' || ride.driverId !== entry.driverId || !plays) throw new ApiError('RIDE_NOT_VERIFIED', 'The ride behind this earning does not reconcile', 409)
+    if (ride?.state !== 'COMPLETED' || ride.driverId !== entry.driverId) throw new ApiError('RIDE_NOT_VERIFIED', 'The ride behind this earning does not reconcile', 409)
+    const needs = entry.type === 'OORO_FUNDED_INCENTIVE' ? { invalidReason: 'AUTHORIZATION_ENDED' } : ['AD_INCENTIVE', 'AD_EARNING'].includes(entry.type) ? { status: 'VALID' } : null
+    if (needs && !await tx.proofOfPlay.count({ where: { rideId: entry.rideId, ...needs } })) throw new ApiError('PLAYBACK_NOT_VERIFIED', 'No eligible playback supports this incentive', 409)
+  }
+  if (step === 'verify' && entry.dutySessionId) {
+    const session = await tx.dutySession.findUnique({ where: { id: entry.dutySessionId }, select: { driverId: true, endedAt: true } })
+    if (!session?.endedAt || session.driverId !== entry.driverId) throw new ApiError('DUTY_NOT_VERIFIED', 'The duty session behind this earning does not reconcile', 409)
   }
   const updated = await tx.earningEntry.update({ where: { id }, data: { status: rule.to, ...(step === 'release' ? { availableAt: new Date() } : {}) } })
   await audit(tx, actor, `EARNING_${rule.to}`, 'EarningEntry', id, { status: entry.status }, { status: rule.to, amountMinor: entry.amountMinor.toString(), reason: reason ?? null })
