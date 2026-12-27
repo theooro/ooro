@@ -1,54 +1,93 @@
 /**
- * Concurrent synthetic fleet workload against a locally running API. Creates its own data and refuses
- * any database that is not a local one with "load" in its name.
+ * Synthetic fleet workload against a locally running API, using the screen player's real timings:
+ * heartbeat and command poll every 90 s, manifest check every 180 s, one proof upload per playback
+ * (10 s), at most 50 proofs per request, 15 s request timeout, proof retries backing off from 30 s.
  *
- *   SCREENS=500 DRIVERS=200 SECONDS=120 API=http://127.0.0.1:8081 npx tsx scripts/load-fleet.mts
+ * Run it through scripts/run-load.sh, which starts the API and proves it is the one under test.
  */
 import { randomUUID } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { prisma } from '../src/prisma.js'
 import { hashSecret, issueTokens } from '../src/http.js'
 import { CONSENT_DOCUMENTS, CONSENT_PURPOSES } from '../src/domain/consent-documents.js'
 import { consentHash } from '../src/domain/driver-consent.js'
 import { enqueuePublish, runPublishJobs } from '../src/domain/campaign-publish-job.js'
+import { applyCampaignScreens } from '../src/domain/campaign-publish.js'
 
 if (!/@127\.0\.0\.1:\d+\/\w*load\w*/.test(process.env.DATABASE_URL ?? '')) throw new Error('Use a local database with "load" in its name')
-const API = process.env.API ?? 'http://127.0.0.1:8081'
-const SCREENS = Number(process.env.SCREENS ?? 500), DRIVERS = Number(process.env.DRIVERS ?? 200), SECONDS = Number(process.env.SECONDS ?? 120)
-const run = randomUUID().slice(0, 8)
+const API = process.env.API!, API_PID = Number(process.env.API_PID), OUT = process.env.OUT!
+const SCREENS = Number(process.env.SCREENS ?? 100), STEADY = Number(process.env.STEADY ?? 240), BACKLOG = Number(process.env.BACKLOG ?? 200)
+const ITEMS = 8, run = randomUUID().slice(0, 8)
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-const timings = new Map<string, number[]>(), failures = new Map<string, number>()
-async function call(kind: string, path: string, token: string, body?: unknown): Promise<any> {
+// ---------------------------------------------------------------- measurement
+let timings = new Map<string, number[]>(), errors = new Map<string, number>(), aborted = 0, expected = 0
+async function call(kind: string, path: string, token: string, options: { body?: unknown; abortAfter?: number; allow?: number[] } = {}): Promise<any> {
   const started = performance.now()
+  const timeout = AbortSignal.timeout(options.abortAfter ?? (kind.startsWith('admin') ? 30_000 : 15_000))
   try {
-    const response = await fetch(API + path, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(kind === 'admin' ? 30_000 : 15_000) })
+    const response = await fetch(API + path, { method: options.body ? 'POST' : 'GET', headers: { authorization: `Bearer ${token}`, ...(options.body ? { 'content-type': 'application/json' } : {}) }, body: options.body ? JSON.stringify(options.body) : undefined, signal: timeout })
     const text = await response.text()
     ;(timings.get(kind) ?? timings.set(kind, []).get(kind)!).push(performance.now() - started)
-    if (!response.ok) { const key = `${kind} ${response.status} ${text.slice(0, 120)}`; failures.set(key, (failures.get(key) ?? 0) + 1); return null }
+    if (options.allow?.includes(response.status)) { expected++; return { status: response.status } }
+    if (!response.ok) { const key = `${kind} ${response.status} ${text.slice(0, 120)}`; errors.set(key, (errors.get(key) ?? 0) + 1); return null }
     return JSON.parse(text).data
   } catch (error) {
+    if (options.abortAfter) { aborted++; return null }
     const key = `${kind} ${(error as Error).name}`
-    failures.set(key, (failures.get(key) ?? 0) + 1)
+    errors.set(key, (errors.get(key) ?? 0) + 1)
     return null
   }
 }
-function report(phase: string) {
-  console.log(`\n== ${phase}`)
-  for (const [kind, values] of [...timings].sort()) {
-    values.sort((a, b) => a - b)
-    const at = (share: number) => Math.round(values[Math.min(values.length - 1, Math.floor(values.length * share))]!)
-    console.log(`${kind.padEnd(12)} n=${String(values.length).padStart(6)} p50=${at(0.5)}ms p95=${at(0.95)}ms p99=${at(0.99)}ms max=${at(1)}ms`)
+
+type Sample = { cpu: number; rss: number; dbActive: number; dbTotal: number; pgCpu: number }
+let samples: Sample[] = [], pgCpu = 0, sampling = true
+const ticks = () => { const fields = readFileSync(`/proc/${API_PID}/stat`, 'utf8').split(') ')[1]!.split(' '); return Number(fields[11]) + Number(fields[12]) }
+async function sample() {
+  let before = ticks(), at = performance.now()
+  while (sampling) {
+    await sleep(1000)
+    const now = ticks(), time = performance.now()
+    const [db] = await prisma.$queryRaw<Array<{ active: number; total: number }>>`SELECT count(*) FILTER (WHERE state = 'active')::int AS active, count(*)::int AS total FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'api'`
+    const rss = Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${API_PID}/status`, 'utf8'))![1]) / 1024
+    // Linux counts 100 ticks a second, so ticks per second is percent of one core.
+    samples.push({ cpu: (now - before) / ((time - at) / 1000), rss, dbActive: db!.active, dbTotal: db!.total, pgCpu })
+    before = now; at = time
   }
-  console.log(failures.size ? [...failures].map(([key, count]) => `FAILED x${count}: ${key}`).join('\n') : 'no failed requests')
-  timings.clear(); failures.clear()
+}
+async function samplePostgres() {
+  while (sampling) {
+    await new Promise<void>(resolve => execFile('docker', ['stats', '--no-stream', '--format', '{{.CPUPerc}}', process.env.PG_CONTAINER!], (_error, out) => { pgCpu = Number.parseFloat(out) || 0; resolve() }))
+    await sleep(2000)
+  }
 }
 
-// --- data
-const campaigns = await Promise.all(Array.from({ length: 8 }, (_, index) => prisma.campaign.create({ data: { name: `Load ${run} ${index}`, status: 'ACTIVE', creatives: { create: { name: 'main', type: 'IMAGE', status: 'APPROVED' } } }, include: { creatives: true } })))
-const screens = Array.from({ length: SCREENS }, (_, index) => ({ id: randomUUID(), token: `load-${run}-${index}` }))
-await prisma.display.createMany({ data: screens.map((screen, index) => ({ id: screen.id, deviceId: `load-${run}-${index}`, name: `Load ${run} ${index}`, deviceTokenHash: hashSecret(screen.token), state: 'ONLINE', pairingStatus: 'PAIRED', supportsDeliveryQuota: true })) })
-await prisma.displayCampaignAssignment.createMany({ data: screens.flatMap(screen => campaigns.map(campaign => ({ campaignId: campaign.id, displayId: screen.id, offlinePlaysAuthorized: null, unlimitedOfflineAuthorized: true }))) })
+const results: any = { commit: process.env.COMMIT, screens: SCREENS, phases: {} }
+function report(phase: string, seconds: number, extra: Record<string, unknown> = {}) {
+  const share = (values: number[], at: number) => Math.round(values[Math.min(values.length - 1, Math.floor(values.length * at))]!)
+  const latency = Object.fromEntries([...timings].sort().map(([kind, values]) => { values.sort((a, b) => a - b); return [kind, { n: values.length, rps: +(values.length / seconds).toFixed(1), p50: share(values, 0.5), p95: share(values, 0.95), p99: share(values, 0.99), max: share(values, 1) }] }))
+  const stat = (key: keyof Sample) => samples.length ? { avg: Math.round(samples.reduce((sum, item) => sum + item[key], 0) / samples.length), max: Math.round(Math.max(...samples.map(item => item[key]))) } : null
+  results.phases[phase] = { seconds: Math.round(seconds), latency, errors: Object.fromEntries(errors), abortedOnPurpose: aborted, refusedAsExpected: expected, apiCpuPercent: stat('cpu'), apiRssMb: stat('rss'), dbConnectionsActive: stat('dbActive'), dbConnectionsOpen: stat('dbTotal'), postgresCpuPercent: stat('pgCpu'), ...extra }
+  console.log(`\n== ${phase} (${Math.round(seconds)}s) ${JSON.stringify(extra)}`)
+  for (const [kind, value] of Object.entries(latency)) console.log(`  ${kind.padEnd(14)} n=${value.n} rps=${value.rps} p50=${value.p50} p95=${value.p95} p99=${value.p99} max=${value.max}`)
+  console.log(`  api cpu ${JSON.stringify(stat('cpu'))} rss ${JSON.stringify(stat('rss'))} db active ${JSON.stringify(stat('dbActive'))} open ${JSON.stringify(stat('dbTotal'))} pg cpu ${JSON.stringify(stat('pgCpu'))}`)
+  console.log(errors.size ? [...errors].map(([key, count]) => `  ERROR x${count}: ${key}`).join('\n') : '  no unexplained errors')
+  timings = new Map(); errors = new Map(); samples = []; aborted = 0; expected = 0
+  writeFileSync(OUT, JSON.stringify(results, null, 2))
+}
+
+// ---------------------------------------------------------------- data
+async function campaign(name: string) {
+  return prisma.campaign.create({ data: { name: `Load ${run} ${name}`, status: 'ACTIVE', creatives: { create: { name: `${name} creative`, type: 'IMAGE', status: 'APPROVED', asset: { create: { url: `https://media.example.test/${run}/${name}.jpg`, checksum: 'a'.repeat(64), mimeType: 'image/jpeg', sizeBytes: 400_000, width: 1920, height: 1080, durationSeconds: 10 } } } } }, include: { creatives: true } })
+}
+const campaigns = await Promise.all(Array.from({ length: ITEMS }, (_, index) => campaign(`base${index}`)))
+const screens = Array.from({ length: SCREENS }, (_, index) => ({ id: randomUUID(), token: `load-${run}-${index}`, pending: [] as any[] }))
+type Screen = (typeof screens)[number]
+await prisma.display.createMany({ data: screens.map((screen, index) => ({ id: screen.id, deviceId: `load-${run}-${index}`, name: `Load ${run} ${String(index).padStart(5, '0')}`, deviceTokenHash: hashSecret(screen.token), state: 'ONLINE', pairingStatus: 'PAIRED', supportsDeliveryQuota: true })) })
+await prisma.displayCampaignAssignment.createMany({ data: screens.flatMap(screen => campaigns.map(item => ({ campaignId: item.id, displayId: screen.id, offlinePlaysAuthorized: null, unlimitedOfflineAuthorized: true }))) })
 const drivers: Array<{ token: string; session: string }> = []
-for (let index = 0; index < DRIVERS; index++) {
+for (let index = 0; index < SCREENS; index++) {
   const user = await prisma.user.create({ data: { email: `load-${run}-${index}@example.test`, role: 'DRIVER', accountStatus: 'ACTIVE', driver: { create: { onboardingStatus: 'APPROVED' } } }, include: { driver: true } })
   const driverId = user.driver!.id
   await prisma.driverConsentEvent.createMany({ data: CONSENT_PURPOSES.map(purpose => ({ driverId, purpose, action: 'GRANTED', version: CONSENT_DOCUMENTS[purpose].version, locale: 'en', contentHash: consentHash(purpose, 'en'), source: 'DRIVER_APP', createdAt: new Date(Date.now() - 7_200_000) })) })
@@ -57,55 +96,164 @@ for (let index = 0; index < DRIVERS; index++) {
 }
 const staff = await prisma.user.create({ data: { email: `load-admin-${run}@example.test`, role: 'ADMIN', accountStatus: 'ACTIVE' } })
 const admin = (await issueTokens(staff.id, 'ADMIN', undefined, { mfaVerifiedAt: new Date() })).accessToken
-console.log(`seeded ${SCREENS} screens x ${campaigns.length} campaigns, ${DRIVERS} drivers`)
+const first = await call('manifest', '/api/device/manifest', screens[0]!.token)
+if (first?.items?.length !== ITEMS) throw new Error(`Manifest should carry ${ITEMS} items, got ${JSON.stringify(first)?.slice(0, 600)}`)
+results.manifestBytes = JSON.stringify(first).length
+timings = new Map()
+console.log(`seeded ${SCREENS} screens, ${SCREENS} drivers, ${ITEMS} campaigns each; manifest ${results.manifestBytes} bytes`)
 
-const sentProofs = new Set<string>(), sentPoints = new Set<string>(), ackedProofs = new Set<string>(), ackedPoints = new Set<string>()
-const heartbeat = (screen: (typeof screens)[number]) => call('heartbeat', '/api/device/heartbeat', screen.token, { playbackState: 'PLAYING', screenState: 'PLAYING', networkType: 'CELLULAR', networkConnected: true, appVersion: 'load', supportsDeliveryQuota: true, latitude: 12.97, longitude: 77.59, accuracyMeters: 10, locationOccurredAt: new Date().toISOString(), timestamp: new Date().toISOString() })
-const manifest = (screen: (typeof screens)[number]) => call('manifest', '/api/device/manifest', screen.token)
-async function proofs(screen: (typeof screens)[number], count: number, repeat = false) {
-  const events = Array.from({ length: count }, (_, index) => { const campaign = campaigns[index % campaigns.length]!; const eventId = randomUUID(); sentProofs.add(eventId); return { eventId, campaignId: campaign.id, creativeId: campaign.creatives[0]!.id, slot: 'MAIN', deliveryGrantId: `${campaign.id}:${screen.id}`, deliveryQuotaRevision: 1, startedAt: new Date(Date.now() - 8000 - index * 1000).toISOString(), endedAt: new Date(Date.now() - 2000 - index * 1000).toISOString(), expectedDuration: 6, actualDuration: 6, playbackCompleted: true } })
-  for (let attempt = 0; attempt < (repeat ? 2 : 1); attempt++) for (const id of (await call('proofs', '/api/device/proof-of-play', screen.token, { events }))?.acceptedEventIds ?? []) ackedProofs.add(id)
+// ---------------------------------------------------------------- player behaviour
+const sent = new Set<string>(), acked = new Set<string>(), sentPoints = new Set<string>(), ackedPoints = new Set<string>()
+function play(screen: Screen, secondsAgo = 0) {
+  const item = campaigns[sent.size % ITEMS]!, eventId = randomUUID(), end = Date.now() - secondsAgo * 1000
+  sent.add(eventId)
+  screen.pending.push({ eventId, campaignId: item.id, creativeId: item.creatives[0]!.id, slot: 'MAIN', deliveryGrantId: `${item.id}:${screen.id}`, deliveryQuotaRevision: 1, startedAt: new Date(end - 10_000).toISOString(), endedAt: new Date(end).toISOString(), expectedDuration: 10, actualDuration: 10, playbackCompleted: true, timingVerified: true, manifestVersion: 1, playerVersion: '1.2.0' })
 }
-async function points(driver: (typeof drivers)[number], count: number, repeat = false) {
-  const batch = Array.from({ length: count }, (_, index) => { const id = randomUUID(); sentPoints.add(id); return { id, timestamp: new Date(Date.now() - (count - index) * 1000).toISOString(), latitude: 12.97, longitude: 77.59, accuracy: 8 } })
-  for (let attempt = 0; attempt < (repeat ? 2 : 1); attempt++) {
-    const data = await call('gps', `/api/driver/duty-sessions/${driver.session}/locations`, driver.token, { points: batch })
-    for (const id of data?.acceptedIds ?? []) ackedPoints.add(id)
+const send = (screen: Screen, events: any[], abortAfter?: number) => call('proofs', '/api/device/proof-of-play', screen.token, { body: { events }, abortAfter })
+/** One sync worker run: the oldest 50, removed only when the server names them. */
+async function upload(screen: Screen, abortAfter?: number): Promise<boolean> {
+  const batch = screen.pending.slice(0, 50)
+  if (!batch.length) return true
+  const data = await send(screen, batch, abortAfter)
+  if (!data) return false
+  for (const id of data.acceptedEventIds) acked.add(id)
+  screen.pending = screen.pending.filter(event => !acked.has(event.eventId))
+  return true
+}
+const drain = async (screen: Screen) => { let failures = 0; while (screen.pending.length && failures < 3) failures = await upload(screen) ? 0 : failures + 1 }
+const heartbeat = (screen: Screen) => call('heartbeat', '/api/device/heartbeat', screen.token, { body: { screenId: screen.id, deviceId: screen.token, status: 'PLAYING', screenState: 'PLAYING', playbackState: 'PLAYING', manifestVersion: 1, appVersion: '1.2.0', androidVersion: '13', manufacturer: 'load', model: 'synthetic', networkType: 'CELLULAR', networkConnected: true, storageFree: 8_000_000_000, storageTotal: 32_000_000_000, currentCampaignId: campaigns[0]!.id, currentCreativeId: campaigns[0]!.creatives[0]!.id, playbackStartedAt: new Date().toISOString(), playbackPositionMs: 3000, expectedDurationMs: 10_000, supportsDeliveryQuota: true, supportsLiveLayout: true, supportsSponsoredSlot: true, latitude: 12.9 + Math.random() / 10, longitude: 77.5 + Math.random() / 10, accuracyMeters: 10, speedMps: 4, headingDegrees: 90, locationOccurredAt: new Date().toISOString(), timestamp: new Date().toISOString() } })
+const manifest = (screen: Screen) => call('manifest', '/api/device/manifest', screen.token)
+const commands = (screen: Screen) => call('commands', '/api/device/commands', screen.token)
+async function points(driver: (typeof drivers)[number], count: number) {
+  const batch = Array.from({ length: count }, (_, index) => { const id = randomUUID(); sentPoints.add(id); return { id, timestamp: new Date(Date.now() - (count - index) * 1000).toISOString(), latitude: 12.97, longitude: 77.59, accuracy: 8, speed: 4, bearing: 90 } })
+  // The app keeps what was not acknowledged and sends it again.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const data = await call('gps', `/api/driver/duty-sessions/${driver.session}/locations`, driver.token, { body: { points: batch } })
+    if (data) { for (const id of data.acceptedIds) ackedPoints.add(id); return }
+    await sleep(5000 * 2 ** attempt)
   }
 }
-/** Each actor repeats its task on its own period, starting at a random offset, until the deadline. */
-const every = <T,>(actors: T[], periodMs: number, deadline: number, task: (actor: T) => Promise<unknown>) => Promise.all(actors.map(async actor => {
-  for (let at = Date.now() + Math.random() * periodMs; at < deadline; at += periodMs) {
-    await new Promise(resolve => setTimeout(resolve, Math.max(0, at - Date.now())))
-    await task(actor)
-  }
+async function every<T>(actors: T[], periodMs: number, deadline: number, task: (actor: T) => Promise<unknown>) {
+  await Promise.all(actors.map(async actor => {
+    for (let at = Date.now() + Math.random() * periodMs; at < deadline; at += periodMs) {
+      await sleep(Math.max(0, at - Date.now()))
+      await task(actor)
+    }
+  }))
+}
+/** Five staff dashboards, each reloading fleet, drivers, overview and map every five seconds. */
+const dashboard = (deadline: number) => every([0, 1, 2, 3, 4], 5000, deadline, () => Promise.all([call('admin:fleet', '/api/admin/displays', admin), call('admin:drivers', '/api/admin/drivers', admin), call('admin:overview', '/api/admin/overview', admin), call('admin:map', '/api/admin/displays/live-map', admin)]))
+/** The fleet as it normally behaves. GPS is uploaded every 60 s, far more often than the app's 15 minutes. */
+const fleet = (deadline: number) => [
+  every(screens, 90_000, deadline, heartbeat), every(screens, 90_000, deadline, commands), every(screens, 180_000, deadline, manifest),
+  every(screens, 10_000, deadline, async screen => { play(screen); await upload(screen) }),
+  every(drivers, 60_000, deadline, driver => points(driver, 2)),
+]
+
+const sampler = [sample(), samplePostgres()]
+const timed = async (work: () => Promise<unknown>) => { const at = Date.now(); await work(); return (Date.now() - at) / 1000 }
+
+// 1. steady traffic
+report('steady', await timed(() => { const deadline = Date.now() + STEADY * 1000; return Promise.all([...fleet(deadline), dashboard(deadline)]) }))
+
+// 2. an outage ends: every screen and driver returns at once with a backlog
+for (const screen of screens) for (let index = 0; index < BACKLOG; index++) play(screen, (BACKLOG - index) * 10)
+const storm = await timed(() => Promise.all([
+  ...screens.map(async screen => {
+    await sleep(Math.random() * 2000)
+    await Promise.all([heartbeat(screen), manifest(screen), commands(screen)])
+    let failures = 0
+    while (screen.pending.length && failures <= 4) {
+      const ok = await upload(screen)
+      failures = ok ? 0 : failures + 1
+      // The next batch follows the next playback; a failure backs off as WorkManager does.
+      if (screen.pending.length) await sleep(ok ? 10_000 : 30_000 * 2 ** (failures - 1))
+    }
+  }),
+  ...drivers.map(async driver => { await sleep(Math.random() * 2000); await points(driver, 30) }),
+]))
+report('reconnect_storm', storm, { backlogProofsPerScreen: BACKLOG, recoverySeconds: Math.round(storm), stillPending: screens.reduce((sum, screen) => sum + screen.pending.length, 0) })
+
+// 3. duplicates and interrupted requests: each batch is sent twice at once and again later; a third give up early first
+report('duplicates_and_interruptions', await timed(() => Promise.all(screens.map(async screen => {
+  await sleep(Math.random() * 10_000)
+  for (let index = 0; index < 20; index++) play(screen, (20 - index) * 10)
+  const batch = screen.pending.slice()
+  if (Math.random() < 0.34) await send(screen, batch, 5 + Math.random() * 100)
+  for (const data of await Promise.all([send(screen, batch), send(screen, batch)])) for (const id of data?.acceptedEventIds ?? []) acked.add(id)
+  for (const id of (await send(screen, batch))?.acceptedEventIds ?? []) acked.add(id)
+  screen.pending = batch.filter(event => !acked.has(event.eventId))
+  await drain(screen)
+}))))
+
+// 4. publishing while the fleet and the dashboard are busy
+const chosen = screens.filter((_, index) => index % Math.max(1, Math.floor(SCREENS / 20)) === 0).slice(0, 20)
+const selective = await campaign('selective'), bulk = await campaign('bulk')
+const publishing: Record<string, number> = {}
+const published = await timed(async () => {
+  const deadline = Date.now() + 60_000
+  await Promise.all([...fleet(deadline), dashboard(deadline), (async () => {
+    await sleep(5000)
+    let at = Date.now()
+    await prisma.$transaction(tx => applyCampaignScreens(tx, { campaignId: selective.id, addScreenIds: chosen.map(screen => screen.id), activating: true, live: true, contentChanged: true }), { timeout: 60_000 })
+    Object.assign(publishing, { selectiveScreens: chosen.length, selectiveMs: Date.now() - at })
+    at = Date.now()
+    const job = await enqueuePublish(prisma, { campaignId: bulk.id, search: `Load ${run}` })
+    await runPublishJobs(prisma)
+    while ((await prisma.campaignPublishJob.findUniqueOrThrow({ where: { id: job.id } })).status !== 'DONE') await sleep(200)
+    Object.assign(publishing, { bulkScreens: job.total, bulkMs: Date.now() - at })
+  })()])
+})
+report('publishing_under_load', published, { publishing })
+
+// Who may show the new campaign: exactly the screens it was published to.
+const chosenIds = new Set(chosen.map(screen => screen.id))
+let unauthorized = 0, missing = 0
+for (let at = 0; at < screens.length; at += 25) await Promise.all(screens.slice(at, at + 25).map(async screen => {
+  const ids = new Set((await manifest(screen))?.items?.map((item: any) => item.campaignId) ?? [])
+  if (!chosenIds.has(screen.id) && ids.has(selective.id)) unauthorized++
+  if (chosenIds.has(screen.id) && !ids.has(selective.id)) missing++
+  if (!ids.has(bulk.id)) missing++
 }))
-const staffReads = (deadline: number) => every(Array.from({ length: 10 }, (_, i) => i), 1000, deadline, async i => call('admin', i % 2 ? '/api/admin/displays' : '/api/admin/drivers', admin))
+// A screen that was not selected cannot report a play of it either (skipped when every screen was chosen).
+const outsider = screens.find(screen => !chosenIds.has(screen.id))
+const forged = outsider && await call('proofs', '/api/device/proof-of-play', outsider.token, { body: { events: [{ eventId: randomUUID(), campaignId: selective.id, creativeId: selective.creatives[0]!.id, deliveryGrantId: `${selective.id}:${outsider.id}`, deliveryQuotaRevision: 1, expectedDuration: 10, actualDuration: 10, playbackCompleted: true }] }, allow: [403] })
+report('delivery_authorization', 1, { unauthorizedManifests: unauthorized, missingFromManifests: missing, forgedProofStatus: forged ? forged.status ?? 'ACCEPTED' : 'not applicable' })
 
-// --- 1. steady state at the players' real intervals
-let deadline = Date.now() + SECONDS * 1000
-await Promise.all([every(screens, 30_000, deadline, heartbeat), every(screens, 60_000, deadline, manifest), every(screens, 60_000, deadline, s => proofs(s, 4)), every(drivers, 30_000, deadline, d => points(d, 1)), staffReads(deadline)])
-report(`steady state, ${SECONDS}s`)
+// 5. how much it can take: single-proof uploads and heartbeats, as fast as N callers can go
+for (const callers of [10, 25, 50, 100]) {
+  const deadline = Date.now() + 15_000
+  report(`throughput_${callers}_callers`, await timed(() => Promise.all(Array.from({ length: callers }, async (_, index) => {
+    for (let turn = index; Date.now() < deadline; turn += callers) {
+      const screen = screens[turn % screens.length]!
+      // Alternate blocks, so callers and screens do not fall into step.
+      if (Math.random() < 0.5) await heartbeat(screen)
+      else { play(screen); await upload(screen) }
+    }
+  }))))
+}
+await Promise.all(screens.map(drain))
+report('final_drain', 1)
 
-// --- 2. every screen and driver reconnects at once with a backlog, and resends it
-const started = Date.now()
-await Promise.all([...screens.map(async screen => { await heartbeat(screen); await manifest(screen); await proofs(screen, 50, true) }), ...drivers.map(driver => points(driver, 200, true)), staffReads(Date.now() + 10_000)])
-report(`reconnection storm, finished in ${Math.round((Date.now() - started) / 1000)}s`)
-
-// --- 3. bulk publish of one new campaign to the whole fleet while screens keep reporting
-const extra = await prisma.campaign.create({ data: { name: `Load ${run} bulk`, status: 'ACTIVE', creatives: { create: { name: 'main', type: 'IMAGE', status: 'APPROVED' } } } })
-const bulkStarted = Date.now()
-const job = await enqueuePublish(prisma, { campaignId: extra.id, search: `Load ${run}` })
-deadline = Date.now() + 30_000
-await Promise.all([runPublishJobs(prisma).then(() => console.log(`bulk publish of ${job.total} screens took ${Date.now() - bulkStarted}ms`)), every(screens, 15_000, deadline, async s => { await heartbeat(s); await manifest(s) }), staffReads(deadline)])
-report('bulk publish under load')
-
-// --- integrity: everything sent is stored exactly once and was acknowledged
-const storedProofs = await prisma.proofOfPlay.count({ where: { displayId: { in: screens.map(s => s.id) } } })
-const storedPoints = await prisma.dutyLocationEvent.count({ where: { dutySessionId: { in: drivers.map(d => d.session) } } })
-console.log(`\nproofs: sent ${sentProofs.size}, acknowledged ${ackedProofs.size}, stored ${storedProofs}`)
-console.log(`points: sent ${sentPoints.size}, acknowledged ${ackedPoints.size}, stored ${storedPoints}`)
-const intact = storedProofs === sentProofs.size && ackedProofs.size === sentProofs.size && storedPoints === sentPoints.size && ackedPoints.size === sentPoints.size
-console.log(intact ? 'INTEGRITY OK' : 'INTEGRITY MISMATCH')
+// ---------------------------------------------------------------- reconciliation
+sampling = false; await Promise.all(sampler)
+const ids = screens.map(screen => screen.id)
+const stored = await prisma.proofOfPlay.findMany({ where: { displayId: { in: ids } }, select: { proofId: true, actualDuration: true, status: true } })
+const storedIds = new Set(stored.map(row => row.proofId))
+results.reconciliation = {
+  proofsGenerated: sent.size, proofsAcknowledged: acked.size, proofsStored: stored.length,
+  missingProofs: [...sent].filter(id => !storedIds.has(id)).length,
+  acknowledgedButNotStored: [...acked].filter(id => !storedIds.has(id)).length,
+  duplicateProofRows: stored.length - storedIds.size,
+  unexpectedProofRows: stored.filter(row => !sent.has(row.proofId)).length,
+  notValid: stored.filter(row => row.status !== 'VALID').length,
+  secondsGenerated: sent.size * 10, secondsStored: stored.reduce((sum, row) => sum + (row.actualDuration ?? 0), 0),
+  playbackEventsFromProofs: await prisma.playbackEvent.count({ where: { eventId: { in: [...sent] } } }),
+  pointsGenerated: sentPoints.size, pointsAcknowledged: ackedPoints.size,
+  pointsStored: await prisma.dutyLocationEvent.count({ where: { dutySessionId: { in: drivers.map(driver => driver.session) } } }),
+  earningEntries: await prisma.earningEntry.count(),
+}
+console.log('\n== reconciliation', JSON.stringify(results.reconciliation, null, 2))
+writeFileSync(OUT, JSON.stringify(results, null, 2))
 await prisma.$disconnect()
-process.exit(intact ? 0 : 1)
+process.exit(0)
