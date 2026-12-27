@@ -38,6 +38,6 @@ export function BulkPublish({ campaignId, search, screenType, onFinished }: { ca
       : <button type="button" onClick={() => setConfirming(true)} className="underline">Add all matching screens (any number)</button>}
     {job && !running && <p role="status" className="mt-1 text-neutral-500">Last bulk publish: {job.status.toLowerCase()}, {job.processed - job.rejected} added of {job.total}{job.refused.map(item => `, ${item.screens} refused (${item.reason})`).join("")}.{job.error ? ` ${job.error}` : ""}</p>}
     {error && <p role="alert" className="mt-1 text-red-700">{error}</p>}
-    <p className="mt-1 text-xs text-neutral-500">Saved changes on this page are kept; unsaved screen choices are replaced when publishing finishes.</p>
+    <p className="mt-1 text-xs text-neutral-500">Unsaved edits on this page are kept; only unsaved screen choices are replaced when publishing finishes.</p>
   </div>;
 }

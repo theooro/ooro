@@ -56,6 +56,11 @@ test('the control centre classifies every assigned screen and retries each at mo
   assert.equal(problems.matching, 6)
   assert.deepEqual(problems.rows.map(row => row.state), ['SYNC_FAILED', 'NOT_ELIGIBLE'])
 
+  // Outside its window a campaign is not expected to be playing.
+  await db.campaign.update({ where: { id: campaign.id }, data: { startsAt: new Date(now.getTime() + 86_400_000) } })
+  assert.equal((await campaignDelivery(db, campaign.id, {}, now)).counts.NO_RECENT_PLAY, undefined)
+  await db.campaign.update({ where: { id: campaign.id }, data: { startsAt: null } })
+
   // Silent, offline, failed, quiet and full are retried; the blocked screen is not.
   assert.equal(await retryDelivery(db, campaign.id, { state: 'PROBLEMS' }, now), 5)
   assert.equal(await retryDelivery(db, campaign.id, { state: 'PROBLEMS' }, now), 0)
