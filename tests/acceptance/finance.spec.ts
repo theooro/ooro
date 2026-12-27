@@ -94,6 +94,8 @@ test("pay is agreed, earned, verified, released and paid from the Finance worksp
   await expect(finance.getByRole("table", { name: "Financial audit history" })).toContainText("payout method verified", { ignoreCase: true });
   await section(finance, "Overview");
   await expect(finance.getByRole("button", { name: /Total driver earnings/ })).toBeVisible();
+  // The admin theme once repainted white text on the dark selected tab as olive, about 2:1.
+  await expect(finance.getByRole("navigation", { name: "Finance sections" }).getByRole("button", { name: "Overview", exact: true })).toHaveCSS("color", "rgb(255, 255, 255)");
 
   // An advertiser payment funds nothing until a second person confirms it.
   const campaign = await prisma.campaign.create({ data: { name: `Billing ${run}`, ownerEmail: `billing-${run}@synthetic.invalid`, commercialFundingStatus: "UNFUNDED" } });
