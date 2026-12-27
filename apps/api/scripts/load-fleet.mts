@@ -25,7 +25,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 let timings = new Map<string, number[]>(), errors = new Map<string, number>(), aborted = 0, expected = 0
 async function call(kind: string, path: string, token: string, options: { body?: unknown; abortAfter?: number; allow?: number[] } = {}): Promise<any> {
   const started = performance.now()
-  const timeout = AbortSignal.timeout(options.abortAfter ?? (kind.startsWith('admin') ? 30_000 : 15_000))
+  const timeout = AbortSignal.timeout(options.abortAfter ? Math.ceil(options.abortAfter) : (kind.startsWith('admin') ? 30_000 : 15_000))
   try {
     const response = await fetch(API + path, { method: options.body ? 'POST' : 'GET', headers: { authorization: `Bearer ${token}`, ...(options.body ? { 'content-type': 'application/json' } : {}) }, body: options.body ? JSON.stringify(options.body) : undefined, signal: timeout })
     const text = await response.text()
