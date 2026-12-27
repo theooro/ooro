@@ -35,25 +35,26 @@ async function call(kind: string, path: string, token: string, options: { body?:
     return JSON.parse(text).data
   } catch (error) {
     if (options.abortAfter) { aborted++; return null }
-    const key = `${kind} ${(error as Error).name}`
+    const key = `${kind} ${(error as Error).name} ${(error as any).cause?.code ?? ''}`
     errors.set(key, (errors.get(key) ?? 0) + 1)
     return null
   }
 }
 
-type Sample = { cpu: number; rss: number; dbActive: number; dbTotal: number; pgCpu: number }
+type Sample = { mainThread: number; cpu: number; rss: number; dbActive: number; dbTotal: number; pgCpu: number }
 let samples: Sample[] = [], pgCpu = 0, sampling = true
-const ticks = () => { const fields = readFileSync(`/proc/${API_PID}/stat`, 'utf8').split(') ')[1]!.split(' '); return Number(fields[11]) + Number(fields[12]) }
+const ticks = (file = `/proc/${API_PID}/stat`) => { const fields = readFileSync(file, 'utf8').split(') ')[1]!.split(' '); return Number(fields[11]) + Number(fields[12]) }
 async function sample() {
-  let before = ticks(), at = performance.now()
+  const main = `/proc/${API_PID}/task/${API_PID}/stat`
+  let before = ticks(), at = performance.now(), mainBefore = ticks(main)
   while (sampling) {
     await sleep(1000)
-    const now = ticks(), time = performance.now()
+    const now = ticks(), time = performance.now(), mainNow = ticks(main)
     const [db] = await prisma.$queryRaw<Array<{ active: number; total: number }>>`SELECT count(*) FILTER (WHERE state = 'active')::int AS active, count(*)::int AS total FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'api'`
     const rss = Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${API_PID}/status`, 'utf8'))![1]) / 1024
     // Linux counts 100 ticks a second, so ticks per second is percent of one core.
-    samples.push({ cpu: (now - before) / ((time - at) / 1000), rss, dbActive: db!.active, dbTotal: db!.total, pgCpu })
-    before = now; at = time
+    samples.push({ mainThread: (mainNow - mainBefore) / ((time - at) / 1000), cpu: (now - before) / ((time - at) / 1000), rss, dbActive: db!.active, dbTotal: db!.total, pgCpu })
+    before = now; at = time; mainBefore = mainNow
   }
 }
 async function samplePostgres() {
@@ -63,15 +64,20 @@ async function samplePostgres() {
   }
 }
 
+// Connections the kernel dropped because a listen queue was full (machine-wide counter).
+const overflows = () => { const [names, values] = readFileSync('/proc/net/netstat', 'utf8').split('\n').filter(line => line.startsWith('TcpExt:')).map(line => line.split(' ')); return Number(values![names!.indexOf('ListenOverflows')]) }
+let overflowsBefore = overflows()
 const results: any = { commit: process.env.COMMIT, screens: SCREENS, phases: {} }
 function report(phase: string, seconds: number, extra: Record<string, unknown> = {}) {
   const share = (values: number[], at: number) => Math.round(values[Math.min(values.length - 1, Math.floor(values.length * at))]!)
   const latency = Object.fromEntries([...timings].sort().map(([kind, values]) => { values.sort((a, b) => a - b); return [kind, { n: values.length, rps: +(values.length / seconds).toFixed(1), p50: share(values, 0.5), p95: share(values, 0.95), p99: share(values, 0.99), max: share(values, 1) }] }))
   const stat = (key: keyof Sample) => samples.length ? { avg: Math.round(samples.reduce((sum, item) => sum + item[key], 0) / samples.length), max: Math.round(Math.max(...samples.map(item => item[key]))) } : null
-  results.phases[phase] = { seconds: Math.round(seconds), latency, errors: Object.fromEntries(errors), abortedOnPurpose: aborted, refusedAsExpected: expected, apiCpuPercent: stat('cpu'), apiRssMb: stat('rss'), dbConnectionsActive: stat('dbActive'), dbConnectionsOpen: stat('dbTotal'), postgresCpuPercent: stat('pgCpu'), ...extra }
+  const listenOverflows = overflows() - overflowsBefore; overflowsBefore += listenOverflows
+  results.phases[phase] = { listenOverflows, apiMainThreadPercent: stat('mainThread'), seconds: Math.round(seconds), latency, errors: Object.fromEntries(errors), abortedOnPurpose: aborted, refusedAsExpected: expected, apiCpuPercent: stat('cpu'), apiRssMb: stat('rss'), dbConnectionsActive: stat('dbActive'), dbConnectionsOpen: stat('dbTotal'), postgresCpuPercent: stat('pgCpu'), ...extra }
   console.log(`\n== ${phase} (${Math.round(seconds)}s) ${JSON.stringify(extra)}`)
   for (const [kind, value] of Object.entries(latency)) console.log(`  ${kind.padEnd(14)} n=${value.n} rps=${value.rps} p50=${value.p50} p95=${value.p95} p99=${value.p99} max=${value.max}`)
   console.log(`  api cpu ${JSON.stringify(stat('cpu'))} rss ${JSON.stringify(stat('rss'))} db active ${JSON.stringify(stat('dbActive'))} open ${JSON.stringify(stat('dbTotal'))} pg cpu ${JSON.stringify(stat('pgCpu'))}`)
+  console.log(`  listen overflows ${listenOverflows} api main thread ${JSON.stringify(stat('mainThread'))}`)
   console.log(errors.size ? [...errors].map(([key, count]) => `  ERROR x${count}: ${key}`).join('\n') : '  no unexplained errors')
   timings = new Map(); errors = new Map(); samples = []; aborted = 0; expected = 0
   writeFileSync(OUT, JSON.stringify(results, null, 2))
@@ -174,6 +180,7 @@ const storm = await timed(() => Promise.all([
 ]))
 report('reconnect_storm', storm, { backlogProofsPerScreen: BACKLOG, recoverySeconds: Math.round(storm), stillPending: screens.reduce((sum, screen) => sum + screen.pending.length, 0) })
 
+if (!process.env.ONLY_STORM) {
 // 3. duplicates and interrupted requests: each batch is sent twice at once and again later; a third give up early first
 report('duplicates_and_interruptions', await timed(() => Promise.all(screens.map(async screen => {
   await sleep(Math.random() * 10_000)
@@ -234,6 +241,8 @@ for (const callers of [10, 25, 50, 100]) {
 }
 await Promise.all(screens.map(drain))
 report('final_drain', 1)
+
+}
 
 // ---------------------------------------------------------------- reconciliation
 sampling = false; await Promise.all(sampler)
