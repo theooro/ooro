@@ -101,6 +101,8 @@ async function trackingUrlFor(displayId: string, campaignId: string, creativeId:
   return { id: link.id, url: `https://theooro.com/go/${link.token}` }
 }
 
+// Building a time-zone formatter is slow enough to dominate manifest requests, so it is built once.
+const indiaDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' })
 export async function buildDisplayManifest(displayId: string, now = new Date(), options: { createTrackingLinks?: boolean } = {}): Promise<{ manifest: DisplayManifest; reasons: ManifestReason[] }> {
   const display = await prisma.display.findUnique({ where: { id: displayId }, include: { vehicle: true, zoneConfig: true, sponsorSlotAuthorization: true, layoutAssignments: { where: { state: 'ACTIVE', revokedAt: null }, orderBy: { assignedAt: 'desc' }, take: 1, include: { revision: true, template: { select: { state: true, mode: true } } } }, campaignAssignments: { where: { active: true }, include: { campaign: { include: { creatives: { include: { asset: true } } } } } } } })
   const reasons: ManifestReason[] = []
@@ -123,7 +125,7 @@ export async function buildDisplayManifest(displayId: string, now = new Date(), 
     const qr = resolveQrConfiguration({ qrEnabled: creative.qrEnabled === true, qrTargetUrl: creative.qrTargetUrl })
     const trackingLink = qr.destination && options.createTrackingLinks !== false ? await trackingUrlFor(displayId, campaign.id, creative.id, qr.destination, legacyOffer.ctaType ?? metadata.ctaType, now) : null
     const trackingUrl = trackingLink?.url ?? null
-    const indiaDayStart = new Date(`${now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })}T00:00:00+05:30`)
+    const indiaDayStart = new Date(`${indiaDate.format(now)}T00:00:00+05:30`)
     const scanCount = trackingUrl ? await prisma.qrScan.count({ where: { campaignId: campaign.id, creativeId: creative.id, displayId, occurredAt: { gte: indiaDayStart } } }) : null
     return { id: creative.id, campaignId: campaign.id, creativeId: creative.id, assetId: creative.asset!.id, type: creative.type.toUpperCase() === 'VIDEO' ? 'VIDEO' : 'IMAGE', url: deliveryAssetUrl(creative.asset!.url), checksum: creative.asset!.checksum!, durationSeconds: creative.type.toUpperCase() === 'VIDEO' ? creative.asset!.durationSeconds ?? creative.durationSeconds : creative.durationSeconds, deliverySlot: creative.deliverySlot === 'SPONSORED' || campaign.deliverySlot === 'SPONSORED' ? 'SPONSORED' : 'MAIN', priority: campaign.priority, sequence: creative.displayOrder, startAt: campaign.startsAt?.toISOString() ?? null, endAt: campaign.endsAt?.toISOString() ?? null, deliveryQuota: quotaByCampaign.get(campaign.id)!, fitMode: typeof metadata.fitMode === 'string' ? metadata.fitMode : 'FIT', qrEnabled: Boolean(trackingUrl), qrTargetUrl: trackingUrl, qrLabel: creative.qrLabel ?? (typeof legacyOffer.ctaLabel === 'string' ? legacyOffer.ctaLabel : null), qrVersion: creative.qrVersion, offer: { ...offer, brandName: creative.brandName ?? metadata.brand ?? metadata.brandName, promotionalText: creative.promotionalText, ...(trackingUrl ? { qrUrl: trackingUrl, authorizedDestinationId: trackingLink?.id, scanCount, scanCountDisplayEnabled: offer.scanCountDisplayEnabled === true } : { qrUrl: null, authorizedDestinationId: null, scanCount: null }) } }
   })))).sort((a, b) => b.priority - a.priority || a.campaignId.localeCompare(b.campaignId) || (a.sequence ?? 0) - (b.sequence ?? 0) || a.id.localeCompare(b.id))

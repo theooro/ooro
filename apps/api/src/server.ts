@@ -70,6 +70,7 @@ import { dutyUploadBody, storeDutyPoints } from './domain/duty-location-upload.j
 import { keepPointsSince, onPhoneClock, lockDriver, missingConsents } from './domain/driver-consent.js'
 import { expired } from './domain/driver-activation.js'
 import { loginAttempt, takeAll, takeToken } from './domain/rate-limit.js'
+import { retryAfterSeconds, uploadSlots } from './domain/upload-backpressure.js'
 
 const app = Fastify({ logger: true, trustProxy: config.trustedProxies.length ? config.trustedProxies : false })
 const visitorIp = (request: FastifyRequest) => clientIp(request, config.internalProxyKey)
@@ -81,6 +82,14 @@ app.addHook('onRequest', async (request) => {
 })
 app.removeContentTypeParser('application/json')
 app.addContentTypeParser('application/json', { parseAs: 'string' }, (request, body, done) => { try { (request as any).rawBody = body; done(null, JSON.parse(body as string)) } catch (error) { done(error as Error, undefined) } })
+// Proof history is the only traffic that may be asked to wait: it is stored on the screen until accepted.
+const proofSlots = uploadSlots(Number(process.env.OORO_PROOF_UPLOAD_CONCURRENCY) || 16)
+app.addHook('onRequest', async (request, reply) => {
+  if (request.method !== 'POST' || request.routeOptions.url !== '/api/device/proof-of-play') return
+  const release = proofSlots.take()
+  if (release) { reply.raw.once('close', release); return }
+  return reply.code(503).header('retry-after', retryAfterSeconds()).send({ data: null, error: { code: 'SERVER_BUSY', message: 'Proof upload is queued. Keep the records and send them again shortly.' }, requestId: request.id })
+})
 // Permission checks match the registered route pattern. The raw URL may be
 // percent-encoded and still reach the same handler.
 const routePath = (request: FastifyRequest) => request.routeOptions.url ?? request.url.split('?')[0]
