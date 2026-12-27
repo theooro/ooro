@@ -22,6 +22,8 @@ export async function recordIssuedLayout(displayId: string, assignmentId: string
 }
 const targetSchema = z.object({ revisionId: z.string().uuid(), displayIds: z.array(z.string().uuid()).min(1).max(200).optional(), vehicleIds: z.array(z.string().uuid()).min(1).max(200).optional() }).strict().refine(v => Boolean(v.displayIds) !== Boolean(v.vehicleIds), 'Choose screen IDs or vehicle IDs')
 
+const SCREEN_PAGE = 100
+
 export function registerLiveLayoutRoutes(app: FastifyInstance) {
   app.post('/api/admin/layout-studio/:layoutId/assign', async (request, reply) => {
     const actor = await requireRoles(request, ['SUPER_ADMIN'])
@@ -52,19 +54,25 @@ export function registerLiveLayoutRoutes(app: FastifyInstance) {
   })
   app.get('/api/admin/layout-studio/screens', async (request, reply) => {
     await requirePermission(request, 'device:read')
-    const rows = await prisma.display.findMany({ where: { state: { not: 'DELETED' } }, orderBy: [{ name: 'asc' }, { id: 'asc' }], take: 501, select: { id: true, name: true, state: true, pairingStatus: true, tags: true, appVersion: true, supportsSponsoredSlot: true, supportsDeliveryQuota: true, lastHeartbeatAt: true, vehicle: { select: { registrationNumber: true, city: true } }, layoutAssignments: { where: { state: 'ACTIVE', revokedAt: null }, orderBy: { assignedAt: 'desc' }, take: 1, select: { templateId: true, compatibility: true, template: { select: { name: true } }, revision: { select: { revision: true } } } } } })
+    const query = z.object({ search: z.string().trim().max(120).optional(), skip: z.coerce.number().int().min(0).default(0) }).parse(request.query)
+    const contains = { contains: query.search ?? '', mode: 'insensitive' as const }
+    const where: Prisma.DisplayWhereInput = { state: { not: 'DELETED' }, ...(query.search ? { OR: [{ name: contains }, { vehicle: { registrationNumber: contains } }, { vehicle: { city: contains } }] } : {}) }
+    const total = await prisma.display.count({ where })
+    const rows = await prisma.display.findMany({ where, orderBy: [{ name: 'asc' }, { id: 'asc' }], skip: query.skip, take: SCREEN_PAGE, select: { id: true, name: true, state: true, pairingStatus: true, tags: true, appVersion: true, supportsSponsoredSlot: true, supportsDeliveryQuota: true, lastHeartbeatAt: true, vehicle: { select: { registrationNumber: true, city: true } }, layoutAssignments: { where: { state: 'ACTIVE', revokedAt: null }, orderBy: { assignedAt: 'desc' }, take: 1, select: { templateId: true, compatibility: true, template: { select: { name: true } }, revision: { select: { revision: true } } } } } })
     const now = new Date()
-    const screens = rows.slice(0, 500).map(row => {
+    const screens = rows.map(row => {
       const active = row.layoutAssignments[0]
       const report = (active?.compatibility ?? {}) as { status?: string }
       return { id: row.id, name: row.name, registrationNumber: row.vehicle?.registrationNumber ?? null, city: row.vehicle?.city ?? null, appVersion: row.appVersion, lastHeartbeatAt: row.lastHeartbeatAt, connectivity: getDisplayConnectivity(row.lastHeartbeatAt ?? undefined, now, config.heartbeatOnlineSeconds, config.heartbeatDegradedSeconds), unmet: layoutDeviceRequirements(row), current: active ? { layoutId: active.templateId, layoutName: active.template.name, revision: active.revision.revision, status: report.status ?? 'PENDING' } : null }
     })
-    return reply.send(response(request, { liveAssignmentEnabled: liveLayoutEnabled(), screens, truncated: rows.length > 500 }))
+    return reply.send(response(request, { liveAssignmentEnabled: liveLayoutEnabled(), screens, total, pageSize: SCREEN_PAGE }))
   })
   app.get('/api/admin/layout-studio/:layoutId/assignments', async (request, reply) => {
     await requirePermission(request, 'device:read')
     const layoutId = z.string().uuid().parse((request.params as {layoutId:string}).layoutId)
-    const assignments = await prisma.layoutAssignment.findMany({ where: { templateId: layoutId }, orderBy: [{ assignedAt: 'desc' }, { id: 'desc' }], take: 200, include: { revision: { select: { revision: true } }, display: { select: { id: true, name: true, vehicleId: true, lastHeartbeatAt: true } } } })
+    // With screen ids, the history of exactly those screens, so a large fleet cannot push any of them off the list.
+    const { displayIds } = z.object({ displayIds: z.string().max(8000).optional().transform(value => value?.split(',')).pipe(z.array(z.string().uuid()).max(200).optional()) }).parse(request.query)
+    const assignments = await prisma.layoutAssignment.findMany({ where: { templateId: layoutId, ...(displayIds ? { displayId: { in: displayIds } } : {}) }, orderBy: [{ assignedAt: 'desc' }, { id: 'desc' }], take: displayIds ? 2000 : 200, include: { revision: { select: { revision: true } }, display: { select: { id: true, name: true, vehicleId: true, lastHeartbeatAt: true } } } })
     return reply.send(response(request, { assignments }))
   })
   app.post('/api/device/layout/ack', async (request, reply) => {
