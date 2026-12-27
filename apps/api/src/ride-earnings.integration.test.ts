@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { randomUUID } from 'node:crypto'
+import { app } from './server.js'
+import { prisma } from './prisma.js'
+import { hashSecret, issueTokens } from './http.js'
+import { CONSENT_DOCUMENTS, CONSENT_PURPOSES } from './domain/consent-documents.js'
+import { consentHash } from './domain/driver-consent.js'
+
+const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
+
+/** A driver on duty with a vehicle and an online screen running one campaign. */
+async function rideFixture() {
+  const token = randomUUID()
+  const user = await prisma.user.create({ data: { role: 'DRIVER', accountStatus: 'ACTIVE', driver: { create: { onboardingStatus: 'APPROVED' } } }, include: { driver: true } })
+  const driverId = user.driver!.id
+  const vehicle = await prisma.vehicle.create({ data: { driverId, type: 'AUTO', registrationNumber: token, manufacturer: 'Synthetic', model: 'Synthetic' } })
+  const display = await prisma.display.create({ data: { deviceId: `ride-${token}`, name: 'Synthetic ride screen', deviceTokenHash: hashSecret(token), vehicleId: vehicle.id } })
+  await prisma.displayHeartbeat.create({ data: { displayId: display.id, occurredAt: new Date() } })
+  await prisma.driverConsentEvent.createMany({ data: CONSENT_PURPOSES.map(purpose => ({ driverId, purpose, action: 'GRANTED', version: CONSENT_DOCUMENTS[purpose].version, locale: 'en', contentHash: consentHash(purpose, 'en'), source: 'DRIVER_APP' })) })
+  await prisma.dutySession.create({ data: { driverId, status: 'ACTIVE', startedAt: new Date() } })
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic earnings ${token}`, status: 'ACTIVE' } })
+  const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'main', type: 'IMAGE', status: 'APPROVED', durationSeconds: 60 } })
+  await prisma.displayCampaignAssignment.create({ data: { campaignId: campaign.id, displayId: display.id } })
+  const bearer = (await issueTokens(user.id, 'DRIVER', driverId)).accessToken
+  const send = (eventType: string, eventId = randomUUID()) => app.inject({ method: 'POST', url: '/api/mobility/events', headers: { authorization: `Bearer ${bearer}` }, payload: { events: [{ eventId, provider: 'OORO_NATIVE', eventType }] } })
+  const start = async () => {
+    for (const eventType of ['RIDE_ACCEPTED', 'PASSENGER_PICKED_UP']) assert.equal((await send(eventType)).statusCode, 200)
+    const ride = await prisma.ride.findFirstOrThrow({ where: { driverId }, orderBy: { createdAt: 'desc' } })
+    await prisma.rideLocation.create({ data: { rideId: ride.id, occurredAt: new Date(), latitude: 12.9, longitude: 77.5, accuracy: 5 } })
+    const active = await send('RIDE_ACTIVE')
+    assert.equal(active.statusCode, 200, active.body)
+    return ride.id
+  }
+  const proof = (rideId: string, seconds: number, extra: Record<string, unknown> = {}) => ({ eventId: randomUUID(), rideId, campaignId: campaign.id, creativeId: creative.id, slot: 'MAIN', startedAt: new Date(Date.now() - 60_000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 60, actualDuration: seconds, playbackCompleted: true, ...extra })
+  const upload = (events: object[]) => app.inject({ method: 'POST', url: '/api/device/proof-of-play', headers: { authorization: `Bearer ${token}` }, payload: { events } })
+  const earnings = () => prisma.earningEntry.findMany({ where: { driverId } })
+  return { driverId, start, send, proof, upload, earnings }
+}
+
+test('a completed ride earns once, however often completion is reported', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  const rideId = await fixture.start()
+  assert.equal((await prisma.ride.findUniqueOrThrow({ where: { id: rideId } })).state, 'ACTIVE_VERIFIED')
+  const events = [fixture.proof(rideId, 60), fixture.proof(rideId, 60), fixture.proof(rideId, 60)]
+  for (const attempt of [1, 2]) assert.equal((await fixture.upload(events)).statusCode, 200, `attempt ${attempt}`)
+  const completion = randomUUID()
+  const replies = await Promise.all([fixture.send('RIDE_COMPLETED', completion), fixture.send('RIDE_COMPLETED', completion), ...Array.from({ length: 6 }, () => fixture.send('RIDE_COMPLETED'))])
+  for (const reply of replies) assert.equal(reply.statusCode, 200, reply.body)
+  // 800 paise for the ride and 100 for each of the three verified minutes.
+  assert.deepEqual((await fixture.earnings()).map(entry => [entry.amountMinor, entry.status]), [[1100n, 'PENDING']])
+  assert.equal((await prisma.ride.findUniqueOrThrow({ where: { id: rideId } })).state, 'COMPLETED')
+})
+
+test('playback earns no more than the creative lasts, and only for a named campaign', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  const rideId = await fixture.start()
+  const unnamed = fixture.proof(rideId, 60, { campaignId: undefined, creativeId: undefined })
+  assert.equal((await fixture.upload([fixture.proof(rideId, 2_000_000_000, { expectedDuration: 1 }), fixture.proof(rideId, 60), unnamed])).statusCode, 200)
+  await fixture.send('RIDE_COMPLETED')
+  assert.deepEqual((await fixture.earnings()).map(entry => entry.amountMinor), [1000n])
+})
+
+test('a ride left unfinished does not swallow the next one', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  const first = await fixture.start()
+  const second = await fixture.start()
+  assert.notEqual(first, second)
+  await fixture.send('RIDE_COMPLETED')
+  assert.equal((await prisma.ride.findUniqueOrThrow({ where: { id: second } })).state, 'COMPLETED')
+  assert.equal((await fixture.earnings()).length, 1)
+})
