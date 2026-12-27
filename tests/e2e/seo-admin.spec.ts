@@ -13,10 +13,10 @@ test("every administrative canonical agrees with the publication gate", () => {
   expect(sitemapEntries("states")).toHaveLength(36);
   expect(
     all
-      .filter((u) => u.fleetStatus === "VERIFIED_ACTIVE")
+      .filter((u) => u.fleetStatus !== "WAITLIST")
       .map((u) => u.slug)
       .sort(),
-  ).toEqual(["bengaluru", "chennai", "hyderabad"]);
+  ).toEqual(["bengaluru"]);
   expect(new Set(all.map((u) => u.path)).size).toBe(all.length);
   expect(
     all.filter((u) => paths.has(u.path) !== adminIndexGate(u).index),
@@ -121,7 +121,7 @@ test("national import validates both formats without changing the published snap
       process.execPath,
       [
         tsx,
-        resolve("scripts/import-india-admin-data.ts"),
+        resolve("scripts/import-india-admin.ts"),
         "towns.csv",
         "districts.json",
         "--national",

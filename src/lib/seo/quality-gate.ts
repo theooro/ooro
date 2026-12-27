@@ -10,3 +10,24 @@ export function locationQuality(city: City, locality?: Locality): QualityDecisio
   if (city.status === "ACTIVE_PILOT" && !city.inventoryEvidence) return { index: false, follow: true, reason: "Pilot requires a public field-evidence reference." };
   return { index: true, follow: true, reason: city.status === "ACTIVE_PILOT" ? "Launch-market planning guide with field documentation; availability checked per request." : "Enriched expansion planning guide; explicitly waitlisted without confirmed inventory." };
 }
+
+export interface DensityProfile {
+  profile: string;
+  references: readonly string[];
+  pricingContext: boolean;
+  statusLabelled: boolean;
+  /** Share of rendered main-content shingles not repeated on other indexable pages (0-1). */
+  uniqueShare: number;
+}
+export const MIN_UNIQUE_SHARE = 0.45;
+/** Publication requirements for any newly added geography. All must hold. */
+export function densityGate(p: DensityProfile): QualityDecision {
+  const missing = [
+    p.profile.trim().length < 140 && "local transit profile",
+    p.references.filter(Boolean).length < 2 && "two corridors or landmarks",
+    !p.pricingContext && "local pricing context",
+    !p.statusLabelled && "availability status",
+    !(p.uniqueShare >= MIN_UNIQUE_SHARE) && "45% unique content",
+  ].filter(Boolean);
+  return { index: missing.length === 0, follow: true, reason: missing.length ? "Missing: " + missing.join(", ") : "Passed density gate" };
+}

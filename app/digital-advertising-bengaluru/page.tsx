@@ -7,7 +7,7 @@ import { pageMetadata, breadcrumbJsonLd } from "@/lib/seo";
 export const metadata: Metadata = pageMetadata(
   "digital-advertising-bengaluru",
   "DOOH Advertising in Bengaluru",
-  "Plan digital out-of-home (DOOH) advertising in Bengaluru and Bangalore on passenger-facing auto and cab screens. See how OORO reviews creative, confirms inventory, and reports playback."
+  "Plan digital out-of-home (DOOH) advertising in Bengaluru on passenger screens in autos and cabs: creative review, inventory checks and playback reporting."
 );
 
 const questions = [

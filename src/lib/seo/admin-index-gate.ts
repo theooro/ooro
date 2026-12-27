@@ -18,6 +18,8 @@ export function adminIndexGate(u: AdminUnit): QualityDecision {
     follow: true,
     reason,
   });
+  // Imported villages and towns stay out of search until a review enriches them.
+  if (u.level === "VILLAGE") return decision(false, "Unreviewed village record");
   const city = u.metro && getCity(u.metro);
   const key = normalize(u.commuterProfile);
   const unique =
