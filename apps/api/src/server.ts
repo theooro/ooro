@@ -1806,6 +1806,30 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
   const acceptedEventIds: string[] = []
   // In a batch each proof is answered on its own, so one refused proof cannot hold back the rest.
   const rejected: Array<{ eventId: string; code: string }> = []
+  // A backlog repeats the same campaigns and creatives, so each is looked up once per request.
+  const looked = new Map<string, Promise<unknown>>()
+  const once = <T>(key: string, load: () => Promise<T>) => (looked.get(key) ?? looked.set(key, load()).get(key)!) as Promise<T>
+  const assignment = (campaignId: string) => once(`assignment:${campaignId}`, () => prisma.displayCampaignAssignment.findUnique({ where: { displayId_campaignId: { displayId: display.id, campaignId } }, select: { id: true, offlineQuotaRevision: true } }))
+  const ids = input.events.map(e => canonicalProofId(e.proofId, e.eventId)).filter((id): id is string => !!id)
+  const stored = new Map<string, any>((await prisma.proofOfPlay.findMany({ where: { proofId: { in: ids } } })).map(item => [item.proofId, item]))
+  // Written together after every proof has been judged; nothing is acknowledged before that commits.
+  const fresh = new Map<string, { row: any; timed: boolean }>()
+  const playback: any[] = []
+  const conflict = () => new ApiError('PROOF_IDEMPOTENCY_CONFLICT', 'Proof could not be accepted because its identity conflicts with another event', 409)
+  // A resend is the same proof only if everything the player reported matches what is held.
+  const sameProof = (held: any, row: any, timed: boolean) => held.displayId === row.displayId &&
+    ['campaignId', 'creativeId', 'scheduleItemId', 'assetId', 'rideId', 'campaignSessionId', 'manifestVersion', 'actualDuration'].every(key => held[key] === (row[key] ?? null)) &&
+    ['slot', 'playbackCompleted', 'expectedDuration', 'timingVerified'].every(key => held[key] === row[key]) &&
+    (!timed || +held.playbackStartedAt === +row.playbackStartedAt) && held.playbackEndedAt?.getTime() === row.playbackEndedAt?.getTime()
+  // Where the screen was at each playback: one read for the batch, unless it spans too long to hold.
+  const starts = input.events.map(e => +(e.playbackStartedAt ?? e.startedAt ?? new Date()))
+  const from = new Date(Math.min(...starts) - 10 * 60_000), until = new Date(Math.max(...starts) + 2 * 60_000)
+  const fixes = +until - +from <= 6 * 3_600_000 ? await prisma.displayLocationEvent.findMany({ where: { displayId: display.id, occurredAt: { gte: from, lte: until } }, orderBy: { occurredAt: 'desc' } }) : null
+  const locationAt = async (at: Date) => {
+    const after = +at - 10 * 60_000, before = +at + 2 * 60_000
+    return fixes ? fixes.find(fix => +fix.occurredAt >= after && +fix.occurredAt <= before) ?? null
+      : prisma.displayLocationEvent.findFirst({ where: { displayId: display.id, occurredAt: { gte: new Date(after), lte: new Date(before) } }, orderBy: { occurredAt: 'desc' } })
+  }
   for (const e of input.events) {
     try {
     if (maxAccepted !== undefined && accepted >= maxAccepted) break
@@ -1820,17 +1844,16 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     if (slot === 'V3_SPONSOR' && (!e.campaignId || !e.creativeId || !assetId || !e.scheduleItemId)) throw new ApiError('V3_SPONSOR_PROOF_IDENTITY_REQUIRED', 'V3 sponsor proof must identify its campaign, creative, asset, and scheduled manifest item', 422)
     const proofId = canonicalProofId(e.proofId, e.eventId)
     if (!proofId) throw new ApiError('PROOF_ID_REQUIRED', 'Proof identity is required', 422)
-    const existingProof = await prisma.proofOfPlay.findUnique({ where: { proofId }, select: { displayId: true } })
-    if (!proofIdentityBelongsToDisplay(existingProof?.displayId, display.id)) throw forbidden('Proof identity belongs to another display')
+    if (!proofIdentityBelongsToDisplay(stored.get(proofId)?.displayId, display.id)) throw forbidden('Proof identity belongs to another display')
     if (e.rideId && !(await prisma.ride.findFirst({ where: { id: e.rideId, displayId: display.id }, select: { id: true } }))) throw notFound('Ride not found')
     if (e.campaignSessionId && !(await prisma.campaignSession.findFirst({ where: { id: e.campaignSessionId, displayId: display.id, rideId: e.rideId }, select: { id: true } }))) throw notFound('Session not found')
-    if (e.campaignId && !(await prisma.displayCampaignAssignment.findUnique({ where: { displayId_campaignId: { displayId: display.id, campaignId: e.campaignId } }, select: { id: true } }))) throw forbidden('Campaign was not assigned to this display')
+    if (e.campaignId && !(await assignment(e.campaignId))) throw forbidden('Campaign was not assigned to this display')
     if (e.creativeId) {
-      const creative = await prisma.creative.findUnique({ where: { id: e.creativeId }, select: { id: true, campaignId: true, deliverySlot: true, campaign: { select: { deliverySlot: true } } } })
+      const creative = await once(`creative:${e.creativeId}`, () => prisma.creative.findUnique({ where: { id: e.creativeId }, select: { id: true, campaignId: true, deliverySlot: true, campaign: { select: { deliverySlot: true } } } }))
       if (!creative) throw notFound('Creative not found')
       if (e.campaignId && creative.campaignId !== e.campaignId) throw new ApiError('PROOF_CREATIVE_CAMPAIGN_MISMATCH', 'Creative does not belong to campaign', 422)
       if (slot === 'V3_SPONSOR') {
-        const { manifest } = await buildDisplayManifest(display.id)
+        const { manifest } = await once('manifest', () => buildDisplayManifest(display.id))
         const reference = manifest.sponsorSlot?.creative
         const eligibleItem = manifest.items.find(item => item.campaignId === creative.campaignId && item.creativeId === creative.id && item.assetId === e.assetId && item.id === e.scheduleItemId)
         if (manifest.layoutVersion !== 3 || !reference || reference.campaignId !== creative.campaignId || reference.creativeId !== creative.id || reference.assetId !== e.assetId || !eligibleItem || !eligibleItem.url.startsWith('https://') || !/^[a-f0-9]{64}$/i.test(eligibleItem.checksum ?? '')) throw new ApiError('PROOF_SLOT_MISMATCH', 'V3 sponsor proof does not match the currently authorized scheduled manifest item', 422)
@@ -1839,50 +1862,29 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
         // refusing the request would make the player resend it for ever, ahead of every later proof.
         const sponsored = creative.deliverySlot === 'SPONSORED' || creative.campaign.deliverySlot === 'SPONSORED'
         // The campaign's own slot stays valid so plays made before a creative was moved are not thrown away.
-        misplaced = slot !== (sponsored ? 'SPONSORED' : 'MAIN') && slot !== (creative.campaign.deliverySlot ?? 'MAIN') && !(slot === 'SPONSORED' && await prisma.displaySponsorSlotAuthorization.findFirst({ where: { displayId: display.id, creativeId: creative.id }, select: { id: true } }))
+        misplaced = slot !== (sponsored ? 'SPONSORED' : 'MAIN') && slot !== (creative.campaign.deliverySlot ?? 'MAIN') && !(slot === 'SPONSORED' && await once(`sponsor:${creative.id}`, () => prisma.displaySponsorSlotAuthorization.findFirst({ where: { displayId: display.id, creativeId: creative.id }, select: { id: true } })))
       }
-      if (assetId && !(await prisma.asset.findFirst({ where: { id: assetId, creativeId: e.creativeId }, select: { id: true } }))) throw new ApiError('PROOF_ASSET_CREATIVE_MISMATCH', 'Asset does not belong to creative', 422)
+      if (assetId && !(await once(`asset:${assetId}:${e.creativeId}`, () => prisma.asset.findFirst({ where: { id: assetId, creativeId: e.creativeId }, select: { id: true } })))) throw new ApiError('PROOF_ASSET_CREATIVE_MISMATCH', 'Asset does not belong to creative', 422)
     }
-    const location = await prisma.displayLocationEvent.findFirst({ where: { displayId: display.id, occurredAt: { gte: new Date(started.getTime() - 10 * 60_000), lte: new Date(started.getTime() + 2 * 60_000) } }, orderBy: { occurredAt: 'desc' } })
+    const location = await locationAt(started)
     const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, timingVerified: e.timingVerified, status: misplaced ? 'REJECTED' : canonicalProofStatus(succeeded, actual, expected, e.timingVerified), invalidReason: misplaced ? 'PROOF_SLOT_MISMATCH' : e.timingVerified ? e.failureReason : 'OFFLINE_TIME_UNVERIFIED', slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any
-    try {
-      await prisma.$transaction(async (tx) => {
-        // The unique proofId index arbitrates concurrent inserts. A serializable
-        // check for a missing key here causes unrelated inserts to abort under load.
-        if (e.campaignId) {
-          const grant = await tx.displayCampaignAssignment.findUnique({
-            where: { displayId_campaignId: { displayId: display.id, campaignId: e.campaignId } },
-            select: { offlineQuotaRevision: true },
-          })
-          if (!grant && display.supportsDeliveryQuota) throw forbidden('Campaign is not assigned to this device')
-          if (grant && display.supportsDeliveryQuota && (e.deliveryGrantId !== `${e.campaignId}:${display.id}` || !e.deliveryQuotaRevision || e.deliveryQuotaRevision > grant.offlineQuotaRevision)) {
-            throw forbidden('Proof does not identify an authorized campaign delivery grant')
-          }
-          // Accepted proofs are idempotent evidence only. They never decrement a
-          // per-screen counter or stop cached playback while the device is offline.
-        }
-        await tx.proofOfPlay.create({ data: proofData })
-      }, { isolationLevel: 'Serializable' })
-    } catch (error: any) {
-      if (error?.code !== 'P2002' && error?.code !== 'P2034') throw error
-      const existing = await prisma.proofOfPlay.findUnique({ where: { proofId } })
-      if (!existing && error.code === 'P2034')
-        throw new ApiError('PROOF_RETRY', 'Concurrent write. Retry the same proof.', 503)
-      const sameIdentity = existing && existing.displayId === display.id &&
-        existing.campaignId === (e.campaignId ?? null) && existing.creativeId === (e.creativeId ?? null) &&
-        existing.scheduleItemId === (e.scheduleItemId ?? null) && existing.assetId === (assetId ?? null) &&
-        existing.rideId === (e.rideId ?? null) && existing.campaignSessionId === (e.campaignSessionId ?? null) &&
-        existing.manifestVersion === (e.manifestVersion ?? null) &&
-        (!(e.startedAt || e.playbackStartedAt) || +existing.playbackStartedAt === +started) &&
-        existing.playbackEndedAt?.getTime() === ended?.getTime() &&
-        existing.slot === slot && existing.playbackCompleted === succeeded &&
-        existing.expectedDuration === expected && existing.actualDuration === (actual ?? null) &&
-        existing.timingVerified === e.timingVerified
-      if (!sameIdentity) throw new ApiError('PROOF_IDEMPOTENCY_CONFLICT', 'Proof could not be accepted because its identity conflicts with another event', 409)
-      request.log.info({ proofId }, 'proof duplicate acknowledged idempotently')
+    if (e.campaignId) {
+      const grant = await assignment(e.campaignId)
+      if (!grant && display.supportsDeliveryQuota) throw forbidden('Campaign is not assigned to this device')
+      if (grant && display.supportsDeliveryQuota && (e.deliveryGrantId !== `${e.campaignId}:${display.id}` || !e.deliveryQuotaRevision || e.deliveryQuotaRevision > grant.offlineQuotaRevision)) {
+        throw forbidden('Proof does not identify an authorized campaign delivery grant')
+      }
+      // Accepted proofs are idempotent evidence only. They never decrement a
+      // per-screen counter or stop cached playback while the device is offline.
     }
+    const timed = !!(e.startedAt || e.playbackStartedAt)
+    const held = stored.get(proofId) ?? fresh.get(proofId)?.row
+    if (held) {
+      if (!sameProof({ ...held, ...Object.fromEntries(['campaignId', 'creativeId', 'scheduleItemId', 'assetId', 'rideId', 'campaignSessionId', 'manifestVersion', 'actualDuration'].map(key => [key, held[key] ?? null])) }, proofData, timed)) throw conflict()
+      request.log.info({ proofId }, 'proof duplicate acknowledged idempotently')
+    } else fresh.set(proofId, { row: proofData, timed })
     const eventId = e.eventId ?? proofId
-    if (eventId) await prisma.playbackEvent.create({ data: { eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId, eventType: succeeded && e.timingVerified && !misplaced ? 'CREATIVE_COMPLETED' : 'CREATIVE_FAILED', occurredAt: ended ?? started, duration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, errorCode: !e.timingVerified ? 'OFFLINE_TIME_UNVERIFIED' : succeeded ? undefined : e.failureReason, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } }).catch((error: any) => error?.code === 'P2002' ? null : Promise.reject(error))
+    if (eventId) playback.push({ proofId, eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId, eventType: succeeded && e.timingVerified && !misplaced ? 'CREATIVE_COMPLETED' : 'CREATIVE_FAILED', occurredAt: ended ?? started, duration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, errorCode: !e.timingVerified ? 'OFFLINE_TIME_UNVERIFIED' : succeeded ? undefined : e.failureReason, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt })
     accepted += 1
     acceptedEventIds.push(proofId)
     } catch (error) {
@@ -1891,6 +1893,32 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
       if (input.events.length === 1 || !eventId || !(error instanceof ApiError) || ![403, 404, 409, 422].includes(error.statusCode)) throw error
       rejected.push({ eventId, code: error.code })
       request.log.warn({ proofId: eventId, code: error.code }, 'proof refused')
+    }
+  }
+  if (fresh.size || playback.length) {
+    const refused = new Set<string>()
+    await prisma.$transaction(async (tx) => {
+      // One order for every request, so overlapping batches wait for each other instead of deadlocking.
+      // The unique proofId and eventId indexes arbitrate concurrent uploads of the same records.
+      const rows = [...fresh.keys()].sort().map(id => fresh.get(id)!.row)
+      const written = rows.length ? await tx.proofOfPlay.createMany({ data: rows, skipDuplicates: true }) : { count: 0 }
+      if (written.count < rows.length) {
+        // Another request stored some of them first: check those really are the same proofs.
+        for (const held of await tx.proofOfPlay.findMany({ where: { proofId: { in: [...fresh.keys()] } } })) {
+          const sent = fresh.get(held.proofId)!
+          if (!sameProof(held, sent.row, sent.timed)) refused.add(held.proofId)
+        }
+        if (refused.size && input.events.length === 1) throw conflict()
+      }
+      // Only proofs that stand get a playback event.
+      const events = playback.filter(item => !refused.has(item.proofId)).map(({ proofId: _, ...item }) => item).sort((a, b) => a.eventId < b.eventId ? -1 : 1)
+      if (events.length) await tx.playbackEvent.createMany({ data: events, skipDuplicates: true })
+    }, { maxWait: 10_000, timeout: 15_000 })
+    for (const eventId of refused) rejected.push({ eventId, code: 'PROOF_IDEMPOTENCY_CONFLICT' })
+    if (refused.size) {
+      const standing = acceptedEventIds.filter(id => !refused.has(id))
+      accepted = standing.length
+      acceptedEventIds.splice(0, acceptedEventIds.length, ...standing)
     }
   }
   return ok(request, { accepted, acceptedEventIds, rejected }, reply)
