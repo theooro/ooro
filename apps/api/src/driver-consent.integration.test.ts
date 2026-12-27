@@ -55,6 +55,11 @@ test('duty needs separate consent, withdrawal ends it, and history is kept', { s
   const stale = { points: [{ ...point().points[0], timestamp: new Date(Date.now() - 3_600_000).toISOString() }] }
   assert.equal((await post(`/api/driver/duty-sessions/${resumed.json().data.id}/locations`, stale)).statusCode, 200)
   assert.equal(await prisma.dutyLocationEvent.count({ where: { driverId } }), 1)
+  // A phone whose clock runs behind still has its consented points kept, and only those.
+  const behind = 30_000
+  const send = (capturedMsAgo: number) => app.inject({ method: 'POST', url: `/api/driver/duty-sessions/${resumed.json().data.id}/locations`, headers: { ...headers, 'x-ooro-device-time': String(Date.now() - behind) }, payload: { points: [{ ...point().points[0], timestamp: new Date(Date.now() - behind - capturedMsAgo).toISOString() }] } })
+  assert.equal((await send(0)).json().data.accepted, 1, 'captured just now, by the phone clock')
+  assert.equal((await send(3_600_000)).json().data.accepted, 0, 'captured before consent, by the same clock')
   const history = await get('/api/driver/consent/history')
   assert.deepEqual(history.map((row: { action: string; purpose: string }) => `${row.action} ${row.purpose}`), ['GRANTED LOCATION', 'WITHDRAWN LOCATION', 'GRANTED DATA_PROCESSING', 'GRANTED LOCATION'])
   assert.equal(await prisma.auditLog.count({ where: { actorId: user.id, action: { startsWith: 'DRIVER_CONSENT_' } } }), 4)

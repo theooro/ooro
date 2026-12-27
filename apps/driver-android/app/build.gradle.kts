@@ -38,7 +38,11 @@ android {
     composeOptions { kotlinCompilerExtensionVersion = "1.5.15" }
     buildTypes {
         debug { manifestPlaceholders["allowCleartext"] = true; buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8080\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "true"); buildConfigField("boolean", "ALLOW_DEBUG_SIMULATION", "true"); buildConfigField("boolean", "INTERNAL_NOTIFICATION_FIXTURE", "true") }
-        create("isolated") { initWith(getByName("debug")); applicationIdSuffix = ".isolated"; versionNameSuffix = "-isolated"; matchingFallbacks += listOf("debug") }
+        create("isolated") {
+            initWith(getByName("debug")); applicationIdSuffix = ".isolated"; versionNameSuffix = "-isolated"; matchingFallbacks += listOf("debug")
+            // Acceptance against a local API: -PooroLiveApiUrl=http://10.0.2.2:8080
+            providers.gradleProperty("ooroLiveApiUrl").orNull?.let { url -> buildConfigField("String", "API_BASE_URL", "\"$url\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "false") }
+        }
         create("staging") {
             initWith(getByName("release"))
             applicationIdSuffix = ".staging"

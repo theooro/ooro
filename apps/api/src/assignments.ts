@@ -13,7 +13,7 @@ import {
 import { ApiError, forbidden, notFound } from './errors.js'
 import { getDisplayConnectivity } from './domain/display-health.js'
 import { expired } from './domain/driver-activation.js'
-import { lockDriver, missingConsents, trackingConsentedSince } from './domain/driver-consent.js'
+import { lockDriver, missingConsents, trackingConsentedSince, onPhoneClock } from './domain/driver-consent.js'
 
 type Tx = Prisma.TransactionClient
 const uuid = z.string().uuid()
@@ -514,7 +514,7 @@ export function registerAssignments(app: FastifyInstance) {
             tx,
             await tx.driverShift.findUnique({ where: { id: ride.shiftId } }),
           )
-          const grantedSince = +((await trackingConsentedSince(tx, driverId)) ?? Infinity)
+          const grantedSince = onPhoneClock(+((await trackingConsentedSince(tx, driverId)) ?? Infinity), r.headers['x-ooro-device-time'])
           const end = ride.completedAt ?? p.completedAt ?? new Date()
           if (
             end < ride.startedAt ||

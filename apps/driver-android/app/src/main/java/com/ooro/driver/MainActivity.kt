@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
     fun seedSyntheticOtp(phone: String) = vm.seedSyntheticOtp(phone)
     fun seedSyntheticAuthenticatedScenario(scenario: String) = vm.seedSyntheticAuthenticatedScenario(scenario)
     fun syntheticDebugState() = vm.syntheticDebugState()
+    fun seedSessionForAcceptance(access: String, refresh: String, driverId: String) = vm.seedSessionForAcceptance(access, refresh, driverId)
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { OoroTheme { DriverRoot(vm) } } }
 }
 

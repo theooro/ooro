@@ -163,6 +163,13 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
         _email.value = "demo.driver@example.test"
         _mode.value = AppMode.OTP
     }
+    /** Instrumentation signs in with a session issued by a local API. Isolated test builds only. */
+    fun seedSessionForAcceptance(accessToken: String, refreshToken: String, driverId: String) {
+        if (!BuildConfig.APPLICATION_ID.endsWith(".isolated")) return
+        sessionStore.save(Session(accessToken, refreshToken, driverId))
+        _mode.value = AppMode.DASHBOARD
+        refreshDashboard()
+    }
     fun seedSyntheticAuthenticatedScenario(scenario: String) {
         if (!BuildConfig.USE_MOCK_BACKEND) return
         context.getSharedPreferences("driver_mock", Context.MODE_PRIVATE).edit().putString("scenario", scenario).remove("submitted").commit()

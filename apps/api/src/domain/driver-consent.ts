@@ -60,6 +60,18 @@ export async function keepPointsSince(db: Prisma.TransactionClient, driverId: st
 }
 
 /**
+ * Point times come from the phone and consent times from the server. The app sends its clock with each
+ * request, so a cutoff can be moved onto that clock before the two are compared. Without the header
+ * (older apps) the cutoff is used as it is.
+ */
+export function onPhoneClock(serverMs: number, phoneNow: unknown, now = Date.now()) {
+  const sent = Number(phoneNow)
+  if (!Number.isFinite(sent) || sent <= 0) return serverMs
+  const limit = 10 * 60_000
+  return serverMs - Math.max(-limit, Math.min(limit, now - sent))
+}
+
+/**
  * Serialises consent changes with duty and shift starts for one driver. It writes the row, so a
  * serializable transaction that read before a withdrawal committed fails instead of carrying on.
  */
