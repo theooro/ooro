@@ -30,10 +30,13 @@ test('published layout assignment, scoped acknowledgement, group targeting and r
     await call(`/api/admin/layout-studio/${created.id}/publish`, { expectedRowVersion: revalidated.rowVersion }, auth, 409)
     const assign = `/api/admin/layout-studio/${created.id}/assign`
     await call(assign, { revisionId: revision.id, displayIds: [screen.id] }, restricted, 403)
-    const listed = await call('/api/admin/layout-studio/screens')
+    // The list is paged and searched on the server: no screen is out of reach however many there are.
+    const page = await call('/api/admin/layout-studio/screens')
+    assert.ok(page.screens.length <= page.pageSize && page.total >= page.screens.length)
+    const listed = await call(`/api/admin/layout-studio/screens?search=${encodeURIComponent(screen.name)}&skip=0`)
     assert.deepEqual(listed.screens.find((s: {id:string}) => s.id === screen.id).unmet, [])
     const old = await db.display.create({ data: { deviceId: randomUUID(), name: 'Old player', state: 'READY', pairingStatus: 'PAIRED', appVersion: '0.3.4' } })
-    assert.deepEqual((await call('/api/admin/layout-studio/screens')).screens.find((s: {id:string}) => s.id === old.id).unmet.map((u: {code:string}) => u.code), ['PLAYER_VERSION', 'LIVE_LAYOUT_CAPABILITY', 'SPONSORED_SLOT', 'DELIVERY_QUOTA'])
+    assert.deepEqual((await call('/api/admin/layout-studio/screens?search=Old%20player')).screens.find((s: {id:string}) => s.id === old.id).unmet.map((u: {code:string}) => u.code), ['PLAYER_VERSION', 'LIVE_LAYOUT_CAPABILITY', 'SPONSORED_SLOT', 'DELIVERY_QUOTA'])
     await call(assign, { revisionId: revision.id, displayIds: [screen.id, old.id] }, auth, 409)
     assert.equal((await call('/api/admin/layout-studio')).layouts.find((l: {id:string}) => l.id === created.id)._count.assignments, 0)
     const vehicle = await db.vehicle.create({ data: { type: 'AUTO', status: 'ACTIVE', registrationNumber: randomUUID(), manufacturer: 'Test', model: 'Test', driver: { create: { onboardingStatus: 'APPROVED', user: { create: { accountStatus: 'ACTIVE' } } } } } })
@@ -56,7 +59,8 @@ test('published layout assignment, scoped acknowledgement, group targeting and r
     await call('/api/device/layout/ack', ack, token, 409)
     const nextManifest = await call('/api/device/manifest', undefined, token)
     await call('/api/device/layout/ack', { ...ack, assignmentId: next.id, manifestVersion: nextManifest.version, status: 'FAILED', errorCode: 'ASSET_UNAVAILABLE' }, token)
-    const history = await call(`/api/admin/layout-studio/${created.id}/assignments`)
+    assert.equal((await call(`/api/admin/layout-studio/${created.id}/assignments?displayIds=${old.id}`)).assignments.length, 0)
+    const history = await call(`/api/admin/layout-studio/${created.id}/assignments?displayIds=${screen.id},${old.id}`)
     assert.equal(history.assignments.find((a: {id:string})=>a.id===first.id).compatibility.status, 'APPLIED')
     assert.equal(history.assignments.find((a: {id:string})=>a.id===next.id).compatibility.status, 'FAILED')
     const restored = (await call(assign, { revisionId: revision.id, displayIds: [screen.id] })).assignments[0]
