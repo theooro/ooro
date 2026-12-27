@@ -79,7 +79,7 @@ function report(phase: string, seconds: number, extra: Record<string, unknown> =
 
 // ---------------------------------------------------------------- data
 async function campaign(name: string) {
-  return prisma.campaign.create({ data: { name: `Load ${run} ${name}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST', creatives: { create: { name: `${name} creative`, type: 'IMAGE', status: 'APPROVED', asset: { create: { url: `https://media.example.test/${run}/${name}.jpg`, checksum: 'a'.repeat(64), mimeType: 'image/jpeg', sizeBytes: 400_000, width: 1920, height: 1080, durationSeconds: 10 } } } } }, include: { creatives: true } })
+  return prisma.campaign.create({ data: { name: `Load ${run} ${name}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST', startsAt: new Date(Date.now() - 86_400_000), endsAt: new Date(Date.now() + 7 * 86_400_000), creatives: { create: { name: `${name} creative`, type: 'IMAGE', status: 'APPROVED', asset: { create: { url: `https://media.example.test/${run}/${name}.jpg`, checksum: 'a'.repeat(64), mimeType: 'image/jpeg', sizeBytes: 400_000, width: 1920, height: 1080, durationSeconds: 10 } } } } }, include: { creatives: true } })
 }
 const campaigns = await Promise.all(Array.from({ length: ITEMS }, (_, index) => campaign(`base${index}`)))
 const screens = Array.from({ length: SCREENS }, (_, index) => ({ id: randomUUID(), token: `load-${run}-${index}`, pending: [] as any[] }))
