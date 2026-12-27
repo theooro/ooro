@@ -40,7 +40,7 @@ async function announceEvents(db: PrismaClient, now: Date) {
     { audience: 'CLIENT', type: 'CREATIVE_REVIEWED', title: 'Creative reviewed', body: Prisma.sql`s."fileName" || ' was ' || lower(replace(s.status, '_', ' ')) || '.'`, organization: Prisma.sql`s."organizationId"`, key: Prisma.sql`'submission-reviewed:' || s.id || ':' || s.status`, at: now,
       from: Prisma.sql`FROM "AuditLog" l JOIN "CreativeSubmission" s ON s.id::text = l."entityId" WHERE ${audited('CREATIVE_SUBMISSION_REVIEWED', 'CreativeSubmission')} AND s.status <> 'PENDING_REVIEW'` },
     { audience: 'CLIENT', type: 'CAMPAIGN_LIVE', title: 'Campaign is live', body: name(' is now running.'), campaign, key: Prisma.sql`'live:' || c.id`, at: now,
-      from: Prisma.sql`FROM "Campaign" c WHERE c.status = 'ACTIVE' AND (c."startsAt" IS NULL OR c."startsAt" <= ${now}) AND c."updatedAt" >= ${since} AND ${client}` },
+      from: Prisma.sql`FROM "Campaign" c WHERE c.status = 'ACTIVE' AND (c."startsAt" IS NULL OR c."startsAt" <= ${now}) AND (c."endsAt" IS NULL OR c."endsAt" > ${now}) AND (c."startsAt" >= ${since} OR c."updatedAt" >= ${since}) AND ${client}` },
     ...(['CLIENT', 'STAFF'] as const).map((audience): Row => ({ audience, type: 'CAMPAIGN_ENDING', severity: 'WARNING', title: 'Campaign ends soon', body: Prisma.sql`c.name || ' ends on ' || to_char(c."endsAt" AT TIME ZONE 'UTC' AT TIME ZONE c.timezone, 'DD Mon YYYY') || '. Plan the renewal now.'`, campaign, key: Prisma.sql`'ending:' || ${audience} || ':' || c.id || ':' || c."endsAt"`, at: now,
       from: Prisma.sql`FROM "Campaign" c WHERE c.status = 'ACTIVE' AND c."endsAt" > ${now} AND c."endsAt" <= ${soon} ${audience === 'CLIENT' ? Prisma.sql`AND ${client}` : Prisma.empty}` })),
     { audience: 'CLIENT', type: 'CAMPAIGN_ENDED', title: 'Campaign ended', body: name(' has reached its end date.'), campaign, key: Prisma.sql`'ended:' || c.id || ':' || c."endsAt"`, at: now,
@@ -48,7 +48,21 @@ async function announceEvents(db: PrismaClient, now: Date) {
     { audience: 'STAFF', type: 'DELIVERY_FAILURE', severity: 'CRITICAL', title: 'Bulk publishing failed', body: Prisma.sql`c.name || ': ' || COALESCE(j.error, 'the job stopped.')`, campaign, key: Prisma.sql`'publish-failed:' || j.id`, at: now,
       from: Prisma.sql`FROM "CampaignPublishJob" j JOIN "Campaign" c ON c.id = j."campaignId" WHERE j.status = 'FAILED' AND j."updatedAt" >= ${since}` },
   ]
-  for (const event of events) await insert(db, rows(event))
+  await runAll(events.map(event => () => insert(db, rows(event))))
+}
+
+/** Runs every step even if one fails, then reports the failures together. */
+async function runAll(steps: Array<() => Promise<unknown>>) {
+  const failures: unknown[] = []
+  for (const step of steps) try { await step() } catch (error) { failures.push(error) }
+  if (failures.length) throw new AggregateError(failures, `${failures.length} notification step(s) failed`)
+}
+
+/** Review reminders close once someone has handled the item. */
+async function closeHandled(db: PrismaClient, now: Date) {
+  const close = (type: string, stillOpen: Prisma.Sql) => db.$executeRaw(Prisma.sql`UPDATE "Notification" n SET "resolvedAt" = ${now}, "dedupeKey" = n."dedupeKey" || ':' || n.id WHERE n.type = ${type} AND n."resolvedAt" IS NULL AND NOT EXISTS (${stillOpen})`)
+  await close('CREATIVE_SUBMITTED', Prisma.sql`SELECT 1 FROM "Creative" cr WHERE n."dedupeKey" = 'creative-submitted:' || cr.id AND cr.status = 'PENDING_REVIEW' UNION ALL SELECT 1 FROM "CreativeSubmission" s WHERE n."dedupeKey" = 'submission-submitted:' || s.id AND s.status = 'PENDING_REVIEW'`)
+  await close('CAMPAIGN_AWAITING_APPROVAL', Prisma.sql`SELECT 1 FROM "Campaign" c WHERE c.id = n."campaignId" AND c.status IN ('DRAFT', 'CREATIVE_REQUIRED', 'READY')`)
 }
 
 /** Radius wallets that cannot keep delivering. The threshold defaults to an empty wallet. */
@@ -73,29 +87,43 @@ async function campaignConditions(db: PrismaClient, now: Date) {
   for (const condition of CONDITIONS) {
     const affected = new Map<string, number>()
     for (const item of counts) if (condition.states.includes(item.state)) affected.set(item.campaignId, (affected.get(item.campaignId) ?? 0) + item.screens)
-    const keyOf = (campaignId: string) => `${condition.type.toLowerCase()}:${campaignId}`
-    const open = await db.notification.findMany({ where: { type: condition.type, resolvedAt: null, dedupeKey: { startsWith: `${condition.type.toLowerCase()}:` } }, select: { id: true, campaignId: true, dedupeKey: true } })
-    for (const alert of open) if (!alert.campaignId || !affected.has(alert.campaignId)) {
-      await db.notification.update({ where: { id: alert.id }, data: { resolvedAt: now, dedupeKey: `${alert.dedupeKey}:${alert.id}` } })
+    const prefix = `${condition.type.toLowerCase()}:`
+    const existing = await db.notification.findMany({
+      where: { type: condition.type, dedupeKey: { startsWith: prefix }, OR: [{ resolvedAt: null }, { resolvedAt: { gte: new Date(now.getTime() - REOPEN_WITHIN_MINUTES * 60_000) } }] },
+      orderBy: { resolvedAt: 'desc' }, select: { id: true, campaignId: true, dedupeKey: true, body: true, resolvedAt: true },
+    })
+    const open = new Map<string, (typeof existing)[number]>()
+    const recent = new Map<string, string>()
+    for (const alert of existing) {
+      if (!alert.campaignId) continue
+      if (!alert.resolvedAt) open.set(alert.campaignId, alert)
+      else if (!recent.has(alert.campaignId)) recent.set(alert.campaignId, alert.id)
     }
+    const cleared = [...open.values()].filter(alert => !affected.has(alert.campaignId!))
+    if (cleared.length) await db.$executeRaw(Prisma.sql`UPDATE "Notification" SET "resolvedAt" = ${now}, "dedupeKey" = "dedupeKey" || ':' || id WHERE id IN (${Prisma.join(cleared.map(alert => Prisma.sql`${alert.id}::uuid`))})`)
+    const created: Prisma.NotificationCreateManyInput[] = []
     for (const [campaignId, count] of affected) {
       if (!campaigns.has(campaignId)) continue
-      const data = { body: `${campaigns.get(campaignId)}: ${condition.describe(count)}.` }
-      const recent = await db.notification.findFirst({ where: { type: condition.type, campaignId, resolvedAt: { gte: new Date(now.getTime() - REOPEN_WITHIN_MINUTES * 60_000) } }, orderBy: { resolvedAt: 'desc' }, select: { id: true } })
-      const current = await db.notification.findUnique({ where: { dedupeKey: keyOf(campaignId) }, select: { id: true } })
-      if (current) await db.notification.update({ where: { id: current.id }, data })
-      else if (recent) await db.notification.update({ where: { id: recent.id }, data: { ...data, resolvedAt: null, dedupeKey: keyOf(campaignId) } })
-      else await db.notification.createMany({ data: [{ audience: 'STAFF', type: condition.type, severity: condition.severity, title: condition.title, campaignId, dedupeKey: keyOf(campaignId), createdAt: now, ...data }], skipDuplicates: true })
+      const body = `${campaigns.get(campaignId)}: ${condition.describe(count)}.`
+      const current = open.get(campaignId)
+      const reopen = recent.get(campaignId)
+      if (current) { if (current.body !== body) await db.notification.update({ where: { id: current.id }, data: { body } }) }
+      else if (reopen) await db.notification.update({ where: { id: reopen }, data: { body, resolvedAt: null, dedupeKey: prefix + campaignId } })
+      else created.push({ audience: 'STAFF', type: condition.type, severity: condition.severity, title: condition.title, body, campaignId, dedupeKey: prefix + campaignId, createdAt: now })
     }
+    if (created.length) await db.notification.createMany({ data: created, skipDuplicates: true })
   }
 }
 
 /** Safe to run from several processes and to repeat: every alert has a unique key. */
 export async function sweepNotifications(db: PrismaClient, options: { now?: Date; lowBalancePaise?: bigint } = {}) {
   const now = options.now ?? new Date()
-  await announceEvents(db, now)
-  await lowBalances(db, now, options.lowBalancePaise ?? BigInt(0))
-  await campaignConditions(db, now)
+  await runAll([
+    () => closeHandled(db, now),
+    () => announceEvents(db, now),
+    () => lowBalances(db, now, options.lowBalancePaise ?? BigInt(0)),
+    () => campaignConditions(db, now),
+  ])
 }
 
 export async function listNotifications(db: PrismaClient, readerId: string, where: Prisma.NotificationWhereInput, query: { skip?: number; unreadOnly?: boolean } = {}) {

@@ -754,6 +754,7 @@ model DisplayCampaignAssignment {
 
   @@unique([displayId, campaignId])
   @@index([displayId, active])
+  @@index([campaignId, active])
 }
 
 model DisplaySponsorSlotAuthorization {
@@ -1233,6 +1234,7 @@ model ProofOfPlay {
   @@index([rideId, status])
   @@index([campaignId, playbackStartedAt])
   @@index([displayId, playbackStartedAt])
+  @@index([displayId, campaignId, status, playbackStartedAt])
   @@index([playbackStartedAt])
 }
 
