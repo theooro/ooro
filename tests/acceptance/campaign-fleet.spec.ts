@@ -196,6 +196,7 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   await expect(editor.getByText("Last bulk publish: done, 100 added of 100.")).toBeVisible();
   expect((await assigned(bulk)).length).toBe(100);
   await data(await pay(bulk, `UTR-BULK-${run}`));
+  await confirmPayments([bulk]);
   await data(await patch(bulk, { status: "APPROVED" }));
   await data(await patch(bulk, { status: "ACTIVE", expected: { status: "APPROVED" } }));
   expect(await playing(fleet[99]!)).toContain(bulk);

@@ -120,8 +120,7 @@ test("pay is agreed, earned, verified, released and paid from the Finance worksp
   for (const [context, status] of [[operations, 403], [stranger, 401]] as const) {
     for (const path of ["summary", "payments", "refunds", "payout-methods", "compensation/assignments"]) expect((await context.request.get(`/api/admin/finance/${path}`)).status(), path).toBe(status);
     for (const path of [`payments/${request.id}/confirm`, `earnings/${request.id}/release`, `payouts/${request.id}/transition`]) {
-      const api = path.startsWith("payments") ? `/api/admin/finance/${path}` : `/api/admin/${path}`;
-      expect((await context.request.post(api, { headers: { origin }, data: { to: "PROCESSING" } })).status(), path).toBe(status);
+      expect((await context.request.post(`/api/admin/finance/${path}`, { headers: { origin }, data: { to: "PROCESSING" } })).status(), path).toBe(status);
     }
   }
   const outsider = await stranger.newPage();
