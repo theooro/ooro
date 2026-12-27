@@ -5,6 +5,8 @@ import { app } from './server.js'
 import { prisma } from './prisma.js'
 import { issueTokens } from './http.js'
 
+type Item = Record<string, string>
+type Payload = { id: string; items: Item[]; earnings: Record<string, string> } & Record<string, unknown>
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
 
 async function as(role: 'SUPER_ADMIN' | 'ADMIN' | 'FINANCE' | 'SUPPORT', mfaMinutesAgo = 0) {
@@ -12,7 +14,7 @@ async function as(role: 'SUPER_ADMIN' | 'ADMIN' | 'FINANCE' | 'SUPPORT', mfaMinu
   const token = (await issueTokens(user.id, role, undefined, { mfaVerifiedAt: new Date(Date.now() - mfaMinutesAgo * 60_000) })).accessToken
   const call = async (method: 'GET' | 'POST', url: string, payload?: object) => {
     const response = await app.inject({ method, url: `/api/admin/finance/${url}`, headers: { authorization: `Bearer ${token}` }, payload })
-    return { status: response.statusCode, ...response.json() as { data?: any; error?: { code: string } } }
+    return { status: response.statusCode, ...response.json() as { data: Payload; error?: { code: string } } }
   }
   return { user, call }
 }
@@ -31,11 +33,11 @@ test('Finance drafts pay rates, a Super Admin approves, and worked duty becomes 
   const manual = { driverId: driver.id, type: 'BONUS', amountRupees: '50.00', reason: 'Synthetic bonus', reference: `B-${randomUUID()}` }
   assert.equal((await finance.call('POST', 'earnings', manual)).status, 200)
   const rows = (await finance.call('GET', `earnings?driverId=${driver.id}`)).data.items
-  assert.deepEqual(rows.map((row: any) => [row.type, row.amountMinor, row.status, row.driverName]).sort(), [['BASE_COMPENSATION', '10000', 'PENDING', driver.user.name], ['BONUS', '5000', 'PENDING', driver.user.name]])
+  assert.deepEqual(rows.map((row: Item) => [row.type, row.amountMinor, row.status, row.driverName]).sort(), [['BASE_COMPENSATION', '10000', 'PENDING', driver.user.name], ['BONUS', '5000', 'PENDING', driver.user.name]])
   const summary = (await finance.call('GET', `summary`)).data
   assert.ok(BigInt(summary.earnings.PENDING) >= 15000n)
   for (const key of ['available', 'payouts', 'payoutMethodsPending', 'advertisers']) assert.ok(key in summary, key)
-  const history = (await finance.call('GET', 'history')).data.items.map((item: any) => item.action)
+  const history = (await finance.call('GET', 'history')).data.items.map((item: Item) => item.action)
   for (const action of ['COMPENSATION_PLAN_APPROVED', 'COMPENSATION_ASSIGNED', 'EARNING_BONUS_ENTERED']) assert.ok(history.includes(action), action)
 })
 
