@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { randomUUID } from 'node:crypto'
+import { app } from './server.js'
+import { prisma } from './prisma.js'
+import { hashSecret } from './http.js'
+
+const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
+const tick = () => new Promise(resolve => setTimeout(resolve, 60))
+
+async function screenFixture(status = 'ACTIVE') {
+  const token = randomUUID()
+  const display = await prisma.display.create({ data: { deviceId: `auth-${token}`, name: 'Synthetic authorization screen', deviceTokenHash: hashSecret(token) } })
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic authorization ${token}`, status, commercialFundingStatus: 'INTERNAL_TEST' } })
+  const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'main', type: 'IMAGE', status: 'APPROVED', durationSeconds: 10 } })
+  await prisma.displayCampaignAssignment.create({ data: { campaignId: campaign.id, displayId: display.id } })
+  const proof = (startedAt = new Date(), eventId = randomUUID()) => ({ eventId, campaignId: campaign.id, creativeId: creative.id, startedAt: startedAt.toISOString(), endedAt: new Date(startedAt.getTime() + 10_000).toISOString(), expectedDuration: 10, actualDuration: 10, playbackCompleted: true })
+  const upload = async (...events: ReturnType<typeof proof>[]) => {
+    const response = await app.inject({ method: 'POST', url: '/api/device/proof-of-play', headers: { authorization: `Bearer ${token}` }, payload: { events } })
+    assert.equal(response.statusCode, 200, response.body)
+    return prisma.proofOfPlay.findMany({ where: { proofId: { in: events.map(event => event.eventId) } } })
+  }
+  const judged = async (event: ReturnType<typeof proof>) => { const [row] = await upload(event); return row!.invalidReason ?? row!.status }
+  const setStatus = (next: string) => prisma.campaign.update({ where: { id: campaign.id }, data: { status: next } })
+  const assign = (active: boolean) => prisma.displayCampaignAssignment.updateMany({ where: { displayId: display.id, campaignId: campaign.id }, data: { active } })
+  return { display, campaign, proof, upload, judged, setStatus, assign }
+}
+
+test('playback counts only for the time the screen was authorized, however late it is uploaded', { skip: !enabled }, async () => {
+  const screen = await screenFixture()
+  await tick()
+  const before = screen.proof()
+  await tick()
+  await screen.assign(false)
+  await tick()
+  assert.equal(await screen.judged(before), 'VALID', 'played while assigned, uploaded after removal')
+  assert.equal(await screen.judged(screen.proof()), 'AUTHORIZATION_ENDED', 'played after removal, inside the 15 minute lease')
+  assert.equal(await screen.judged(screen.proof(new Date(Date.now() + 16 * 60_000))), 'PLAYBACK_IN_FUTURE')
+  // Move the whole history back an hour to see a play long after the lease ran out.
+  await prisma.$executeRaw`UPDATE "DeliveryAuthorization" SET "validFrom" = "validFrom" - interval '1 hour', "validUntil" = "validUntil" - interval '1 hour' WHERE "displayId" = ${screen.display.id}::uuid`
+  assert.equal(await screen.judged(screen.proof()), 'AUTHORIZATION_EXPIRED')
+})
+
+test('a paused campaign earns nothing for the pause and counts again after it resumes', { skip: !enabled }, async () => {
+  const screen = await screenFixture('APPROVED')
+  assert.equal(await screen.judged(screen.proof()), 'NOT_AUTHORIZED_AT_PLAYBACK', 'approved is not yet delivering')
+  await screen.setStatus('ACTIVE'); await tick()
+  const running = screen.proof()
+  await tick(); await screen.setStatus('PAUSED'); await tick()
+  const paused = screen.proof()
+  await new Promise(resolve => setTimeout(resolve, 2500))
+  await screen.setStatus('ACTIVE'); await tick()
+  assert.equal(await screen.judged(running), 'VALID')
+  assert.equal(await screen.judged(paused), 'AUTHORIZATION_ENDED')
+  assert.equal(await screen.judged(screen.proof()), 'VALID')
+})
+
+test('a refused play is kept, acknowledged once and never turns valid on resend', { skip: !enabled }, async () => {
+  const screen = await screenFixture()
+  await screen.assign(false); await tick()
+  const late = screen.proof()
+  await screen.upload(late)
+  await screen.assign(true)
+  const rows = await screen.upload(late, late)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0]!.status, 'REJECTED')
+})
+
+test('playback older than the upload window is refused', { skip: !enabled }, async () => {
+  const screen = await screenFixture()
+  await prisma.$executeRaw`UPDATE "DeliveryAuthorization" SET "validFrom" = "validFrom" - interval '90 days' WHERE "displayId" = ${screen.display.id}::uuid`
+  assert.equal(await screen.judged(screen.proof(new Date(Date.now() - 31 * 86_400_000))), 'PLAYBACK_TOO_OLD')
+  assert.equal(await screen.judged(screen.proof(new Date(Date.now() - 29 * 86_400_000))), 'VALID')
+})
+
+test('concurrent assignment and status changes leave exactly the current authorization open', { skip: !enabled }, async () => {
+  const screen = await screenFixture()
+  for (let round = 0; round < 10; round++) await Promise.allSettled([screen.assign(round % 2 === 0), screen.setStatus(round % 3 === 0 ? 'PAUSED' : 'ACTIVE'), screen.assign(round % 2 === 1), screen.setStatus('ACTIVE')])
+  for (const [status, active, open] of [['ACTIVE', true, 1], ['PAUSED', true, 0], ['ACTIVE', false, 0], ['ACTIVE', true, 1]] as const) {
+    await screen.setStatus(status); await screen.assign(active)
+    assert.equal(await prisma.deliveryAuthorization.count({ where: { displayId: screen.display.id, validUntil: null } }), open, `${status} ${active}`)
+  }
+  await prisma.displayCampaignAssignment.deleteMany({ where: { displayId: screen.display.id } })
+  assert.equal(await prisma.deliveryAuthorization.count({ where: { displayId: screen.display.id, validUntil: null } }), 0)
+})

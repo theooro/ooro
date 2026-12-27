@@ -29,7 +29,7 @@ import { assertRideTransition, stateForEvent } from './domain/ride-state.js'
 import { verifyRide } from './domain/verification.js'
 import { calculateEarnings } from './domain/earnings.js'
 import { mboxProfile, profileOptions, publicationIssueCodes } from './domain/layout-studio.js'
-import { buildDisplayManifest, hasVerifiedAssetMetadata, eligibleV3SponsorEditorOptions } from './domain/campaign-eligibility.js'
+import { buildDisplayManifest, hasVerifiedAssetMetadata, eligibleV3SponsorEditorOptions, MANIFEST_AUTHORIZATION_LEASE_MS } from './domain/campaign-eligibility.js'
 
 import { campaignPackages } from './domain/campaign-packages.js'
 import { guestOrderInput, normalizePhone, verifyWebhookSignature, markOrderPaid, packageFor, createGuestOrder, findGuestOrder, listGuestOrders, markOrderFailed, updateGuestOrder } from './domain/guest-orders.js'
@@ -38,6 +38,7 @@ import { receiptPdf } from './domain/receipt.js'
 import { boundedLocationLimit, shouldRecordDisplayLocation, validDisplayLocation } from './domain/display-location.js'
 import { getDisplayConnectivity, isVerifiedCurrentPlayback } from './domain/display-health.js'
 import { pairingStateAfterAdminRecoveryRequest, pairingStateAfterAuthenticatedHeartbeat } from './domain/display-pairing-state.js'
+import { maxPlaybackAgeDays, playbackRefusal } from './domain/playback-authorization.js'
 import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand } from './domain/display-command.js'
 import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay } from './domain/proof-policy.js'
 import { completeMfaChallenge, mfaFreshMillis, resetAdminMfa, startMfaChallenge, stepUpMfa, unlockEnrollment } from './domain/admin-mfa.js'
@@ -1834,6 +1835,8 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
   const looked = new Map<string, Promise<unknown>>()
   const once = <T>(key: string, load: () => Promise<T>) => (looked.get(key) ?? looked.set(key, load()).get(key)!) as Promise<T>
   const assignment = (campaignId: string) => once(`assignment:${campaignId}`, () => prisma.displayCampaignAssignment.findUnique({ where: { displayId_campaignId: { displayId: display.id, campaignId } }, select: { id: true, offlineQuotaRevision: true } }))
+  const windows = (campaignId: string) => once(`windows:${campaignId}`, () => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(campaignId)
+    ? prisma.deliveryAuthorization.findMany({ where: { displayId: display.id, campaignId }, select: { validFrom: true, validUntil: true } }) : Promise.resolve([]))
   const ids = input.events.map(e => canonicalProofId(e.proofId, e.eventId)).filter((id): id is string => !!id && !id.includes('\0'))
   const stored = new Map<string, any>((await prisma.proofOfPlay.findMany({ where: { proofId: { in: ids } } })).map(item => [item.proofId, item]))
   // Written together after every proof has been judged; nothing is acknowledged before that commits.
@@ -1892,8 +1895,9 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
       }
       if (assetId && !(await once(`asset:${assetId}:${e.creativeId}`, () => prisma.asset.findFirst({ where: { id: assetId, creativeId: e.creativeId }, select: { id: true } })))) throw new ApiError('PROOF_ASSET_CREATIVE_MISMATCH', 'Asset does not belong to creative', 422)
     }
+    const refusal = e.campaignId ? playbackRefusal(await windows(e.campaignId), started, new Date(), MANIFEST_AUTHORIZATION_LEASE_MS, maxPlaybackAgeDays()) : null
     const location = await locationAt(started)
-    const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, timingVerified: e.timingVerified, status: misplaced ? 'REJECTED' : canonicalProofStatus(succeeded, actual, expected, e.timingVerified), invalidReason: misplaced ? 'PROOF_SLOT_MISMATCH' : e.timingVerified ? e.failureReason : 'OFFLINE_TIME_UNVERIFIED', slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any
+    const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, timingVerified: e.timingVerified, status: misplaced || refusal ? 'REJECTED' : canonicalProofStatus(succeeded, actual, expected, e.timingVerified), invalidReason: misplaced ? 'PROOF_SLOT_MISMATCH' : refusal ?? (e.timingVerified ? e.failureReason : 'OFFLINE_TIME_UNVERIFIED'), slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any
     if (e.campaignId) {
       const grant = await assignment(e.campaignId)
       if (!grant && display.supportsDeliveryQuota) throw forbidden('Campaign is not assigned to this device')
@@ -1910,7 +1914,7 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
       request.log.info({ proofId }, 'proof duplicate acknowledged idempotently')
     } else fresh.set(proofId, { row: proofData, timed })
     const eventId = e.eventId ?? proofId
-    if (eventId) playback.push({ proofId, eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId, eventType: succeeded && e.timingVerified && !misplaced ? 'CREATIVE_COMPLETED' : 'CREATIVE_FAILED', occurredAt: ended ?? started, duration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, errorCode: !e.timingVerified ? 'OFFLINE_TIME_UNVERIFIED' : succeeded ? undefined : e.failureReason, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt })
+    if (eventId) playback.push({ proofId, eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId, eventType: succeeded && e.timingVerified && !misplaced && !refusal ? 'CREATIVE_COMPLETED' : 'CREATIVE_FAILED', occurredAt: ended ?? started, duration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, errorCode: !e.timingVerified ? 'OFFLINE_TIME_UNVERIFIED' : succeeded ? undefined : e.failureReason, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt })
     accepted += 1
     acceptedEventIds.push(proofId)
     } catch (error) {

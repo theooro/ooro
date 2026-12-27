@@ -19,9 +19,10 @@ async function rideFixture() {
   await prisma.displayHeartbeat.create({ data: { displayId: display.id, occurredAt: new Date() } })
   await prisma.driverConsentEvent.createMany({ data: CONSENT_PURPOSES.map(purpose => ({ driverId, purpose, action: 'GRANTED', version: CONSENT_DOCUMENTS[purpose].version, locale: 'en', contentHash: consentHash(purpose, 'en'), source: 'DRIVER_APP' })) })
   await prisma.dutySession.create({ data: { driverId, status: 'ACTIVE', startedAt: new Date() } })
-  const campaign = await prisma.campaign.create({ data: { name: `Synthetic earnings ${token}`, status: 'ACTIVE' } })
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic earnings ${token}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST' } })
   const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'main', type: 'IMAGE', status: 'APPROVED', durationSeconds: 60 } })
   await prisma.displayCampaignAssignment.create({ data: { campaignId: campaign.id, displayId: display.id } })
+  await prisma.$executeRaw`UPDATE "DeliveryAuthorization" SET "validFrom" = "validFrom" - interval '1 hour' WHERE "campaignId" = ${campaign.id}::uuid AND "validFrom" > now() at time zone 'utc' - interval '30 minutes'`
   const bearer = (await issueTokens(user.id, 'DRIVER', driverId)).accessToken
   const send = (eventType: string, eventId = randomUUID()) => app.inject({ method: 'POST', url: '/api/mobility/events', headers: { authorization: `Bearer ${bearer}` }, payload: { events: [{ eventId, provider: 'OORO_NATIVE', eventType }] } })
   const start = async () => {

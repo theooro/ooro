@@ -10,9 +10,10 @@ const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(p
 test('one misplaced proof cannot block the rest of a screen upload', { skip: !enabled }, async () => {
   const token = randomUUID()
   const display = await prisma.display.create({ data: { deviceId: `proof-${token}`, name: 'Synthetic proof screen', deviceTokenHash: hashSecret(token) } })
-  const campaign = await prisma.campaign.create({ data: { name: `Synthetic placement ${token}`, status: 'ACTIVE' } })
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic placement ${token}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST' } })
   try {
     await prisma.displayCampaignAssignment.create({ data: { campaignId: campaign.id, displayId: display.id } })
+    await prisma.$executeRaw`UPDATE "DeliveryAuthorization" SET "validFrom" = "validFrom" - interval '1 hour' WHERE "campaignId" = ${campaign.id}::uuid AND "validFrom" > now() at time zone 'utc' - interval '30 minutes'`
     const main = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'main', type: 'IMAGE', status: 'APPROVED' } })
     const sponsor = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'sponsor', type: 'IMAGE', status: 'APPROVED', deliverySlot: 'SPONSORED' } })
     const event = (creativeId: string, slot: string) => ({ eventId: randomUUID(), campaignId: campaign.id, creativeId, slot, startedAt: new Date(Date.now() - 6000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 6, actualDuration: 6, playbackCompleted: true })
@@ -37,9 +38,10 @@ test('one misplaced proof cannot block the rest of a screen upload', { skip: !en
 test('a refused proof is named in the answer and does not hold back the rest of the batch', { skip: !enabled }, async () => {
   const token = randomUUID()
   const display = await prisma.display.create({ data: { deviceId: `proof-${token}`, name: 'Synthetic proof screen', deviceTokenHash: hashSecret(token) } })
-  const campaign = await prisma.campaign.create({ data: { name: `Synthetic refusal ${token}`, status: 'ACTIVE' } })
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic refusal ${token}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST' } })
   try {
     await prisma.displayCampaignAssignment.create({ data: { campaignId: campaign.id, displayId: display.id } })
+    await prisma.$executeRaw`UPDATE "DeliveryAuthorization" SET "validFrom" = "validFrom" - interval '1 hour' WHERE "campaignId" = ${campaign.id}::uuid AND "validFrom" > now() at time zone 'utc' - interval '30 minutes'`
     const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'main', type: 'IMAGE', status: 'APPROVED' } })
     const event = (creativeId: string) => ({ eventId: randomUUID(), campaignId: campaign.id, creativeId, slot: 'MAIN', startedAt: new Date(Date.now() - 6000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 6, actualDuration: 6, playbackCompleted: true })
     const upload = (events: object[]) => app.inject({ method: 'POST', url: '/api/device/proof-of-play', headers: { authorization: `Bearer ${token}` }, payload: { events } })
@@ -66,11 +68,12 @@ async function screen(campaignId: string) {
   const token = randomUUID()
   const display = await prisma.display.create({ data: { deviceId: `proof-${token}`, name: 'Synthetic proof screen', deviceTokenHash: hashSecret(token), supportsDeliveryQuota: true } })
   await prisma.displayCampaignAssignment.create({ data: { campaignId, displayId: display.id, offlinePlaysAuthorized: null, unlimitedOfflineAuthorized: true } })
+  await prisma.$executeRaw`UPDATE "DeliveryAuthorization" SET "validFrom" = "validFrom" - interval '1 hour' WHERE "campaignId" = ${campaignId}::uuid AND "validFrom" > now() at time zone 'utc' - interval '30 minutes'`
   return { display, upload: (events: object[]) => app.inject({ method: 'POST', url: '/api/device/proof-of-play', headers: { authorization: `Bearer ${token}` }, payload: { events } }) }
 }
 
 test('resent and concurrent uploads store each proof once and never change what earnings are computed from', { skip: !enabled }, async () => {
-  const campaign = await prisma.campaign.create({ data: { name: `Synthetic concurrency ${randomUUID()}`, status: 'ACTIVE' } })
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic concurrency ${randomUUID()}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST' } })
   const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'main', type: 'IMAGE', status: 'APPROVED' } })
   const first = await screen(campaign.id), second = await screen(campaign.id)
   const displayIds = [first.display.id, second.display.id]
@@ -127,7 +130,7 @@ test('resent and concurrent uploads store each proof once and never change what 
 })
 
 test('nothing is acknowledged or half stored when the write fails, and the resend succeeds', { skip: !enabled }, async () => {
-  const campaign = await prisma.campaign.create({ data: { name: `Synthetic failure ${randomUUID()}`, status: 'ACTIVE' } })
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic failure ${randomUUID()}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST' } })
   const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'main', type: 'IMAGE', status: 'APPROVED' } })
   const only = await screen(campaign.id)
   const events = Array.from({ length: 5 }, () => ({ eventId: randomUUID(), campaignId: campaign.id, creativeId: creative.id, slot: 'MAIN', deliveryGrantId: `${campaign.id}:${only.display.id}`, deliveryQuotaRevision: 1, startedAt: new Date(Date.now() - 6000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 6, actualDuration: 6, playbackCompleted: true }))
@@ -154,7 +157,7 @@ test('nothing is acknowledged or half stored when the write fails, and the resen
 })
 
 test('a proof the database cannot hold, or two versions of one in a batch, do not hold back the rest', { skip: !enabled }, async () => {
-  const campaign = await prisma.campaign.create({ data: { name: `Synthetic invalid ${randomUUID()}`, status: 'ACTIVE' } })
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic invalid ${randomUUID()}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST' } })
   const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'main', type: 'IMAGE', status: 'APPROVED' } })
   const only = await screen(campaign.id)
   const event = () => ({ eventId: randomUUID(), campaignId: campaign.id, creativeId: creative.id, slot: 'MAIN', deliveryGrantId: `${campaign.id}:${only.display.id}`, deliveryQuotaRevision: 1, startedAt: new Date(Date.now() - 6000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 6, actualDuration: 6, playbackCompleted: true })

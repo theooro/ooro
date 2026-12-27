@@ -2458,3 +2458,15 @@ model ProofHourlyAggregate {
   @@id([hour, displayId, campaignId, creativeId, status])
   @@index([campaignId, hour])
 }
+
+// Written only by database triggers. A partial unique index allows one open window per screen and campaign.
+model DeliveryAuthorization {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  displayId  String    @db.Uuid
+  campaignId String    @db.Uuid
+  revision   Int
+  validFrom  DateTime
+  validUntil DateTime?
+
+  @@index([displayId, campaignId])
+}
