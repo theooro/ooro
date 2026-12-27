@@ -80,7 +80,14 @@ export async function money(run: string, rides: number, walletScreens: number, r
     driver.events = [...eligible, inflated, proof(3), proof(DURATION, { playbackCompleted: false }), proof(DURATION, { slot: 'SPONSORED' }), proof(DURATION, { campaignId: undefined, creativeId: undefined, deliveryGrantId: undefined, deliveryQuotaRevision: undefined })]
     // 800 paise a ride and 100 a whole minute of eligible playback; the inflated play counts as one full play.
     driver.expected = 800n + BigInt(Math.floor((full + 1) * DURATION / 60)) * 100n
-    const upload = () => call('proofs', '/api/device/proof-of-play', driver.device, { body: { events: driver.events } })
+    // As the player does: a busy or failed upload is sent again until the server answers for it.
+    const upload = async () => {
+      for (let attempt = 0; attempt < 60; attempt++) {
+        if ((await call('proofs', '/api/device/proof-of-play', driver.device, { body: { events: driver.events } })).ok) return
+        await sleep(1000 + Math.random() * 2000)
+      }
+      check(false, 'a ride upload was never accepted')
+    }
     await Promise.all([upload(), upload(), upload()])
   })
   // A screen cannot report another campaign it was never given.
