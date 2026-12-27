@@ -12,6 +12,7 @@ import { registerNetworkOperations } from './network-operations.js'
 import { registerOperations, listedDisplays } from './operations.js'
 import { registerAdminManagement } from './admin-management.js'
 import { registerAssetRoutes } from './asset-routes.js'
+import { registerMoneyRoutes } from './money-routes.js'
 import { registerHiringRoutes } from './hiring.js'
 import { Prisma } from '@prisma/client'
 import cors from '@fastify/cors'
@@ -27,7 +28,6 @@ import { requireOwner, requireHiringHr, authenticateDeviceOs, authenticateDispla
 import { createDisplayRecoveryCode, decryptDisplayRecoveryCode, encryptDisplayRecoveryCode } from './domain/display-recovery-code.js'
 import { assertRideTransition, stateForEvent } from './domain/ride-state.js'
 import { verifyRide } from './domain/verification.js'
-import { calculateEarnings } from './domain/earnings.js'
 import { mboxProfile, profileOptions, publicationIssueCodes } from './domain/layout-studio.js'
 import { buildDisplayManifest, hasVerifiedAssetMetadata, eligibleV3SponsorEditorOptions, MANIFEST_AUTHORIZATION_LEASE_MS } from './domain/campaign-eligibility.js'
 
@@ -38,6 +38,8 @@ import { receiptPdf } from './domain/receipt.js'
 import { boundedLocationLimit, shouldRecordDisplayLocation, validDisplayLocation } from './domain/display-location.js'
 import { getDisplayConnectivity, isVerifiedCurrentPlayback } from './domain/display-health.js'
 import { pairingStateAfterAdminRecoveryRequest, pairingStateAfterAuthenticatedHeartbeat } from './domain/display-pairing-state.js'
+import { earningRule, rideEarning } from './domain/earning-rule.js'
+import { sealPayoutValue, validPayoutValue } from './domain/payout-data.js'
 import { maxPlaybackAgeDays, playbackRefusal } from './domain/playback-authorization.js'
 import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand } from './domain/display-command.js'
 import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay } from './domain/proof-policy.js'
@@ -1802,8 +1804,10 @@ async function finishRide(db: Prisma.TransactionClient, rideId: string, requestI
     const creative = creatives.find((item) => item.id === p.creativeId && item.campaignId === p.campaignId)
     return sum + (creative ? Math.max(0, Math.min(p.actualDuration ?? 0, creative.asset?.durationSeconds ?? creative.durationSeconds)) : 0)
   }, 0)
-  const amount = calculateEarnings(validSeconds, { baseMinor: 800n, perVerifiedAdMinuteMinor: 100n, peakBonusMinor: 0n })
-  await db.earningEntry.create({ data: { driverId: ride.driverId, rideId, campaignSessionId: ride.campaignSessions[0]?.id, type: 'AD_EARNING', amountMinor: amount, status: 'PENDING', metadata: { validSeconds } as any } })
+  const rule = earningRule()
+  const amount = rideEarning(rule, validSeconds)
+  if (amount <= 0n) return
+  await db.earningEntry.create({ data: { driverId: ride.driverId, rideId, campaignSessionId: ride.campaignSessions[0]?.id, type: 'AD_EARNING', amountMinor: amount, status: 'PENDING', metadata: { validSeconds, ruleVersion: rule.version } as any } })
 }
 app.post('/api/mobility/events', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const input = bodyOf(request, z.object({ events: z.array(eventSchema).min(1).max(50).optional(), event: eventSchema.optional() })); const events = input.events ?? (input.event ? [input.event] : []); if (!events.length) throw new ApiError('VALIDATION_ERROR', 'At least one event is required', 422); const activeDuty = await prisma.dutySession.findFirst({ where: { driverId: driver.id, status: 'ACTIVE' } }); if ((await missingConsents(prisma, driver.id, ['DATA_PROCESSING'])).length) throw new ApiError('CONSENT_REQUIRED', 'Data processing consent is required', 403); if (events.some((event) => event.source === 'NOTIFICATION') && !activeDuty) throw new ApiError('DUTY_SESSION_REQUIRED', 'Notification ride events require an active duty session', 409); const results = []; for (const event of events) results.push(await processMobilityEvent(driver, event, request.id)); if (activeDuty) await prisma.dutySession.update({ where: { id: activeDuty.id }, data: { lastEventAt: new Date() } }); return ok(request, results, reply) })
 app.post('/api/rides/:rideId/locations', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const { rideId } = request.params as { rideId: string }; const ride = await prisma.ride.findFirst({ where: { id: rideId, driverId: driver.id } }); if (!ride) throw notFound('Ride not found'); if (ride.shiftId) throw forbidden("Use versioned ride sync"); if ((await missingConsents(prisma, driver.id)).length) throw new ApiError('CONSENT_REQUIRED', 'Consent is required to record location', 403); const since = new Date(onPhoneClock(+(await keepPointsSince(prisma, driver.id)), request.headers['x-ooro-device-time'])); const { points } = bodyOf(request, z.object({ points: z.array(z.object({ timestamp: z.coerce.date(), latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180), accuracy: z.number().nonnegative(), speed: z.number().nonnegative().optional(), bearing: z.number().optional() })).max(500) })); await prisma.rideLocation.createMany({ data: points.filter((p) => p.timestamp >= since).map((p) => ({ rideId, occurredAt: p.timestamp, latitude: p.latitude, longitude: p.longitude, accuracy: p.accuracy, speed: p.speed, bearing: p.bearing })) }); return ok(request, { accepted: points.length }, reply) })
@@ -1967,8 +1971,10 @@ app.get('/api/wallet', async (request, reply) => {
   const balance = await prisma.$transaction(tx => driverBalance(tx, driver.id), { isolationLevel: 'RepeatableRead' })
   return ok(request, asJson(balance), reply)
 })
-app.post('/api/payout-methods', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const input = bodyOf(request, z.object({ type: z.enum(['UPI','BANK']), value: z.string().min(4) })); return ok(request, await prisma.payoutMethod.create({ data: { driverId: d.id, type: input.type, maskedValue: `${input.value.slice(0, 2)}***${input.value.slice(-4)}`, secretRef: hashSecret(input.value), verified: false } }), reply) })
-app.get('/api/payout-methods', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); return ok(request, await prisma.payoutMethod.findMany({ where: { driverId: d.id }, select: { id: true, type: true, maskedValue: true, verified: true, createdAt: true } }), reply) })
+app.post('/api/payout-methods', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const input = bodyOf(request, z.object({ type: z.enum(['UPI','BANK']), value: z.string().trim().min(4).max(200) })); if (!validPayoutValue(input.type, input.value)) throw new ApiError('INVALID_PAYOUT_DETAILS', input.type === 'UPI' ? 'Enter a UPI ID such as name@bank' : 'Enter the account number and IFSC', 422); const created = await prisma.payoutMethod.create({ data: { driverId: d.id, type: input.type, maskedValue: `${input.value.slice(0, 2)}***${input.value.slice(-4)}`, secretRef: sealPayoutValue(input.value) ?? hashSecret(input.value), verified: false } }); return ok(request, { id: created.id, type: created.type, maskedValue: created.maskedValue, verified: false, status: created.status, createdAt: created.createdAt }, reply) })
+app.get('/api/payout-methods', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); return ok(request, await prisma.payoutMethod.findMany({ where: { driverId: d.id }, select: { id: true, type: true, maskedValue: true, verified: true, status: true, createdAt: true } }), reply) })
+// Installed driver apps know REQUESTED, PROCESSING, COMPLETED, FAILED and REVERSED; `stage` carries the rest.
+const driverPayout = <T extends { status: string }>(payout: T) => ({ ...payout, status: ({ UNDER_REVIEW: 'REQUESTED', REJECTED: 'FAILED' } as Record<string, string>)[payout.status] ?? payout.status, stage: payout.status })
 app.post('/api/payouts', async (request, reply) => {
   const driver = await driverFrom(await requireAuth(request))
   const input = bodyOf(request, z.object({
@@ -1977,9 +1983,9 @@ app.post('/api/payouts', async (request, reply) => {
     idempotencyKey: z.string().min(8).max(200),
   }))
   const payout = await prisma.$transaction(tx => requestPayout(tx, driver.id, input), { isolationLevel: 'ReadCommitted' })
-  return ok(request, asJson(payout), reply)
+  return ok(request, asJson(driverPayout(payout)), reply)
 })
-app.get('/api/payouts', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); return ok(request, asJson(await prisma.payout.findMany({ where: { driverId: d.id }, orderBy: { createdAt: 'desc' } })), reply) })
+app.get('/api/payouts', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); return ok(request, asJson((await prisma.payout.findMany({ where: { driverId: d.id }, orderBy: { createdAt: 'desc' } })).map(driverPayout)), reply) })
 
 app.post('/api/safety/incidents', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const input = bodyOf(request, z.object({ type: z.string(), vehicleId: z.string().uuid().optional(), rideId: z.string().uuid().optional(), latitude: z.number().optional(), longitude: z.number().optional(), notes: z.string().optional() })); return ok(request, await prisma.safetyIncident.create({ data: { driverId: d.id, occurredAt: new Date(), ...input } }), reply) })
 app.post('/api/roadside/requests', async (request, reply) => { const auth = await requireAuth(request); const d = await driverFrom(auth); const input = bodyOf(request, z.object({ issueType: z.string(), vehicleId: z.string().uuid().optional(), latitude: z.number().optional(), longitude: z.number().optional() })); return ok(request, await prisma.roadsideRequest.create({ data: { driverId: d.id, ...input, provider: 'MOCK_PROVIDER' } }), reply) })
@@ -2508,6 +2514,7 @@ app.post('/api/admin/displays/:displayId/commands/:commandId/cancel', async (req
 registerOperations(app)
 registerAdminManagement(app)
 registerAssetRoutes(app)
+registerMoneyRoutes(app)
 registerHiringRoutes(app)
 registerNetworkOperations(app)
 app.register(registerPartnerRuntime)

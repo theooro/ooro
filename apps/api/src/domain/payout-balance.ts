@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { config } from '../config.js'
 import { ApiError, notFound } from '../errors.js'
+import { RELEASING_PAYOUT_STATES } from './money-workflow.js'
 
 // Earnings remain gross ledger entries. A withdrawal consumes availability
 // until finance confirms a failure, cancellation or reversal.
@@ -9,15 +10,15 @@ export async function driverBalance(tx: Prisma.TransactionClient, driverId: stri
     by: ['status'], where: { driverId }, _sum: { amountMinor: true },
   })
   const used = await tx.payout.aggregate({
-    where: { driverId, status: { notIn: ['FAILED', 'CANCELLED', 'REVERSED'] } },
+    where: { driverId, status: { notIn: RELEASING_PAYOUT_STATES } },
     _sum: { amountMinor: true },
   })
   const sum = (status?: string) => earnings.reduce((total, row) =>
     !status || row.status === status ? total + (row._sum.amountMinor ?? 0n) : total, 0n)
   return {
     availableBalanceMinor: sum('AVAILABLE') - (used._sum.amountMinor ?? 0n),
-    pendingBalanceMinor: sum('PENDING'),
-    lifetimeEarningsMinor: sum(),
+    pendingBalanceMinor: sum('PENDING') + sum('VERIFIED'),
+    lifetimeEarningsMinor: sum() - sum('REVERSED'),
     currency: 'INR',
   }
 }
@@ -39,5 +40,7 @@ export async function requestPayout(tx: Prisma.TransactionClient, driverId: stri
   const balance = await driverBalance(tx, driverId)
   if (input.amountMinor <= 0n || input.amountMinor < config.payoutMinimumMinor || input.amountMinor > balance.availableBalanceMinor)
     throw new ApiError('INVALID_PAYOUT_AMOUNT', 'Payout amount is not available', 422)
-  return tx.payout.create({ data: { ...input, driverId, status: 'PROCESSING' } })
+  const payout = await tx.payout.create({ data: { ...input, driverId, status: 'REQUESTED' } })
+  await tx.auditLog.create({ data: { actorRole: 'DRIVER', action: 'PAYOUT_REQUESTED', entityType: 'Payout', entityId: payout.id, after: { amountMinor: payout.amountMinor.toString() } } })
+  return payout
 }

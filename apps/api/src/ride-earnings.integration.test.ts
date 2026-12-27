@@ -67,6 +67,7 @@ test('a ride left unfinished does not swallow the next one', { skip: !enabled },
   const first = await fixture.start()
   const second = await fixture.start()
   assert.notEqual(first, second)
+  await fixture.upload([fixture.proof(second, 60)])
   await fixture.send('RIDE_COMPLETED')
   assert.equal((await prisma.ride.findUniqueOrThrow({ where: { id: second } })).state, 'COMPLETED')
   assert.equal((await fixture.earnings()).length, 1)
