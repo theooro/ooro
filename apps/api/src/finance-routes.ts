@@ -10,8 +10,8 @@ import { requireOwner, requireRoles, response } from './http.js'
 import { ApiError, notFound } from './errors.js'
 import { MONEY_ROLES, RELEASING_PAYOUT_STATES } from './domain/money-workflow.js'
 import { accrueDuty, accrueRide, addManualEarning, approveAssignment, approvePlan, createPlan, planRules, proposeAssignment } from './domain/compensation.js'
-import { decideRefund, requestRefund } from './domain/refunds.js'
-import { CampaignPaymentError, campaignAccount, recordOfflinePayment, setAgreedAmount } from './domain/campaign-payment.js'
+import { decidePayment, decideRefund, requestPayment, requestRefund } from './domain/refunds.js'
+import { CampaignPaymentError, campaignAccount, setAgreedAmount } from './domain/campaign-payment.js'
 
 const paymentError = (error: unknown) => !(error instanceof CampaignPaymentError) ? error : new ApiError(error.code, error.message, error.code === 'FORBIDDEN' ? 403 : error.code === 'NOT_FOUND' ? 404 : ['INVALID_PAYMENT', 'OVERPAYMENT', 'REFUND_TOO_LARGE'].includes(error.code) ? 422 : 409)
 const asJson = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item.toString() : item))
@@ -22,7 +22,7 @@ const rupees = z.string().regex(/^\d{1,7}(\.\d{1,2})?$/)
 const paiseOf = (value: string) => { const [whole, part = ''] = value.split('.'); return Number(whole) * 100 + Number(part.padEnd(2, '0')) }
 
 /** Money and audit actions shown in the financial history. */
-const FINANCE_ENTITIES = ['EarningEntry', 'Payout', 'PayoutMethod', 'CompensationPlan', 'DriverCompensation', 'RefundRequest']
+const FINANCE_ENTITIES = ['EarningEntry', 'Payout', 'PayoutMethod', 'CompensationPlan', 'DriverCompensation', 'RefundRequest', 'PaymentRequest']
 const financeHistory: Prisma.AuditLogWhereInput = { OR: [{ entityType: { in: FINANCE_ENTITIES } }, { action: { startsWith: 'CAMPAIGN_PAYMENT' } }, { action: { startsWith: 'CAMPAIGN_REFUND' } }, { action: { startsWith: 'CAMPAIGN_AMOUNT' } }, { action: { startsWith: 'PAYOUT' } }, { action: { startsWith: 'COMPENSATION' } }] }
 
 async function names(driverIds: string[]) {
@@ -173,9 +173,22 @@ export function registerFinanceRoutes(app: FastifyInstance) {
     if (!await prisma.campaign.findUnique({ where: { id: campaignId }, select: { id: true } })) throw notFound('Campaign not found')
     const entry = { campaignId, reference: input.reference, amountPaise: paiseOf(input.amountRupees), note: input.note, actorId: auth.userId, actorRole: auth.role }
     try {
-      const result = await prisma.$transaction(async tx => input.action === 'AGREE' ? setAgreedAmount(tx, entry) : input.action === 'REFUND' ? requestRefund(tx, entry, auth) : recordOfflinePayment(tx, { ...entry, override: input.override }))
+      const result = await prisma.$transaction(async tx => input.action === 'AGREE' ? setAgreedAmount(tx, entry) : input.action === 'REFUND' ? requestRefund(tx, entry, auth) : requestPayment(tx, { ...entry, override: input.override }, auth))
       return reply.send(response(request, asJson({ ...await campaignAccount(prisma, campaignId), ...result })))
     } catch (error) { throw paymentError(error) }
+  })
+
+  app.get(`${base}/payments`, async (request, reply) => {
+    await reader(request)
+    const items = await prisma.paymentRequest.findMany({ where: { status: 'PENDING' }, orderBy: { createdAt: 'asc' }, take: 200 })
+    const campaigns = new Map((await prisma.campaign.findMany({ where: { id: { in: items.map(item => item.campaignId) } }, select: { id: true, name: true } })).map(item => [item.id, item.name]))
+    return reply.send(response(request, asJson({ items: items.map(item => ({ ...item, campaignName: campaigns.get(item.campaignId) ?? item.campaignId })), total: items.length })))
+  })
+  app.post(`${base}/payments/:id/:decision`, async (request, reply) => {
+    const auth = await reader(request)
+    const { id, decision } = z.object({ id: uuid, decision: z.enum(['confirm', 'reject']) }).parse(request.params)
+    try { return reply.send(response(request, asJson(await prisma.$transaction(tx => decidePayment(tx, id, decision === 'confirm', auth))))) }
+    catch (error) { throw paymentError(error) }
   })
 
   app.get(`${base}/refunds`, async (request, reply) => {

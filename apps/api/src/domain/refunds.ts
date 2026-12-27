@@ -1,7 +1,7 @@
-/** A refund is asked for by one person and entered in the ledger when another approves it. */
+/** Money enters the ledger only when a second person confirms what the first one recorded. */
 import type { Prisma } from '@prisma/client'
 import { notFound } from '../errors.js'
-import { CampaignPaymentError, checkRefund, recordRefund } from './campaign-payment.js'
+import { CampaignPaymentError, checkPayment, checkRefund, recordOfflinePayment, recordRefund } from './campaign-payment.js'
 import { secondPerson } from './second-person.js'
 
 type Actor = { userId: string; role: string }
@@ -36,5 +36,35 @@ export async function decideRefund(tx: Prisma.TransactionClient, id: string, app
   }
   const updated = await tx.refundRequest.update({ where: { id }, data: { status, decidedBy: actor.userId, decidedAt: new Date() } })
   await audit(tx, actor, `CAMPAIGN_REFUND_${status}`, id, { campaignId: request.campaignId, requestedBy: request.requestedBy, amountPaise: request.amountPaise.toString() })
+  return updated
+}
+
+export async function requestPayment(tx: Prisma.TransactionClient, input: Ask & { override?: boolean }, actor: Actor) {
+  const { reference, repeated } = await checkPayment(tx, { ...input, actorId: actor.userId, actorRole: actor.role })
+  if (repeated) return { alreadyRecorded: true }
+  const held = await tx.paymentRequest.findFirst({ where: { reference, status: 'PENDING' } })
+  if (held) {
+    if (held.campaignId === input.campaignId && held.amountPaise === BigInt(input.amountPaise)) return { pendingConfirmation: true, requestId: held.id }
+    throw new CampaignPaymentError('REFERENCE_USED', 'This reference is waiting for confirmation on another payment.')
+  }
+  const request = await tx.paymentRequest.create({ data: { campaignId: input.campaignId, amountPaise: BigInt(input.amountPaise), reference, note: input.note?.trim() || null, override: input.override === true, requestedBy: actor.userId } })
+  await tx.auditLog.create({ data: { actorId: actor.userId, actorRole: actor.role, action: 'CAMPAIGN_PAYMENT_SUBMITTED', entityType: 'PaymentRequest', entityId: request.id, after: { campaignId: input.campaignId, reference, amountPaise: input.amountPaise, override: request.override } } })
+  return { pendingConfirmation: true, requestId: request.id }
+}
+
+export async function decidePayment(tx: Prisma.TransactionClient, id: string, confirm: boolean, actor: Actor) {
+  await tx.$queryRaw`SELECT 1 FROM "PaymentRequest" WHERE id = ${id}::uuid FOR UPDATE`
+  const request = await tx.paymentRequest.findUnique({ where: { id } })
+  if (!request) throw notFound('Payment not found')
+  const status = confirm ? 'CONFIRMED' : 'REJECTED'
+  if (request.status === status) return request
+  if (request.status !== 'PENDING') throw new CampaignPaymentError('REFERENCE_USED', `This payment was already ${request.status.toLowerCase()}.`)
+  if (confirm) {
+    secondPerson(actor.userId, request.requestedBy)
+    // Accepting a different amount was the recorder's decision, made with that role.
+    await recordOfflinePayment(tx, { campaignId: request.campaignId, reference: request.reference, amountPaise: Number(request.amountPaise), note: request.note ?? undefined, override: request.override, overrideRole: request.override ? 'SUPER_ADMIN' : undefined, actorId: actor.userId, actorRole: actor.role })
+  }
+  const updated = await tx.paymentRequest.update({ where: { id }, data: { status, decidedBy: actor.userId, decidedAt: new Date() } })
+  await tx.auditLog.create({ data: { actorId: actor.userId, actorRole: actor.role, action: `CAMPAIGN_PAYMENT_${status}`, entityType: 'PaymentRequest', entityId: id, after: { campaignId: request.campaignId, requestedBy: request.requestedBy, amountPaise: request.amountPaise.toString() } } })
   return updated
 }

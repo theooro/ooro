@@ -7,7 +7,7 @@ import { prisma } from '../../src/prisma.js'
 import { hashSecret, issueTokens } from '../../src/http.js'
 import { call, check, count, outage, request, API, sleep, startApi, stopApi } from './lib.mjs'
 import { seedDriver } from './fleet.mjs'
-import { adminSession, clientSession, draftCampaign, setScreens, setStatus } from './publish.mjs'
+import { adminSession, clientSession, confirmPayments, draftCampaign, setScreens, setStatus } from './publish.mjs'
 
 const inBatches = async <T,>(items: T[], size: number, task: (item: T, index: number) => Promise<unknown>) => { for (let at = 0; at < items.length; at += size) await Promise.all(items.slice(at, at + size).map((item, index) => task(item, at + index))) }
 const paise = (rupees: string) => { const [whole, part = ''] = rupees.split('.'); return BigInt(whole!) * 100n + BigInt(part.padEnd(2, '0')) }
@@ -32,6 +32,7 @@ export async function money(run: string, rides: number, walletScreens: number, r
   }
   const reused = await admin('web payment', `/api/admin/campaigns/${funded[1]!.id}/payment`, { body: { reference: funded[0]!.reference, amountRupees: '1500.50' }, expect: [409] })
   check(!reused.ok, 'one payment reference funded two campaigns')
+  await confirmPayments(funded.map(item => item.id))
   const ledger = await prisma.campaignLedgerEntry.findMany({ where: { campaignId: { in: funded.map(item => item.id) } } })
   check(ledger.length === funded.length, `${ledger.length} ledger payments for ${funded.length} payments`)
   const recordedPaise = ledger.reduce((sum, row) => sum + row.amountPaise, 0n)
@@ -44,6 +45,7 @@ export async function money(run: string, rides: number, walletScreens: number, r
   const money = (body: object, expect?: number[]) => admin('web payment', `/api/admin/campaigns/${contract.id}/payment`, { body, expect })
   check((await money({ action: 'AGREE', reference: 'AGREE', amountRupees: '10000.01' })).ok, 'agreed amount not recorded')
   for (const [index, amountRupees] of ['2500.00', '2500.00', '5000.01'].entries()) await Promise.all([1, 2, 3].map(() => money({ reference: `CON-${run}-${index}`, amountRupees })))
+  await confirmPayments([contract.id])
   check(!(await money({ reference: `CON-${run}-over`, amountRupees: '0.01' }, [409, 422])).ok, 'money beyond the agreed amount was accepted')
   const account = ((await admin('web read', `/api/admin/campaigns/${contract.id}/payment`, { method: 'GET' })).body as { data?: { fundingStatus: string; paidPaise: string; outstandingPaise: string } } | undefined)?.data
   check(account?.fundingStatus === 'PAID' && account.paidPaise === '1000001' && account.outstandingPaise === '0', `contract account ${JSON.stringify(account)}`)

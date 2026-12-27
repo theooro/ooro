@@ -22,19 +22,22 @@ export async function reconcileRollback(db: PrismaClient, since: Date, apply: bo
   }
   if (apply) for (const [invalidReason, ids] of uncovered) await db.proofOfPlay.updateMany({ where: { id: { in: ids } }, data: { status: 'REJECTED', invalidReason } })
 
-  const held = await db.earningEntry.findMany({ where: { status: 'HELD', createdAt: { gte: since }, rideId: { not: null } }, select: { rideId: true } })
-  const rideIds = [...new Set(held.map(entry => entry.rideId!))]
+  // Held by the database, plus any ride that completed without its earning being written.
+  const held = await db.earningEntry.findMany({ where: { type: 'LEGACY_HELD', status: 'HELD', createdAt: { gte: since }, rideId: { not: null } }, select: { rideId: true } })
+  const unpaid = await db.ride.findMany({ where: { state: 'COMPLETED', completedAt: { gte: since }, earnings: { none: {} } }, select: { id: true } })
+  const rideIds = [...new Set([...held.map(entry => entry.rideId!), ...unpaid.map(ride => ride.id)])]
   const sessions = await db.dutySession.findMany({ where: { endedAt: { gte: since } }, select: { id: true } })
   if (apply) {
     for (const rideId of rideIds) await db.$transaction(async tx => {
-      await tx.earningEntry.updateMany({ where: { rideId, status: 'HELD' }, data: { status: 'REVERSED' } })
+      await tx.earningEntry.updateMany({ where: { rideId, type: 'LEGACY_HELD', status: 'HELD' }, data: { status: 'REVERSED' } })
       await accrueRide(tx, rideId)
     })
     for (const session of sessions) await db.$transaction(tx => accrueDuty(tx, session.id))
   }
 
   // Never completed, so nothing accrues for them: someone has to decide.
-  const unfinished = await db.ride.findMany({ where: { createdAt: { gte: since }, state: { notIn: ['COMPLETED', 'CANCELLED', 'REJECTED', 'FAILED'] } }, select: { id: true }, orderBy: { createdAt: 'asc' } })
+  // Whenever it began: the earlier release also strands rides that were under way when it took over.
+  const unfinished = await db.ride.findMany({ where: { state: { notIn: ['COMPLETED', 'PAYMENT_PENDING', 'PAYABLE', 'PAID', 'REVERSED', 'CANCELLED', 'REJECTED', 'FAILED'] } }, select: { id: true }, orderBy: { createdAt: 'asc' } })
 
   // The earlier web app marks campaigns paid without writing the ledger. Listed for Finance to enter.
   const payments = await db.idempotencyKey.findMany({ where: { scope: 'CAMPAIGN_OFFLINE_PAYMENT', createdAt: { gte: since } }, select: { key: true } })

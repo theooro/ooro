@@ -49,7 +49,10 @@ test('advertiser money is recorded with a fresh code, and shows as outstanding a
   const url = `campaigns/${campaign.id}/payment`
   assert.equal((await stale.call('POST', url, { action: 'AGREE', reference: 'PO-1', amountRupees: '100.00' })).error?.code, 'MFA_REAUTH_REQUIRED')
   assert.equal((await finance.call('POST', url, { action: 'AGREE', reference: 'PO-1', amountRupees: '100.00' })).status, 200)
-  assert.equal((await finance.call('POST', url, { reference: `R-${randomUUID()}`, amountRupees: '40.00' })).status, 200)
+  const recorded = await finance.call('POST', url, { reference: `R-${randomUUID()}`, amountRupees: '40.00' })
+  assert.equal(recorded.status, 200)
+  const reconciler = await as('FINANCE')
+  assert.equal((await reconciler.call('POST', `payments/${(recorded.data as unknown as { requestId: string }).requestId}/confirm`, {})).status, 200)
   const row = (await finance.call('GET', `campaigns?search=${encodeURIComponent(campaign.name)}`)).data.items[0]
   assert.deepEqual([row.agreedPaise, row.paidPaise, row.outstandingPaise, row.refundedPaise], ['10000', '4000', '6000', '0'])
   assert.equal((await finance.call('GET', `ledger?campaignId=${campaign.id}`)).data.items.length, 1)

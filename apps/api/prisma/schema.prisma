@@ -2551,6 +2551,22 @@ model ArchivedProofKey {
   key String @id @db.Uuid
 }
 
+model PaymentRequest {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  campaignId  String    @db.Uuid
+  amountPaise BigInt
+  reference   String
+  note        String?
+  override    Boolean   @default(false)
+  status      String    @default("PENDING")
+  requestedBy String    @db.Uuid
+  createdAt   DateTime  @default(now())
+  decidedBy   String?   @db.Uuid
+  decidedAt   DateTime?
+
+  @@index([status, createdAt])
+}
+
 model RefundRequest {
   id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   campaignId  String    @db.Uuid

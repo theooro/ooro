@@ -35,7 +35,10 @@ test('after rolling forward, held rides are paid by the approved plan and uncove
 
   // The earlier release stops advancing a ride once it starts verifying it.
   const stuck = await prisma.ride.create({ data: { driverId: driver.id, provider: 'OORO_NATIVE', source: 'SYNTHETIC', state: 'VERIFYING' } })
+  // Begun before the rollback and never finished by the earlier release.
+  const older = await prisma.ride.create({ data: { driverId: driver.id, provider: 'OORO_NATIVE', source: 'SYNTHETIC', state: 'VERIFYING', createdAt: new Date(since.getTime() - 60_000) } })
   const preview = await reconcileRollback(prisma, since, false)
+  assert.ok(preview.unfinishedRides.includes(older.id))
   assert.ok(preview.unfinishedRides.includes(stuck.id) && !preview.unfinishedRides.includes(ride.id))
   assert.ok(preview.heldRides >= 1 && preview.uncoveredProofs >= 1)
   assert.equal((await prisma.earningEntry.findUniqueOrThrow({ where: { id: held.id } })).status, 'HELD', 'a preview changes nothing')

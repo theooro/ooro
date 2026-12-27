@@ -45,7 +45,7 @@ test('money moves only through staff verification, release, approval and an exte
 
   const created = await request()
   assert.equal(created.data.status, 'REQUESTED')
-  const move = (id: string, to: string, extra: object = {}) => call(to === 'PROCESSING' ? approver : finance, 'POST', `/api/admin/payouts/${id}/transition`, { to, ...extra })
+  const move = (id: string, to: string, extra: object = {}) => call(to === 'PROCESSING' || to === 'COMPLETED' ? approver : finance, 'POST', `/api/admin/payouts/${id}/transition`, { to, ...extra })
   assert.equal((await move(created.data.id, 'COMPLETED', { reference: 'UTR-1' })).status, 409, 'no skipping review')
   assert.equal((await move(created.data.id, 'UNDER_REVIEW', { reference: 'NOTE-1' })).status, 200)
   assert.equal((await move(created.data.id, 'UNDER_REVIEW', { reference: 'NOTE-1' })).status, 200, 'a repeated step succeeds')

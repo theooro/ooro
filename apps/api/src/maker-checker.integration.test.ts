@@ -18,6 +18,7 @@ async function as(role: 'SUPER_ADMIN' | 'FINANCE', owner = false) {
   }
   return { user, send, get: (url: string) => send(url, undefined, 'GET') }
 }
+const verifiedMethod = (driverId: string, reviewedBy: string) => prisma.payoutMethod.create({ data: { driverId, type: 'UPI', maskedValue: 'x', secretRef: 'x', verified: true, status: 'VERIFIED', reviewedBy } })
 const driverRecord = () => prisma.driver.create({ data: { user: { create: { role: 'DRIVER', accountStatus: 'ACTIVE' } } } })
 const rules = { basePaise: 100_00, baseBasis: 'DUTY_SESSION', minDutyMinutes: 0, maxBasePerDay: 1, ridePaise: 0, adPerMinutePaise: 0, compensateCachedPlays: false }
 
@@ -34,7 +35,7 @@ test('whoever enters or verifies an earning cannot release it', { skip: !enabled
 
 test('a payout is approved by someone other than its reviewer', { skip: !enabled }, async () => {
   const reviewer = await as('FINANCE'), approver = await as('FINANCE'), driver = await driverRecord()
-  const method = await prisma.payoutMethod.create({ data: { driverId: driver.id, type: 'UPI', maskedValue: 'x', secretRef: 'x' } })
+  const method = await verifiedMethod(driver.id, randomUUID())
   const payout = await prisma.payout.create({ data: { driverId: driver.id, payoutMethodId: method.id, amountMinor: 100n, idempotencyKey: randomUUID() } })
   const move = (who: typeof reviewer, to: string) => who.send(`payouts/${payout.id}/transition`, { to })
   assert.equal((await move(reviewer, 'UNDER_REVIEW')).status, 200)
@@ -42,12 +43,66 @@ test('a payout is approved by someone other than its reviewer', { skip: !enabled
   assert.equal((await move(approver, 'PROCESSING')).status, 200)
 })
 
+test('money is released only to an account that somebody else verified', { skip: !enabled }, async () => {
+  const verifier = await as('FINANCE'), releaser = await as('FINANCE'), driver = await driverRecord()
+  const method = await prisma.payoutMethod.create({ data: { driverId: driver.id, type: 'UPI', maskedValue: 'x', secretRef: 'x' } })
+  const payout = await prisma.payout.create({ data: { driverId: driver.id, payoutMethodId: method.id, amountMinor: 100n, idempotencyKey: randomUUID(), status: 'UNDER_REVIEW' } })
+  const move = (who: typeof verifier, to: string) => who.send(`payouts/${payout.id}/transition`, { to, reference: `UTR-${payout.id}`, reason: 'Synthetic' })
+  assert.equal((await move(releaser, 'PROCESSING')).code, 'PAYOUT_METHOD_UNVERIFIED')
+  await prisma.payoutMethod.update({ where: { id: method.id }, data: { verified: true, status: 'VERIFIED', reviewedBy: verifier.user.id } })
+  assert.equal((await move(verifier, 'PROCESSING')).code, 'SECOND_PERSON_REQUIRED')
+  assert.equal((await move(releaser, 'PROCESSING')).status, 200)
+  await prisma.payoutMethod.update({ where: { id: method.id }, data: { verified: false, status: 'REJECTED' } })
+  assert.equal((await move(releaser, 'COMPLETED')).code, 'PAYOUT_METHOD_UNVERIFIED', 'withdrawn verification stops the payment')
+  await prisma.payoutMethod.update({ where: { id: method.id }, data: { verified: true, status: 'VERIFIED' } })
+  assert.equal((await move(verifier, 'COMPLETED')).code, 'SECOND_PERSON_REQUIRED')
+  assert.equal((await move(releaser, 'COMPLETED')).status, 200)
+})
+
+test('an advertiser payment funds a campaign only after a second person confirms it', { skip: !enabled }, async () => {
+  const maker = await as('FINANCE'), checker = await as('FINANCE')
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic payment ${randomUUID()}`, ownerEmail: 'p@synthetic.invalid', commercialFundingStatus: 'UNFUNDED' } })
+  const url = `finance/campaigns/${campaign.id}/payment`
+  const funding = async () => (await prisma.campaign.findUniqueOrThrow({ where: { id: campaign.id } })).commercialFundingStatus
+  const ledger = () => prisma.campaignLedgerEntry.count({ where: { campaignId: campaign.id } })
+  const recorded = await maker.send(url, { reference: `P-${campaign.id}`, amountRupees: '75.00' })
+  assert.equal(recorded.status, 200)
+  assert.ok(recorded.data.pendingConfirmation)
+  assert.equal((await maker.send(url, { reference: `P-${campaign.id}`, amountRupees: '75.00' })).status, 200, 'recording twice is harmless')
+  assert.deepEqual([await funding(), await ledger()], ['UNFUNDED', 0])
+  const waiting = (await checker.get('finance/payments')).data.items!.filter(item => item.campaignId === campaign.id)
+  assert.equal(waiting.length, 1)
+  assert.equal((await maker.send(`finance/payments/${waiting[0].id}/confirm`)).code, 'SECOND_PERSON_REQUIRED')
+  assert.equal((await checker.send(`finance/payments/${waiting[0].id}/confirm`)).status, 200)
+  assert.equal((await checker.send(`finance/payments/${waiting[0].id}/confirm`)).status, 200)
+  assert.deepEqual([await funding(), await ledger()], ['PAID', 1])
+})
+
+test('a payment that only marked a campaign paid can still be entered and confirmed', { skip: !enabled }, async () => {
+  const maker = await as('FINANCE'), checker = await as('FINANCE')
+  // What an earlier release leaves behind: funded, with nothing in the ledger.
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic legacy ${randomUUID()}`, ownerEmail: 'l@synthetic.invalid', commercialFundingStatus: 'PAID', status: 'COMPLETED' } })
+  const request = (await maker.send(`finance/campaigns/${campaign.id}/payment`, { reference: `L-${campaign.id}`, amountRupees: '20.00' })).data.requestId
+  assert.equal((await checker.send(`finance/payments/${request}/confirm`)).status, 200)
+  assert.equal(await prisma.campaignLedgerEntry.count({ where: { campaignId: campaign.id } }), 1)
+  assert.equal((await maker.send(`finance/campaigns/${campaign.id}/payment`, { reference: `L2-${campaign.id}`, amountRupees: '1.00' })).code, 'CAMPAIGN_CLOSED')
+})
+
+test('a held legacy earning can be closed but never released', { skip: !enabled }, async () => {
+  const finance = await as('FINANCE'), driver = await driverRecord()
+  const entry = await prisma.earningEntry.create({ data: { driverId: driver.id, type: 'AD_EARNING', status: 'HELD', amountMinor: 8_00n } })
+  assert.equal((await finance.send(`earnings/${entry.id}/verify`, {})).code, 'EARNING_STATE')
+  assert.equal((await finance.send(`earnings/${entry.id}/release`, {})).code, 'EARNING_STATE')
+  assert.equal((await finance.send(`earnings/${entry.id}/reverse`, { reason: 'Reconciled by hand' })).status, 200)
+})
+
 test('a refund reaches the ledger only when a second person approves it', { skip: !enabled }, async () => {
   process.env.OORO_CAMPAIGN_REFUNDS_ENABLED = 'true'
   const maker = await as('FINANCE'), checker = await as('FINANCE')
   const campaign = await prisma.campaign.create({ data: { name: `Synthetic refund ${randomUUID()}`, ownerEmail: 'r@synthetic.invalid', commercialFundingStatus: 'UNFUNDED' } })
   const url = `finance/campaigns/${campaign.id}/payment`
-  assert.equal((await maker.send(url, { reference: `P-${randomUUID()}`, amountRupees: '50.00' })).status, 200)
+  const paid = (await maker.send(url, { reference: `P-${randomUUID()}`, amountRupees: '50.00' })).data.requestId
+  assert.equal((await checker.send(`finance/payments/${paid}/confirm`)).status, 200)
   await prisma.campaign.update({ where: { id: campaign.id }, data: { status: 'STOPPED' } })
   const refunds = () => prisma.campaignLedgerEntry.count({ where: { campaignId: campaign.id, type: 'REFUND' } })
   assert.equal((await maker.send(url, { action: 'REFUND', reference: `R-${campaign.id}`, amountRupees: '60.00', note: 'Synthetic' })).code, 'REFUND_TOO_LARGE')

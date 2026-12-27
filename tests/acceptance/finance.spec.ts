@@ -72,12 +72,19 @@ test("pay is agreed, earned, verified, released and paid from the Finance worksp
   await section(checker, "Payouts");
   await row(checker, "Payout requests", name).getByRole("button", { name: "Approve" }).click();
   await confirm(checker, "Approve");
+  // Whoever verified the account may not record the money leaving for it.
   await section(finance, "Payouts");
   await payout.getByRole("button", { name: "Record payment" }).click();
   await finance.getByRole("form").getByLabel("Bank or UPI reference").fill(`UTR-${run}`);
+  await finance.getByRole("form").getByRole("button", { name: "Record payment" }).click();
+  await expect(finance.getByRole("alert").filter({ hasText: "Someone else must approve" })).toBeVisible();
   await expect(payout).toContainText("processing");
-  await confirm(finance, "Record payment");
-  await expect(payout).toContainText("completed");
+  await section(checker, "Payouts");
+  const paying = row(checker, "Payout requests", name);
+  await paying.getByRole("button", { name: "Record payment" }).click();
+  await checker.getByRole("form").getByLabel("Bank or UPI reference").fill(`UTR-${run}`);
+  await confirm(checker, "Record payment");
+  await expect(paying).toContainText("completed");
 
   await section(finance, "Reconciliation");
   await finance.getByLabel("Search by name or phone").fill(name);
@@ -88,7 +95,51 @@ test("pay is agreed, earned, verified, released and paid from the Finance worksp
   await section(finance, "Overview");
   await expect(finance.getByRole("button", { name: /Total driver earnings/ })).toBeVisible();
 
-  const operations = await browser.newContext();
+  // An advertiser payment funds nothing until a second person confirms it.
+  const campaign = await prisma.campaign.create({ data: { name: `Billing ${run}`, ownerEmail: `billing-${run}@synthetic.invalid`, commercialFundingStatus: "UNFUNDED" } });
+  const funding = async () => (await prisma.campaign.findUniqueOrThrow({ where: { id: campaign.id } })).commercialFundingStatus;
+  const confirmTitle = `Confirm the ₹900.00 payment for ${campaign.name}`;
+  await section(finance, "Advertisers");
+  await finance.getByLabel("Search campaign").fill(campaign.name);
+  await row(finance, "Campaign billing", campaign.name).getByRole("button", { name: "Record installment" }).click();
+  await finance.getByRole("form").getByLabel("Bank or UPI reference").fill(`ADV-${run}`);
+  await finance.getByRole("form").getByLabel("Amount (₹)").fill("900.00");
+  await confirm(finance, "Record installment");
+  await expect(finance.getByRole("status")).toContainText("waiting for a second person");
+  const waiting = row(finance, "Payments awaiting confirmation", campaign.name);
+  await waiting.getByRole("button", { name: "Confirm" }).click();
+  await finance.getByRole("form").getByRole("button", { name: confirmTitle }).click();
+  await expect(finance.getByRole("alert").filter({ hasText: "Someone else must approve" })).toBeVisible();
+  expect(await funding()).toBe("UNFUNDED");
+
+  // Neither an outsider nor another staff role can read or decide any of it.
+  const request = await prisma.paymentRequest.findFirstOrThrow({ where: { campaignId: campaign.id } });
+  const operations = await browser.newContext(), stranger = await browser.newContext();
   await loginStaff(operations, "OPERATIONS");
-  expect((await operations.request.get("/api/admin/finance/summary")).status()).toBe(403);
+  const origin = process.env.OORO_PLATFORM_TEST_URL!;
+  for (const [context, status] of [[operations, 403], [stranger, 401]] as const) {
+    for (const path of ["summary", "payments", "refunds", "payout-methods", "compensation/assignments"]) expect((await context.request.get(`/api/admin/finance/${path}`)).status(), path).toBe(status);
+    for (const path of [`payments/${request.id}/confirm`, `earnings/${request.id}/release`, `payouts/${request.id}/transition`]) {
+      const api = path.startsWith("payments") ? `/api/admin/finance/${path}` : `/api/admin/${path}`;
+      expect((await context.request.post(api, { headers: { origin }, data: { to: "PROCESSING" } })).status(), path).toBe(status);
+    }
+  }
+  const outsider = await stranger.newPage();
+  await outsider.goto("/admin/finance");
+  await expect(outsider).toHaveURL(/\/admin\/login/);
+  expect(await funding()).toBe("UNFUNDED");
+
+  // The same screens on a phone: nothing runs off the page, and a payment can be confirmed there.
+  await checker.setViewportSize({ width: 375, height: 740 });
+  await checker.goto("/admin/finance");
+  for (const label of ["Overview", "Earnings", "Payouts", "Payout methods", "Compensation", "Advertisers", "Reconciliation", "History"]) {
+    await section(checker, label);
+    await expect(checker.getByText("Loading…")).toHaveCount(0);
+    expect(await checker.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `${label} is wider than the phone`).toBeLessThanOrEqual(0);
+    await checker.screenshot({ path: `test-results/acceptance/mobile-${label.replace(" ", "-")}.png`, fullPage: true });
+  }
+  await section(checker, "Advertisers");
+  await row(checker, "Payments awaiting confirmation", campaign.name).getByRole("button", { name: "Confirm" }).click();
+  await confirm(checker, confirmTitle);
+  expect(await funding()).toBe("PAID");
 });

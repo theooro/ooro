@@ -12,7 +12,7 @@ import { secondPerson } from './second-person.js'
 export const MONEY_ROLES = ['SUPER_ADMIN', 'FINANCE']
 type Actor = { userId: string; role: string }
 
-const EARNING_STEPS = { verify: { from: ['PENDING'], to: 'VERIFIED' }, release: { from: ['VERIFIED'], to: 'AVAILABLE' }, reverse: { from: ['PENDING', 'VERIFIED'], to: 'REVERSED' } } as const
+const EARNING_STEPS = { verify: { from: ['PENDING'], to: 'VERIFIED' }, release: { from: ['VERIFIED'], to: 'AVAILABLE' }, reverse: { from: ['PENDING', 'VERIFIED', 'HELD'], to: 'REVERSED' } } as const
 export type EarningStep = keyof typeof EARNING_STEPS
 
 const PAYOUT_STEPS: Record<string, string[]> = {
@@ -63,7 +63,12 @@ export async function movePayout(tx: Prisma.TransactionClient, id: string, input
   if (input.to === 'COMPLETED' && !reference) throw new ApiError('REFERENCE_REQUIRED', 'Enter the bank or UPI reference of the transfer', 422)
   if (['REJECTED', 'FAILED', 'REVERSED'].includes(input.to) && !input.reason) throw new ApiError('REASON_REQUIRED', 'Say why', 422)
   if (input.to === 'COMPLETED' && await tx.payout.findFirst({ where: { providerRef: reference, id: { not: id } }, select: { id: true } })) throw new ApiError('REFERENCE_USED', 'This transfer reference already paid another payout', 409)
-  if (input.to === 'PROCESSING') secondPerson(actor.userId, payout.reviewedBy)
+  // Money leaves only for an account that is verified now, by somebody other than the person releasing it.
+  if (input.to === 'PROCESSING' || input.to === 'COMPLETED') {
+    const method = await tx.payoutMethod.findUniqueOrThrow({ where: { id: payout.payoutMethodId } })
+    if (!method.verified || method.status !== 'VERIFIED' || !method.reviewedBy) throw new ApiError('PAYOUT_METHOD_UNVERIFIED', 'The payout account is not verified', 409)
+    secondPerson(actor.userId, method.reviewedBy, ...(input.to === 'PROCESSING' ? [payout.reviewedBy] : []))
+  }
   const updated = await tx.payout.update({ where: { id }, data: { status: input.to, ...(input.to === 'UNDER_REVIEW' ? { reviewedBy: actor.userId } : {}), ...(input.to === 'PROCESSING' ? { approvedBy: actor.userId } : {}), ...(input.to === 'COMPLETED' ? { providerRef: reference } : {}), ...(input.reason ? { failureReason: input.reason } : {}) } })
   await audit(tx, actor, `PAYOUT_${input.to}`, 'Payout', id, { status: payout.status }, { status: input.to, amountMinor: payout.amountMinor.toString(), reference: reference ?? null, reason: input.reason ?? null })
   return updated

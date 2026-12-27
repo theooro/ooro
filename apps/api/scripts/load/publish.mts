@@ -4,6 +4,7 @@ import { prisma } from '../../src/prisma.js'
 import { hashPassword } from '../../src/domain/admin-password-auth.js'
 import { totpCode } from '../../src/domain/totp.js'
 import { hashSecret } from '../../src/http.js'
+import { decidePayment } from '../../src/domain/refunds.js'
 import { WEB, check, request, sleep } from './lib.mjs'
 import { manifest, type Screen } from './fleet.mjs'
 
@@ -18,6 +19,13 @@ function session(): { run: Session; jar: Map<string, string> } {
   return { run, jar }
 }
 const password = 'Synthetic platform password 123!'
+/** The second person: confirms what the load run recorded, as Finance would after checking the bank. */
+export async function confirmPayments(campaignIds: string[]) {
+  const user = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
+  const pending = await prisma.paymentRequest.findMany({ where: { campaignId: { in: campaignIds }, status: 'PENDING' }, orderBy: { createdAt: 'asc' } })
+  for (const request of pending) await prisma.$transaction(tx => decidePayment(tx, request.id, true, { userId: user.id, role: 'FINANCE' }))
+}
+
 export async function adminSession(run: string): Promise<Session> {
   const email = `load-${run}-operator@example.test`
   const user = await prisma.user.create({ data: { email, name: 'Load operator', phone: `load-${run}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE', passwordHash: await hashPassword(password) } })
@@ -101,6 +109,7 @@ export async function publishing(run: string, admin: Session, screens: Screen[])
   // A client campaign on 20 chosen screens: funded, approved, activated, then published.
   const selected = await draftCampaign(admin, run, 'selected', alpha)
   check((await admin('web payment', `/api/admin/campaigns/${selected.id}/payment`, { body: { reference: `LOAD-${run}-A`, amountRupees: '1500.50' } })).ok, 'payment refused')
+  await confirmPayments([selected.id])
   check((await setStatus(admin, selected.id, 'APPROVED')).ok, 'approval refused')
   check((await setScreens(admin, selected.id, { addScreenIds: chosen.map(screen => screen.id) })).ok, 'selected publish refused')
   check((await setStatus(admin, selected.id, 'ACTIVE')).ok, 'activation refused')

@@ -12,6 +12,8 @@ const CLOSED = ['ARCHIVED', 'CANCELLED', 'REJECTED', 'COMPLETED']
 type Entry = { campaignId: string; reference: string; amountPaise: number; actorId: string; actorRole: string; note?: string }
 
 /** Checks the person and the figures, takes the campaign's row lock, and returns it with its ledger totals. */
+type Payment = Entry & { override?: boolean; overrideRole?: string }
+
 async function open(tx: Prisma.TransactionClient, input: { campaignId: string; amountPaise: number; actorRole: string }) {
   if (!PAYMENT_ROLES.includes(input.actorRole)) throw new CampaignPaymentError('FORBIDDEN', 'Only Finance or a Super Admin can record money.')
   if (!Number.isSafeInteger(input.amountPaise) || input.amountPaise <= 0) throw new CampaignPaymentError('INVALID_PAYMENT', 'Enter an amount in whole paise.')
@@ -51,12 +53,16 @@ export async function setAgreedAmount(tx: Prisma.TransactionClient, input: { cam
   await tx.auditLog.create({ data: { actorId: input.actorId, actorRole: input.actorRole, action: 'CAMPAIGN_AMOUNT_AGREED', entityType: 'Campaign', entityId: input.campaignId, before: { amountPaise: campaign.agreedAmountPaise?.toString() ?? null }, after: { amountPaise: input.amountPaise } } })
 }
 
-export async function recordOfflinePayment(tx: Prisma.TransactionClient, input: Entry & { override?: boolean }) {
+/** Every rule a payment must meet, checked when it is recorded and again when it is confirmed. */
+export async function checkPayment(tx: Prisma.TransactionClient, input: Payment) {
   const reference = normalize(input.reference)
   const { campaign, paidPaise, refundedPaise } = await open(tx, input)
-  if (await repeated(tx, 'PAYMENT', reference, input)) return { alreadyRecorded: true }
-  if (CLOSED.includes(campaign.status)) throw new CampaignPaymentError('CAMPAIGN_CLOSED', 'This campaign is closed.')
-  if (campaign.commercialFundingStatus !== 'UNFUNDED') throw new CampaignPaymentError('ALREADY_FUNDED', `This campaign is already ${campaign.commercialFundingStatus.replaceAll('_', ' ').toLowerCase()}.`)
+  const unchanged = { reference, campaign, funded: false, repeated: true }
+  if (await repeated(tx, 'PAYMENT', reference, input)) return unchanged
+  // Marked paid with nothing in the ledger (an earlier release did that): its money can still be entered.
+  const unledgered = campaign.commercialFundingStatus === 'PAID' && paidPaise === BigInt(0) && refundedPaise === BigInt(0)
+  if (!unledgered && CLOSED.includes(campaign.status)) throw new CampaignPaymentError('CAMPAIGN_CLOSED', 'This campaign is closed.')
+  if (!unledgered && campaign.commercialFundingStatus !== 'UNFUNDED') throw new CampaignPaymentError('ALREADY_FUNDED', `This campaign is already ${campaign.commercialFundingStatus.replaceAll('_', ' ').toLowerCase()}.`)
 
   const agreed = campaign.agreedAmountPaise
   const received = paidPaise - refundedPaise + BigInt(input.amountPaise)
@@ -64,10 +70,18 @@ export async function recordOfflinePayment(tx: Prisma.TransactionClient, input: 
   let funded = agreed === null || received >= agreed
   if (agreed !== null && received > agreed) throw new CampaignPaymentError('OVERPAYMENT', 'This is more than the agreed amount. Correct the amount, or agree a new one first.')
   if (input.override) {
-    if (input.actorRole !== 'SUPER_ADMIN') throw new CampaignPaymentError('FORBIDDEN', 'Only a Super Admin can accept a different amount.')
+    if ((input.overrideRole ?? input.actorRole) !== 'SUPER_ADMIN') throw new CampaignPaymentError('FORBIDDEN', 'Only a Super Admin can accept a different amount.')
     if (!input.note?.trim() || input.note.trim().length < 5) throw new CampaignPaymentError('INVALID_PAYMENT', 'Say why a different amount is accepted.')
     funded = true
   }
+  return { reference, campaign, funded, repeated: false }
+}
+
+/** Enters confirmed money in the ledger. */
+export async function recordOfflinePayment(tx: Prisma.TransactionClient, input: Payment) {
+  const { reference, campaign, funded, repeated: already } = await checkPayment(tx, input)
+  if (already) return { alreadyRecorded: true }
+  const agreed = campaign.agreedAmountPaise
   await tx.campaignLedgerEntry.create({ data: { campaignId: input.campaignId, type: 'PAYMENT', amountPaise: BigInt(input.amountPaise), reference, actorId: input.actorId, note: input.note ?? null } })
   if (funded) await tx.campaign.update({ where: { id: input.campaignId }, data: { commercialFundingStatus: 'PAID' } })
   await tx.auditLog.create({ data: { actorId: input.actorId, actorRole: input.actorRole, action: 'CAMPAIGN_PAYMENT_RECORDED', entityType: 'Campaign', entityId: input.campaignId, before: { fundingStatus: campaign.commercialFundingStatus }, after: { fundingStatus: funded ? 'PAID' : 'UNFUNDED', reference, amountPaise: input.amountPaise, agreedAmountPaise: agreed?.toString() ?? null, override: input.override === true, note: input.note ?? null } } })
