@@ -107,7 +107,7 @@ class ConsentLiveAcceptanceTest {
         rule.waitUntil(20_000) { rule.onAllNodesWithText("I agree").fetchSemanticsNodes().isEmpty() }
         val resumed = runBlocking { api.startDuty("acceptance-installation", UUID.randomUUID().toString()) }
         assertNotNull(resumed)
-        runBlocking { api.sendDutyLocations(resumed.id, listOf(point(resumed.id, whileWithdrawn))) }
+        assertEquals(emptySet<String>(), runBlocking { api.sendDutyLocations(resumed.id, listOf(point(resumed.id, whileWithdrawn))) }.accepted)
         runBlocking { api.sendDutyLocations(resumed.id, listOf(point(resumed.id))) }
     }
 }

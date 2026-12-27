@@ -1711,6 +1711,7 @@ app.post('/api/device/commands/:commandId/ack', async (request, reply) => {
   if (!command || !commandBelongsToDevice(command.displayId, display.id)) throw notFound('Command not found')
   const nextStatus = commandStatusFromDeviceAck(input.status)
   if (isCommandExpired(command.expiresAt, new Date()) && command.status !== 'ACKNOWLEDGED' && command.status !== 'FAILED') throw new ApiError('COMMAND_EXPIRED', 'Command expired before acknowledgement', 409)
+  if (['CANCELLED', 'EXPIRED'].includes(command.status) && command.status !== nextStatus) throw new ApiError('COMMAND_CLOSED', 'Command is closed', 409)
   assertCommandCanBeAcknowledged(command.status, nextStatus)
 
   if (command.status === nextStatus && ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus)) return ok(request, command, reply)

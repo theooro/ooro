@@ -6,9 +6,9 @@ import org.junit.Test
 
 class CommandAckRefusalTest {
     @Test fun onlyAFinalAnswerStopsTheRetry() {
-        assertTrue(ackRefusedForGood("RESTART_APP", 409))
-        assertTrue(ackRefusedForGood("REFRESH_MANIFEST", 404))
-        for (status in listOf(null, 401, 429, 500, 503)) assertFalse(ackRefusedForGood("RESTART_APP", status))
-        assertFalse(ackRefusedForGood("UNPAIR", 409))
+        for (code in listOf("COMMAND_EXPIRED", "COMMAND_CLOSED", "NOT_FOUND")) assertTrue(ackRefusedForGood("RESTART_APP", code))
+        // A state conflict can be two answers crossing, so it is tried again.
+        for (code in listOf(null, "COMMAND_STATE_CONFLICT", "UNAUTHORIZED", "INTERNAL_ERROR")) assertFalse(ackRefusedForGood("RESTART_APP", code))
+        assertFalse(ackRefusedForGood("UNPAIR", "COMMAND_EXPIRED"))
     }
 }

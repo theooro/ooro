@@ -62,10 +62,11 @@ export async function keepPointsSince(db: Prisma.TransactionClient, driverId: st
 /** Whether consent allowed collecting at a past moment, from the history, so earlier captures survive later changes. */
 export async function captureAllowed(db: Prisma.TransactionClient, driverId: string) {
   const events = await db.driverConsentEvent.findMany({ where: { driverId }, orderBy: { sequence: 'asc' }, select: { purpose: true, action: true, createdAt: true } })
+  const revoked = await db.driverPermissionGrant.findMany({ where: { driverId, permission: { in: [...CONSENT_PURPOSES] }, revokedAt: { not: null } }, select: { permission: true, revokedAt: true } })
   return (at: Date) => CONSENT_PURPOSES.every(purpose => {
     const latest = events.filter(event => event.purpose === purpose && event.createdAt <= at).at(-1)
     // Nothing recorded yet counts only while consent was not mandatory: the earlier permission rule applied.
-    return latest ? latest.action === 'GRANTED' : !consentEnforced(process.env.NODE_ENV, at)
+    return latest ? latest.action === 'GRANTED' : !consentEnforced(process.env.NODE_ENV, at) && !revoked.some(grant => grant.permission === purpose && grant.revokedAt! <= at)
   })
 }
 
@@ -74,11 +75,12 @@ export async function captureAllowed(db: Prisma.TransactionClient, driverId: str
  * request, so a cutoff can be moved onto that clock before the two are compared. Without the header
  * (older apps) the cutoff is used as it is.
  */
+export const PHONE_CLOCK_LIMIT_MS = 10 * 60_000
+export const phoneClockBeyondCorrection = (phoneNow: unknown, now = Date.now()) => Number(phoneNow) > 0 && Math.abs(now - Number(phoneNow)) > PHONE_CLOCK_LIMIT_MS
 export function onPhoneClock(serverMs: number, phoneNow: unknown, now = Date.now()) {
   const sent = Number(phoneNow)
   if (!Number.isFinite(sent) || sent <= 0) return serverMs
-  const limit = 10 * 60_000
-  return serverMs - Math.max(-limit, Math.min(limit, now - sent))
+  return serverMs - Math.max(-PHONE_CLOCK_LIMIT_MS, Math.min(PHONE_CLOCK_LIMIT_MS, now - sent))
 }
 
 /**

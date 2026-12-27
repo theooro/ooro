@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
-import { captureAllowed, onPhoneClock } from './driver-consent.js'
+import { captureAllowed, onPhoneClock, phoneClockBeyondCorrection } from './driver-consent.js'
 
 const point = z.object({ id: z.string().uuid().optional(), timestamp: z.coerce.date(), latitude: z.number().finite().min(-90).max(90), longitude: z.number().finite().min(-180).max(180), accuracy: z.number().finite().nonnegative().max(10000), speed: z.number().finite().nonnegative().optional(), bearing: z.number().finite().optional() })
 export const dutyUploadBody = z.object({ points: z.array(z.unknown()).min(1).max(200) })
@@ -32,7 +32,8 @@ export async function storeDutyPoints(db: Prisma.TransactionClient, session: { i
     const value = parsed.data
     const id = value.id ?? randomUUID()
     const at = +value.timestamp + offset
-    if (at < from || at > until) rejected.push({ id, reason: 'OUTSIDE_SESSION' })
+    // With a clock too far out to correct, leave the record unanswered so the phone sends it again.
+    if (at < from || at > until) { if (!phoneClockBeyondCorrection(phoneNow, +now)) rejected.push({ id, reason: 'OUTSIDE_SESSION' }) }
     else if (!allowed(new Date(at))) rejected.push({ id, reason: 'NOT_CONSENTED' })
     else rows.push({ id, driverId: session.driverId, dutySessionId: session.id, occurredAt: value.timestamp, latitude: value.latitude, longitude: value.longitude, accuracy: value.accuracy, speed: value.speed, bearing: value.bearing })
   }

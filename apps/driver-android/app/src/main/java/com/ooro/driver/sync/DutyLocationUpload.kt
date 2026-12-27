@@ -30,11 +30,12 @@ suspend fun uploadDutyLocations(queue: DutyLocationDao, send: suspend (String, L
                 if (accepted.size + rejected.size < ids.size) { retry = true; break }
             }
         } catch (answer: ApiException) {
-            when {
-                // The server does not know this session for this driver, so no retry can succeed.
-                answer.status == 404 && answer.code == "NOT_FOUND" -> queue.rejectSession(session, "SESSION_NOT_FOUND")
+            when (answer.status) {
+                // The released API answers this for any ended session, and another driver's session looks
+                // the same. Neither says anything about the records, so they stay queued.
+                404 -> Unit
                 // Not allowed just now (consent or account): keep the records and stop collecting more.
-                answer.status == 403 -> refused(session)
+                403 -> refused(session)
                 else -> retry = true
             }
         } catch (failure: java.io.IOException) {

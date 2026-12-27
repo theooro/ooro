@@ -2,6 +2,7 @@ package com.ooro.driver.network
 
 import com.ooro.driver.BuildConfig
 import com.ooro.driver.data.SecureSessionStore
+import com.ooro.driver.data.Session
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -11,11 +12,23 @@ object SessionRenewal {
     private val lock = Mutex()
     fun install(sessions: SecureSessionStore) { store = sessions }
 
-    suspend fun renew(rejected: String): Boolean = lock.withLock {
-        val sessions = store ?: return false
-        val current = sessions.get() ?: return false
+    enum class Outcome { RENEWED, OVER, UNAVAILABLE }
+
+    suspend fun renew(rejected: String): Boolean = renew(rejected) { HttpDriverApi(BuildConfig.API_BASE_URL, { false }) { null }.refreshSession(it) } == Outcome.RENEWED
+
+    suspend fun renew(rejected: String, refresh: suspend (Session) -> Session): Outcome = lock.withLock {
+        val sessions = store ?: return Outcome.UNAVAILABLE
+        val current = sessions.get() ?: return Outcome.OVER
         // Another request renewed while this one waited.
-        if (current.accessToken != rejected) return true
-        runCatching { sessions.save(HttpDriverApi(BuildConfig.API_BASE_URL, { false }) { null }.refreshSession(current)) }.isSuccess
+        if (current.accessToken != rejected) return Outcome.RENEWED
+        try {
+            sessions.save(refresh(current))
+            Outcome.RENEWED
+        } catch (answer: ApiException) {
+            if (answer.status == 401) Outcome.OVER else Outcome.UNAVAILABLE
+        } catch (failure: Exception) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            Outcome.UNAVAILABLE
+        }
     }
 }

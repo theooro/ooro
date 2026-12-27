@@ -59,10 +59,8 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
             }
             val session = sessionStore.get()
             if (session != null) {
-                val refreshed = runCatching { api.refreshSession(session) }
                 // Only the server saying the session is over signs the driver out. No network is not that.
-                if ((refreshed.exceptionOrNull() as? com.ooro.driver.network.ApiException)?.status != 401) {
-                    refreshed.onSuccess { sessionStore.save(it) }
+                if (com.ooro.driver.network.SessionRenewal.renew(session.accessToken, api::refreshSession) != com.ooro.driver.network.SessionRenewal.Outcome.OVER) {
                     runCatching { api.currentDuty() }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = it) }
                     refreshDashboard()
                 } else {
@@ -126,11 +124,11 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
     fun openConsent() { _showConsent.value = true }
     fun closeConsent() { _showConsent.value = false; _message.value = null }
     fun loadConsent(locale: String = consentLocale()) { viewModelScope.launch { consentPrefs.edit().putString("locale", locale).apply(); runCatching { api.consent(locale) }.onSuccess { _consent.value = it; _message.value = null }.onFailure { _message.value = it.message } } }
-    fun grantConsent(item: com.ooro.driver.network.ConsentItem) { viewModelScope.launch { runCatching { api.grantConsent(item, _consent.value?.locale ?: consentLocale()) }.onFailure { _message.value = it.message }; loadConsent(); refreshActivation() } }
+    fun grantConsent(item: com.ooro.driver.network.ConsentItem) { viewModelScope.launch { runCatching { check(PendingWithdrawals.flush(context, sessionStore.get()?.driverId, api)) { "Your earlier withdrawal has not reached OORO yet. Try again." }; api.grantConsent(item, _consent.value?.locale ?: consentLocale()) }.onFailure { _message.value = it.message }; loadConsent(); refreshActivation() } }
     fun withdrawConsent(purpose: String) { viewModelScope.launch {
         // Stop collecting before asking the server, so a failed request cannot leave tracking running.
         context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java))
-        withContext(Dispatchers.IO) { database.dutyLocations().discardUnsent(); database.locations().discardUnsent(); database.rides().discardUnsentEvents() }
+        withContext(Dispatchers.IO) { database.dutyLocations().discardUnsent(); database.locations().discardUnsent(); }
         PendingWithdrawals.add(context, sessionStore.get()?.driverId, purpose)
         runCatching { api.withdrawConsent(purpose, _consent.value?.locale ?: consentLocale()) }.onSuccess {
             PendingWithdrawals.remove(context, sessionStore.get()?.driverId, purpose)

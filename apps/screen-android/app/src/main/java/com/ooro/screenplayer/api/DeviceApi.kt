@@ -31,6 +31,7 @@ class DeviceApiException(
     val requestId: String? = null,
     val contentType: String? = null,
     val serverInstanceId: String? = null,
+    val code: String? = null,
 ) : IOException(kind.name, cause)
 
 internal fun classifyDeviceFailure(status: Int, code: String?, edgeRejected: Boolean = false): DeviceFailureKind = when {
@@ -93,7 +94,7 @@ class HttpDeviceApi(private val baseUrl: String) : DeviceApi {
                 Log.w("OoroManifestSync", "manifest response failed clientRequestId=${correlationId ?: "unavailable"} requestId=${requestId ?: "unavailable"} status=$status contentType=${contentType ?: "unavailable"} failureClass=${classifyDeviceFailure(status, detail, edgeRejected)} serverInstanceId=${instanceId ?: "unavailable"}")
             }
             throw DeviceApiException(classifyDeviceFailure(status, detail.takeIf { it.isNotBlank() }, edgeRejected), status, path,
-                clientRequestId = correlationId, requestId = requestId, contentType = contentType, serverInstanceId = instanceId)
+                clientRequestId = correlationId, requestId = requestId, contentType = contentType, serverInstanceId = instanceId, code = detail.takeIf { it.isNotBlank() })
         }
         onSuccess?.invoke(status, connection)
         return@withContext connection.inputStream.bufferedReader().use { it.readText() }

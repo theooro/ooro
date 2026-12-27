@@ -216,7 +216,7 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
             }
             Log.i("OoroScreen", "command acknowledged type=${result.status} commandId=${result.commandId}")
         } catch (error: Exception) {
-            if (ackRefusedForGood(receipt.commandType, (error as? com.ooro.screenplayer.api.DeviceApiException)?.status)) {
+            if (ackRefusedForGood(receipt.commandType, (error as? com.ooro.screenplayer.api.DeviceApiException)?.code)) {
                 receipts.put(receipt.copy(phase = CommandReceiptPhase.ACKED, result = result, updatedAt = System.currentTimeMillis()))
                 Log.w("OoroScreen", "command acknowledgement refused; not retrying commandId=${result.commandId}", error)
                 return
@@ -282,4 +282,4 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
 private fun Long.toInstant(): Instant = Instant.ofEpochMilli(this)
 
 /** The command expired, was cancelled or is unknown. Unpair keeps retrying: it decides what may still play. */
-internal fun ackRefusedForGood(commandType: String, status: Int?) = commandType != "UNPAIR" && status in setOf(404, 409)
+internal fun ackRefusedForGood(commandType: String, code: String?) = commandType != "UNPAIR" && code in setOf("COMMAND_EXPIRED", "COMMAND_CLOSED", "NOT_FOUND")

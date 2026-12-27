@@ -22,7 +22,6 @@ private class Queue(vararg rows: DutyLocationEntity) : DutyLocationDao {
     override suspend fun pendingSessions() = open().map { it.dutySessionId }.distinct()
     override suspend fun pendingFor(session: String, limit: Int) = open().filter { it.dutySessionId == session }.take(limit)
     override suspend fun reject(ids: List<String>, reason: String) = change(ids) { it.copy(rejectedReason = reason) }
-    override suspend fun rejectSession(session: String, reason: String) = reject(open().filter { it.dutySessionId == session }.map { it.id }, reason)
     override suspend fun markSynced(ids: List<String>) = change(ids) { it.copy(synced = true) }
     override suspend fun discardUnsent() { rows.values.removeAll { !it.synced } }
 }
@@ -50,7 +49,7 @@ class DutyLocationUploadTest {
     @Test fun nothingIsLostWhenTheSendFails() = runBlocking {
         for (failure in listOf<Exception>(java.io.IOException("offline"), ApiException(500, "error"), ApiException(401, "expired"), ApiException(422, "bad"), ApiException(404, "no route"))) {
             val queue = Queue(point("a01"))
-            assertTrue("$failure", uploadDutyLocations(queue, { _, _ -> throw failure }, {}))
+            uploadDutyLocations(queue, { _, _ -> throw failure }, {})
             assertEquals("$failure", 1, queue.pending(10).size)
         }
     }
@@ -64,8 +63,8 @@ class DutyLocationUploadTest {
             else -> all(points)
         } }, { stopped += it })
         assertEquals(listOf("refused"), stopped)
-        assertEquals(listOf("a01"), queue.pending(10).map { it.id })
-        assertEquals("SESSION_NOT_FOUND", queue.rows.getValue("a02").rejectedReason)
+        assertEquals(listOf("a01", "a02"), queue.pending(10).map { it.id })
+        assertEquals(null, queue.rows.getValue("a02").rejectedReason)
         assertTrue(queue.rows.getValue("a03").synced)
     }
 
