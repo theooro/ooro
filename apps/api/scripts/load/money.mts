@@ -63,7 +63,7 @@ export async function money(run: string, rides: number, walletScreens: number, r
     const token = `ride-${run}-${index}`
     const display = await prisma.display.create({ data: { deviceId: token, name: `Ride ${run} ${index}`, deviceTokenHash: hashSecret(token), vehicleId: vehicle.id, state: 'ONLINE', pairingStatus: 'PAIRED', supportsDeliveryQuota: true, lastHeartbeatAt: new Date() } })
     await prisma.displayHeartbeat.create({ data: { displayId: display.id, occurredAt: new Date(Date.now() + 600_000) } })
-    await prisma.driverCompensation.create({ data: { driverId: driver.id, planId: plan.id, effectiveFrom: new Date(Date.now() - 86_400_000), createdBy: author.id } })
+    await prisma.driverCompensation.create({ data: { driverId: driver.id, planId: plan.id, effectiveFrom: new Date(Date.now() - 86_400_000), createdBy: author.id, approvedBy: author.id, approvedAt: new Date() } })
     drivers.push({ ...driver, token: driver.token, device: token, display: display.id, expected: 0n, rideId: '', completion: randomUUID(), events: [] as object[] })
   }
   check((await setScreens(admin, campaign.id, { addScreenIds: drivers.map(driver => driver.display) })).ok, 'ride screens not assigned')
@@ -125,8 +125,13 @@ export async function money(run: string, rides: number, walletScreens: number, r
   const finance = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
   const staff = (await issueTokens(finance.id, 'FINANCE', undefined, { mfaVerifiedAt: new Date() })).accessToken
   const act = <T,>(path: string, body: object = {}, expect?: number[]) => call<T>('finance', `/api/admin/${path}`, staff, { body, expect })
+  // A second finance user: whoever verifies or reviews may not be the one who releases or approves.
+  const second = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
+  const checker = (await issueTokens(second.id, 'FINANCE', undefined, { mfaVerifiedAt: new Date() })).accessToken
+  const check2 = <T,>(path: string, body: object = {}) => call<T>('finance', `/api/admin/${path}`, checker, { body })
   await inBatches(entries, 10, async entry => {
-    for (const step of ['verify', 'release']) await Promise.all([act(`earnings/${entry.id}/${step}`), act(`earnings/${entry.id}/${step}`)])
+    await Promise.all([act(`earnings/${entry.id}/verify`), act(`earnings/${entry.id}/verify`)])
+    await Promise.all([check2(`earnings/${entry.id}/release`), check2(`earnings/${entry.id}/release`)])
   })
   let paidPaise = 0n
   await inBatches(drivers, 10, async driver => {
@@ -139,7 +144,7 @@ export async function money(run: string, rides: number, walletScreens: number, r
     check(granted.length === 1, `${granted.length} payouts granted for one balance`)
     const id = granted[0]?.data?.id
     if (!id) return
-    for (const to of ['UNDER_REVIEW', 'PROCESSING', 'COMPLETED']) await Promise.all([1, 2].map(() => act(`payouts/${id}/transition`, { to, reference: `UTR-${run}-${id}` })))
+    for (const to of ['UNDER_REVIEW', 'PROCESSING', 'COMPLETED']) await Promise.all([1, 2].map(() => (to === 'PROCESSING' ? check2 : act)(`payouts/${id}/transition`, { to, reference: `UTR-${run}-${id}` })))
     const books = (await call<{ paid: string; available: string; balanced: boolean }>('finance', `/api/admin/drivers/${driver.id}/reconciliation`, staff)).data
     check(books?.balanced === true && books.available === '0' && books.paid === String(driver.expected), `books for a driver ${JSON.stringify(books)}`)
     paidPaise += BigInt(books?.paid ?? 0)

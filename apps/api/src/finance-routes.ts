@@ -6,12 +6,14 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from './prisma.js'
-import { requireRoles, response } from './http.js'
+import { requireOwner, requireRoles, response } from './http.js'
 import { ApiError, notFound } from './errors.js'
 import { MONEY_ROLES, RELEASING_PAYOUT_STATES } from './domain/money-workflow.js'
-import { accrueDuty, accrueRide, addManualEarning, approvePlan, assignPlan, createPlan, planRules } from './domain/compensation.js'
-import { CampaignPaymentError, campaignAccount, recordOfflinePayment, recordRefund, setAgreedAmount } from './domain/campaign-payment.js'
+import { accrueDuty, accrueRide, addManualEarning, approveAssignment, approvePlan, createPlan, planRules, proposeAssignment } from './domain/compensation.js'
+import { decideRefund, requestRefund } from './domain/refunds.js'
+import { CampaignPaymentError, campaignAccount, recordOfflinePayment, setAgreedAmount } from './domain/campaign-payment.js'
 
+const paymentError = (error: unknown) => !(error instanceof CampaignPaymentError) ? error : new ApiError(error.code, error.message, error.code === 'FORBIDDEN' ? 403 : error.code === 'NOT_FOUND' ? 404 : ['INVALID_PAYMENT', 'OVERPAYMENT', 'REFUND_TOO_LARGE'].includes(error.code) ? 422 : 409)
 const asJson = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item.toString() : item))
 const uuid = z.string().uuid()
 const page = z.object({ skip: z.coerce.number().int().min(0).default(0), search: z.string().trim().max(120).optional(), status: z.string().max(30).optional(), driverId: uuid.optional(), campaignId: uuid.optional() })
@@ -20,7 +22,7 @@ const rupees = z.string().regex(/^\d{1,7}(\.\d{1,2})?$/)
 const paiseOf = (value: string) => { const [whole, part = ''] = value.split('.'); return Number(whole) * 100 + Number(part.padEnd(2, '0')) }
 
 /** Money and audit actions shown in the financial history. */
-const FINANCE_ENTITIES = ['EarningEntry', 'Payout', 'PayoutMethod', 'CompensationPlan']
+const FINANCE_ENTITIES = ['EarningEntry', 'Payout', 'PayoutMethod', 'CompensationPlan', 'DriverCompensation', 'RefundRequest']
 const financeHistory: Prisma.AuditLogWhereInput = { OR: [{ entityType: { in: FINANCE_ENTITIES } }, { action: { startsWith: 'CAMPAIGN_PAYMENT' } }, { action: { startsWith: 'CAMPAIGN_REFUND' } }, { action: { startsWith: 'CAMPAIGN_AMOUNT' } }, { action: { startsWith: 'PAYOUT' } }, { action: { startsWith: 'COMPENSATION' } }] }
 
 async function names(driverIds: string[]) {
@@ -82,7 +84,7 @@ export function registerFinanceRoutes(app: FastifyInstance) {
     const { search } = page.parse(request.query)
     const contains = { contains: search ?? '', mode: 'insensitive' as const }
     const drivers = await prisma.driver.findMany({ where: search ? { user: { OR: [{ name: contains }, { phone: contains }] } } : {}, orderBy: { id: 'asc' }, take: 20, select: { id: true, user: { select: { name: true, phone: true } } } })
-    const assignments = await prisma.driverCompensation.findMany({ where: { driverId: { in: drivers.map(driver => driver.id) }, effectiveUntil: null } })
+    const assignments = await prisma.driverCompensation.findMany({ where: { driverId: { in: drivers.map(driver => driver.id) }, effectiveUntil: null, approvedAt: { not: null } } })
     const plans = new Map((await prisma.compensationPlan.findMany({ where: { id: { in: assignments.map(item => item.planId) } }, select: { id: true, name: true } })).map(plan => [plan.id, plan.name]))
     return reply.send(response(request, { items: drivers.map(driver => ({ id: driver.id, name: driver.user.name, phone: driver.user.phone, plan: plans.get(assignments.find(item => item.driverId === driver.id)?.planId ?? '') ?? null })) }))
   })
@@ -97,14 +99,25 @@ export function registerFinanceRoutes(app: FastifyInstance) {
     return reply.send(response(request, await prisma.$transaction(tx => createPlan(tx, input, auth))))
   })
   app.post(`${base}/compensation/plans/:id/approve`, async (request, reply) => {
-    const auth = await reader(request)
+    const auth = await requireOwner(request)
     const { id } = z.object({ id: uuid }).parse(request.params)
     return reply.send(response(request, await prisma.$transaction(tx => approvePlan(tx, id, auth))))
+  })
+  app.get(`${base}/compensation/assignments`, async (request, reply) => {
+    await reader(request)
+    const items = await prisma.driverCompensation.findMany({ where: { approvedAt: null }, orderBy: { createdAt: 'asc' }, take: 200 })
+    const plans = new Map((await prisma.compensationPlan.findMany({ where: { id: { in: items.map(item => item.planId) } }, select: { id: true, name: true } })).map(plan => [plan.id, plan.name]))
+    return reply.send(response(request, { items: (await named(items)).map(item => ({ ...item, planName: plans.get(item.planId) ?? item.planId })), total: items.length }))
   })
   app.post(`${base}/compensation/assignments`, async (request, reply) => {
     const auth = await reader(request)
     const input = z.object({ planId: uuid, driverId: uuid, effectiveFrom: z.string().datetime() }).strict().parse(request.body)
-    return reply.send(response(request, await prisma.$transaction(tx => assignPlan(tx, { ...input, effectiveFrom: new Date(input.effectiveFrom) }, auth))))
+    return reply.send(response(request, await prisma.$transaction(tx => proposeAssignment(tx, { ...input, effectiveFrom: new Date(input.effectiveFrom) }, auth))))
+  })
+  app.post(`${base}/compensation/assignments/:id/approve`, async (request, reply) => {
+    const auth = await requireOwner(request)
+    const { id } = z.object({ id: uuid }).parse(request.params)
+    return reply.send(response(request, await prisma.$transaction(tx => approveAssignment(tx, id, auth))))
   })
 
   // Work that finished before a plan was assigned, or whose accrual was missed. Safe to repeat.
@@ -160,12 +173,22 @@ export function registerFinanceRoutes(app: FastifyInstance) {
     if (!await prisma.campaign.findUnique({ where: { id: campaignId }, select: { id: true } })) throw notFound('Campaign not found')
     const entry = { campaignId, reference: input.reference, amountPaise: paiseOf(input.amountRupees), note: input.note, actorId: auth.userId, actorRole: auth.role }
     try {
-      const result = await prisma.$transaction(async tx => input.action === 'AGREE' ? setAgreedAmount(tx, entry) : input.action === 'REFUND' ? recordRefund(tx, entry) : recordOfflinePayment(tx, { ...entry, override: input.override }))
+      const result = await prisma.$transaction(async tx => input.action === 'AGREE' ? setAgreedAmount(tx, entry) : input.action === 'REFUND' ? requestRefund(tx, entry, auth) : recordOfflinePayment(tx, { ...entry, override: input.override }))
       return reply.send(response(request, asJson({ ...await campaignAccount(prisma, campaignId), ...result })))
-    } catch (error) {
-      if (!(error instanceof CampaignPaymentError)) throw error
-      throw new ApiError(error.code, error.message, error.code === 'FORBIDDEN' ? 403 : error.code === 'NOT_FOUND' ? 404 : ['INVALID_PAYMENT', 'OVERPAYMENT', 'REFUND_TOO_LARGE'].includes(error.code) ? 422 : 409)
-    }
+    } catch (error) { throw paymentError(error) }
+  })
+
+  app.get(`${base}/refunds`, async (request, reply) => {
+    await reader(request)
+    const items = await prisma.refundRequest.findMany({ where: { status: 'PENDING' }, orderBy: { createdAt: 'asc' }, take: 200 })
+    const campaigns = new Map((await prisma.campaign.findMany({ where: { id: { in: items.map(item => item.campaignId) } }, select: { id: true, name: true } })).map(item => [item.id, item.name]))
+    return reply.send(response(request, asJson({ items: items.map(item => ({ ...item, campaignName: campaigns.get(item.campaignId) ?? item.campaignId })), total: items.length })))
+  })
+  app.post(`${base}/refunds/:id/:decision`, async (request, reply) => {
+    const auth = await reader(request)
+    const { id, decision } = z.object({ id: uuid, decision: z.enum(['approve', 'reject']) }).parse(request.params)
+    try { return reply.send(response(request, asJson(await prisma.$transaction(tx => decideRefund(tx, id, decision === 'approve', auth))))) }
+    catch (error) { throw paymentError(error) }
   })
 
   app.get(`${base}/history`, async (request, reply) => {

@@ -24,7 +24,7 @@ test('one available balance funds one concurrent payout, retries recover the rec
     driverId, type: 'UPI', verified: true, maskedValue: 'test', secretRef: 'fixture',
   } })
   const amountMinor = config.payoutMinimumMinor
-  await prisma.earningEntry.create({ data: { driverId, type: 'AD_EARNING', status: 'AVAILABLE', amountMinor } })
+  await prisma.earningEntry.create({ data: { driverId, type: 'BONUS', status: 'AVAILABLE', amountMinor } })
   const request = (idempotencyKey: string, amount = amountMinor) => app.inject({
     method: 'POST', url: '/api/payouts', headers,
     payload: { payoutMethodId: method.id, amountMinor: amount.toString(), idempotencyKey },

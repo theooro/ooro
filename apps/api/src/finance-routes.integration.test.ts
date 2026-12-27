@@ -22,12 +22,14 @@ const rules = { basePaise: 100_00, baseBasis: 'DUTY_SESSION', minDutyMinutes: 30
 
 test('Finance drafts pay rates, a Super Admin approves, and worked duty becomes pay awaiting verification', { skip: !enabled }, async () => {
   const finance = await as('FINANCE'), owner = await as('SUPER_ADMIN')
+  process.env.OORO_PRIMARY_OWNER_USER_ID = owner.user.id
   const driver = await prisma.driver.create({ data: { user: { create: { role: 'DRIVER', accountStatus: 'ACTIVE', name: `Synthetic ${randomUUID()}` } } }, include: { user: true } })
   await prisma.dutySession.create({ data: { driverId: driver.id, status: 'ENDED', startedAt: new Date(Date.now() - 3_600_000), endedAt: new Date() } })
   const plan = (await finance.call('POST', 'compensation/plans', { name: 'Synthetic plan', rules })).data
   assert.equal((await finance.call('POST', `compensation/plans/${plan.id}/approve`)).status, 403)
   assert.equal((await owner.call('POST', `compensation/plans/${plan.id}/approve`)).status, 200)
-  assert.equal((await finance.call('POST', 'compensation/assignments', { planId: plan.id, driverId: driver.id, effectiveFrom: new Date(Date.now() - 86_400_000).toISOString() })).status, 200)
+  const assignment = (await finance.call('POST', 'compensation/assignments', { planId: plan.id, driverId: driver.id, effectiveFrom: new Date(Date.now() - 86_400_000).toISOString() })).data
+  assert.equal((await owner.call('POST', `compensation/assignments/${assignment.id}/approve`)).status, 200)
   assert.equal((await finance.call('POST', 'accrue', { driverId: driver.id })).status, 200)
   assert.equal((await finance.call('POST', 'accrue', { driverId: driver.id })).status, 200)
   const manual = { driverId: driver.id, type: 'BONUS', amountRupees: '50.00', reason: 'Synthetic bonus', reference: `B-${randomUUID()}` }
@@ -38,7 +40,7 @@ test('Finance drafts pay rates, a Super Admin approves, and worked duty becomes 
   assert.ok(BigInt(summary.earnings.PENDING) >= 15000n)
   for (const key of ['available', 'payouts', 'payoutMethodsPending', 'advertisers']) assert.ok(key in summary, key)
   const history = (await finance.call('GET', 'history')).data.items.map((item: Item) => item.action)
-  for (const action of ['COMPENSATION_PLAN_APPROVED', 'COMPENSATION_ASSIGNED', 'EARNING_BONUS_ENTERED']) assert.ok(history.includes(action), action)
+  for (const action of ['COMPENSATION_PLAN_APPROVED', 'COMPENSATION_APPROVED', 'EARNING_BONUS_ENTERED']) assert.ok(history.includes(action), action)
 })
 
 test('advertiser money is recorded with a fresh code, and shows as outstanding and refunded', { skip: !enabled }, async () => {

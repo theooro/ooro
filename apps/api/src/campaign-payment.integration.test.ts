@@ -39,7 +39,6 @@ test('a payment is recorded once, by finance, and only for money not already rec
     const ids = [first, second, third, internal, archived].map(item => item.id)
     await prisma.idempotencyKey.deleteMany({ where: { key: { contains: suffix.toUpperCase() } } })
     await prisma.campaign.deleteMany({ where: { id: { in: ids } } })
-    await prisma.auditLog.deleteMany({ where: { actorId: actor.id } })
     await prisma.user.delete({ where: { id: actor.id } })
   }
 })

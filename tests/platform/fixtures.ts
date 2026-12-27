@@ -29,11 +29,11 @@ export async function createStaff(role: string, fixedId?: string) {
   }
   return prisma.user.create({ data: { id: fixedId, email: "staff-" + id() + "@example.test", name: "Synthetic " + role, phone: "test-" + id(), role, accountStatus: "ACTIVE", passwordHash: await hashPassword(password) } });
 }
-export async function loginStaff(context: BrowserContext, role = "SUPER_ADMIN") {
+export async function loginStaff(context: BrowserContext, role = "SUPER_ADMIN", userId?: string) {
   // Each synthetic staff fixture starts with a clean loopback counter in the
   // explicitly guarded disposable database. API auth tests verify rate limiting.
   await prisma.adminLoginAttempt.deleteMany({ where: { key: { in: ["ip:127.0.0.1", "ip:::ffff:127.0.0.1"] } } });
-  const user = await createStaff(role);
+  const user = await createStaff(role, userId);
   if (role === "HR") {
     const actor = await createStaff("SUPER_ADMIN");
     await prisma.hiringHrGrant.create({ data: { userId: user.id, grantedById: actor.id, previousRole: "SUPPORT" } });

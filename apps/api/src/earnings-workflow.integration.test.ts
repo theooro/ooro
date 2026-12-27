@@ -17,11 +17,11 @@ async function fixture() {
     const response = await app.inject({ method, url, headers: { authorization: `Bearer ${bearer}` }, payload })
     return { status: response.statusCode, data: response.json().data, code: response.json().error?.code as string | undefined }
   }
-  return { prisma, driver, token, call, finance: await staff('FINANCE'), operations: await staff('OPERATIONS') }
+  return { prisma, driver, token, call, finance: await staff('FINANCE'), second: await staff('FINANCE'), operations: await staff('OPERATIONS') }
 }
 
 test('money moves only through staff verification, release, approval and an external reference', { skip: !enabled }, async () => {
-  const { prisma, driver, token, call, finance, operations } = await fixture()
+  const { prisma, driver, token, call, finance, second: approver, operations } = await fixture()
   const entry = await prisma.earningEntry.create({ data: { driverId: driver.id, type: 'ADJUSTMENT', amountMinor: 5_000_00n } })
   const earn = (action: string, who = finance) => call(who, 'POST', `/api/admin/earnings/${entry.id}/${action}`)
 
@@ -30,8 +30,8 @@ test('money moves only through staff verification, release, approval and an exte
   assert.equal((await earn('verify')).data.status, 'VERIFIED')
   assert.equal((await call(token, 'GET', '/api/wallet')).data.availableBalanceMinor, '0')
   assert.equal((await call(token, 'GET', '/api/wallet')).data.pendingBalanceMinor, '500000')
-  assert.equal((await earn('release')).data.status, 'AVAILABLE')
-  assert.equal((await earn('release')).data.status, 'AVAILABLE', 'a repeat changes nothing')
+  assert.equal((await earn('release', approver)).data.status, 'AVAILABLE')
+  assert.equal((await earn('release', approver)).data.status, 'AVAILABLE', 'a repeat changes nothing')
 
   assert.equal((await call(token, 'POST', '/api/payout-methods', { type: 'UPI', value: 'not a upi id' })).status, 422)
   const method = (await call(token, 'POST', '/api/payout-methods', { type: 'UPI', value: 'synthetic.driver@okbank' })).data
@@ -45,7 +45,7 @@ test('money moves only through staff verification, release, approval and an exte
 
   const created = await request()
   assert.equal(created.data.status, 'REQUESTED')
-  const move = (id: string, to: string, extra: object = {}) => call(finance, 'POST', `/api/admin/payouts/${id}/transition`, { to, ...extra })
+  const move = (id: string, to: string, extra: object = {}) => call(to === 'PROCESSING' ? approver : finance, 'POST', `/api/admin/payouts/${id}/transition`, { to, ...extra })
   assert.equal((await move(created.data.id, 'COMPLETED', { reference: 'UTR-1' })).status, 409, 'no skipping review')
   assert.equal((await move(created.data.id, 'UNDER_REVIEW', { reference: 'NOTE-1' })).status, 200)
   assert.equal((await move(created.data.id, 'UNDER_REVIEW', { reference: 'NOTE-1' })).status, 200, 'a repeated step succeeds')
@@ -74,10 +74,10 @@ test('money moves only through staff verification, release, approval and an exte
   assert.ok(await prisma.auditLog.count({ where: { entityId: created.data.id } }) >= 4)
 })
 
-test('one ride can never hold two earnings', { skip: !enabled }, async () => {
+test('one source of pay is recorded once', { skip: !enabled }, async () => {
   const { prisma, driver } = await fixture()
   const ride = await prisma.ride.create({ data: { driverId: driver.id, provider: 'OORO_NATIVE', source: 'SYNTHETIC', state: 'COMPLETED' } })
-  const add = () => prisma.earningEntry.create({ data: { driverId: driver.id, rideId: ride.id, type: 'AD_EARNING', amountMinor: 1n } })
+  const add = () => prisma.earningEntry.create({ data: { driverId: driver.id, rideId: ride.id, type: 'BASE_COMPENSATION', amountMinor: 1n, sourceKey: `ride:${ride.id}:BASE_COMPENSATION` } })
   await add()
   await assert.rejects(add(), /Unique/)
 })

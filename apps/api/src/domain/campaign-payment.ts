@@ -75,15 +75,22 @@ export async function recordOfflinePayment(tx: Prisma.TransactionClient, input: 
 }
 
 /** Records money returned outside the platform. Off until a refund policy is approved. */
-export async function recordRefund(tx: Prisma.TransactionClient, input: Entry) {
+/** Every rule a refund must meet, checked when it is asked for and again when it is approved. */
+export async function checkRefund(tx: Prisma.TransactionClient, input: Entry) {
   if (process.env.OORO_CAMPAIGN_REFUNDS_ENABLED !== 'true') throw new CampaignPaymentError('REFUNDS_DISABLED', 'Refunds are not enabled.')
   const reference = normalize(input.reference)
   const { campaign, paidPaise, refundedPaise } = await open(tx, input)
-  if (await repeated(tx, 'REFUND', reference, input)) return { alreadyRecorded: true }
+  if (await repeated(tx, 'REFUND', reference, input)) return { reference, held: BigInt(0), repeated: true }
   if (!input.note?.trim()) throw new CampaignPaymentError('INVALID_PAYMENT', 'Say why the money is returned.')
   if (![...CLOSED, 'STOPPED'].includes(campaign.status)) throw new CampaignPaymentError('CAMPAIGN_STILL_OPEN', 'Stop or cancel the campaign before refunding it.')
   const held = paidPaise - refundedPaise
   if (BigInt(input.amountPaise) > held) throw new CampaignPaymentError('REFUND_TOO_LARGE', 'This is more than was received.')
+  return { reference, held, repeated: false }
+}
+
+export async function recordRefund(tx: Prisma.TransactionClient, input: Entry) {
+  const { reference, held, repeated: already } = await checkRefund(tx, input)
+  if (already) return { alreadyRecorded: true }
   await tx.campaignLedgerEntry.create({ data: { campaignId: input.campaignId, type: 'REFUND', amountPaise: BigInt(-input.amountPaise), reference, actorId: input.actorId, note: input.note } })
   if (BigInt(input.amountPaise) === held) await tx.campaign.update({ where: { id: input.campaignId }, data: { commercialFundingStatus: 'REFUNDED' } })
   await tx.auditLog.create({ data: { actorId: input.actorId, actorRole: input.actorRole, action: 'CAMPAIGN_REFUND_RECORDED', entityType: 'Campaign', entityId: input.campaignId, after: { reference, amountPaise: input.amountPaise, note: input.note } } })

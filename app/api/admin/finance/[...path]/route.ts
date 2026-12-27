@@ -3,7 +3,7 @@ import { AdminAuthError, proxyAdminRequest } from "@/lib/auth/backend-session";
 
 // The API decides who may do what and when a fresh code is needed; this only forwards.
 const MONEY_ACTIONS = /^(earnings\/[0-9a-f-]{36}\/(verify|release|reverse)|payout-methods\/[0-9a-f-]{36}\/(value|verify|reject)|payouts\/[0-9a-f-]{36}\/transition|drivers\/[0-9a-f-]{36}\/reconciliation)$/;
-const WORKSPACE = /^(summary|earnings|payouts|payout-methods|drivers|campaigns|ledger|history|accrue|compensation\/(assignments|plans(\/[0-9a-f-]{36}\/approve)?))$/;
+const WORKSPACE = /^(summary|earnings|payouts|payout-methods|drivers|campaigns|ledger|history|accrue|refunds(\/[0-9a-f-]{36}\/(approve|reject))?|compensation\/(assignments|plans)(\/[0-9a-f-]{36}\/approve)?)$/;
 
 async function handle(request: Request, { params }: { params: Promise<{ path: string[] }> }) {
   const path = (await params).path.join("/");

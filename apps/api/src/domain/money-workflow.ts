@@ -7,6 +7,7 @@
  */
 import type { Prisma } from '@prisma/client'
 import { ApiError, notFound } from '../errors.js'
+import { secondPerson } from './second-person.js'
 
 export const MONEY_ROLES = ['SUPER_ADMIN', 'FINANCE']
 type Actor = { userId: string; role: string }
@@ -33,6 +34,8 @@ export async function moveEarning(tx: Prisma.TransactionClient, id: string, step
   if (entry.status === rule.to) return entry
   if (!(rule.from as readonly string[]).includes(entry.status)) throw new ApiError('EARNING_STATE', `An earning that is ${entry.status} cannot be ${step}d`, 409)
   if (step === 'reverse' && !reason) throw new ApiError('REASON_REQUIRED', 'Say why the earning is reversed', 422)
+  if (step === 'verify') secondPerson(actor.userId, entry.createdBy)
+  if (step === 'release') secondPerson(actor.userId, entry.createdBy, entry.verifiedBy)
   // Each component is checked against what it pays for. Base and ride pay never depend on a screen.
   if (step === 'verify' && entry.rideId) {
     const ride = await tx.ride.findUnique({ where: { id: entry.rideId }, select: { state: true, driverId: true } })
@@ -44,7 +47,7 @@ export async function moveEarning(tx: Prisma.TransactionClient, id: string, step
     const session = await tx.dutySession.findUnique({ where: { id: entry.dutySessionId }, select: { driverId: true, endedAt: true } })
     if (!session?.endedAt || session.driverId !== entry.driverId) throw new ApiError('DUTY_NOT_VERIFIED', 'The duty session behind this earning does not reconcile', 409)
   }
-  const updated = await tx.earningEntry.update({ where: { id }, data: { status: rule.to, ...(step === 'release' ? { availableAt: new Date() } : {}) } })
+  const updated = await tx.earningEntry.update({ where: { id }, data: { status: rule.to, ...(step === 'verify' ? { verifiedBy: actor.userId } : {}), ...(step === 'release' ? { availableAt: new Date(), releasedBy: actor.userId } : {}) } })
   await audit(tx, actor, `EARNING_${rule.to}`, 'EarningEntry', id, { status: entry.status }, { status: rule.to, amountMinor: entry.amountMinor.toString(), reason: reason ?? null })
   return updated
 }
@@ -60,7 +63,8 @@ export async function movePayout(tx: Prisma.TransactionClient, id: string, input
   if (input.to === 'COMPLETED' && !reference) throw new ApiError('REFERENCE_REQUIRED', 'Enter the bank or UPI reference of the transfer', 422)
   if (['REJECTED', 'FAILED', 'REVERSED'].includes(input.to) && !input.reason) throw new ApiError('REASON_REQUIRED', 'Say why', 422)
   if (input.to === 'COMPLETED' && await tx.payout.findFirst({ where: { providerRef: reference, id: { not: id } }, select: { id: true } })) throw new ApiError('REFERENCE_USED', 'This transfer reference already paid another payout', 409)
-  const updated = await tx.payout.update({ where: { id }, data: { status: input.to, ...(input.to === 'COMPLETED' ? { providerRef: reference } : {}), ...(input.reason ? { failureReason: input.reason } : {}) } })
+  if (input.to === 'PROCESSING') secondPerson(actor.userId, payout.reviewedBy)
+  const updated = await tx.payout.update({ where: { id }, data: { status: input.to, ...(input.to === 'UNDER_REVIEW' ? { reviewedBy: actor.userId } : {}), ...(input.to === 'PROCESSING' ? { approvedBy: actor.userId } : {}), ...(input.to === 'COMPLETED' ? { providerRef: reference } : {}), ...(input.reason ? { failureReason: input.reason } : {}) } })
   await audit(tx, actor, `PAYOUT_${input.to}`, 'Payout', id, { status: payout.status }, { status: input.to, amountMinor: payout.amountMinor.toString(), reference: reference ?? null, reason: input.reason ?? null })
   return updated
 }

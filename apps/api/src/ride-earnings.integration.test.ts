@@ -20,7 +20,7 @@ async function rideFixture() {
   await prisma.driverConsentEvent.createMany({ data: CONSENT_PURPOSES.map(purpose => ({ driverId, purpose, action: 'GRANTED', version: CONSENT_DOCUMENTS[purpose].version, locale: 'en', contentHash: consentHash(purpose, 'en'), source: 'DRIVER_APP' })) })
   await prisma.dutySession.create({ data: { driverId, status: 'ACTIVE', startedAt: new Date() } })
   const plan = await prisma.compensationPlan.create({ data: { name: `Synthetic ${token}`, createdBy: user.id, approvedBy: user.id, approvedAt: new Date(), rules: { basePaise: 800, baseBasis: 'RIDE', minDutyMinutes: 0, maxBasePerDay: 1, ridePaise: 0, adPerMinutePaise: 100, compensateCachedPlays: false } } })
-  await prisma.driverCompensation.create({ data: { driverId, planId: plan.id, effectiveFrom: new Date(Date.now() - 86_400_000), createdBy: user.id } })
+  await prisma.driverCompensation.create({ data: { driverId, planId: plan.id, effectiveFrom: new Date(Date.now() - 86_400_000), createdBy: user.id, approvedBy: user.id, approvedAt: new Date() } })
   const campaign = await prisma.campaign.create({ data: { name: `Synthetic earnings ${token}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST' } })
   const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'main', type: 'IMAGE', status: 'APPROVED', durationSeconds: 60 } })
   await prisma.displayCampaignAssignment.create({ data: { campaignId: campaign.id, displayId: display.id } })
@@ -70,10 +70,10 @@ test('finance can verify and release the earning of a real completed ride', { sk
   await fixture.upload([fixture.proof(rideId, 60)])
   await fixture.send('RIDE_COMPLETED')
   const entry = (await fixture.earnings()).find(item => item.type === 'BASE_COMPENSATION')
-  const staff = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
-  const bearer = (await issueTokens(staff.id, 'FINANCE', undefined, { mfaVerifiedAt: new Date() })).accessToken
+  const staff = async () => { const user = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } }); return (await issueTokens(user.id, 'FINANCE', undefined, { mfaVerifiedAt: new Date() })).accessToken }
+  const bearers = { verify: await staff(), release: await staff() }
   for (const [step, status] of [['verify', 'VERIFIED'], ['release', 'AVAILABLE']] as const) {
-    const response = await app.inject({ method: 'POST', url: `/api/admin/earnings/${entry!.id}/${step}`, headers: { authorization: `Bearer ${bearer}` } })
+    const response = await app.inject({ method: 'POST', url: `/api/admin/earnings/${entry!.id}/${step}`, headers: { authorization: `Bearer ${bearers[step]}` } })
     assert.equal(response.json().data?.status, status, response.body)
   }
 })

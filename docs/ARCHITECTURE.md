@@ -316,7 +316,7 @@ For admin 5xx errors, run `node scripts/diagnose-super-admin.mjs` in both the we
 
 ### Driver pay
 
-Pay follows a `CompensationPlan` agreed with the driver: Finance drafts it, a Super Admin approves it, and it is assigned with a start date. **No rate is built in; without an assigned plan nothing accrues.**
+Pay follows a `CompensationPlan` agreed with the driver: Finance drafts it, the primary owner approves it, and an assignment with a start date takes effect only when the owner approves that too. **No rate is built in; without an assigned plan nothing accrues.**
 
 | Entry | Created when | Needs playback |
 | --- | --- | --- |
@@ -327,6 +327,18 @@ Pay follows a `CompensationPlan` agreed with the driver: Finance drafts it, a Su
 | `BONUS`, `ADJUSTMENT` | entered by Finance with a reason and a reference used once | No |
 
 Entries go `PENDING`, `VERIFIED`, `AVAILABLE`, or `REVERSED`. Payouts go `REQUESTED`, `UNDER_REVIEW`, `PROCESSING`, `COMPLETED`, or `REJECTED`, `FAILED`, `REVERSED`. OORO Control's Finance page drives every step; each change needs a fresh authenticator code. **Nothing transfers money.** "Calculate pay" accrues finished work of the last 90 days that was missed, and is safe to repeat.
+
+### Two people for money
+
+| Step | Cannot be taken by |
+| --- | --- |
+| Verify a bonus or adjustment | whoever entered it |
+| Release any earning | whoever entered or verified it |
+| Approve a payout | whoever reviewed it |
+| Approve a refund (only then it enters the ledger) | whoever asked for it |
+| Approve a compensation plan or assignment | anyone but the primary owner; the owner cannot propose one |
+
+Refused steps answer `SECOND_PERSON_REQUIRED`. Launch needs the owner and at least two Finance or Super Admin users. Financial audit rows cannot be updated or deleted through the database; a database superuser could still disable the trigger.
 
 ### Delivery authorization
 
@@ -353,7 +365,19 @@ Fixed price. `CampaignLedgerEntry` is append-only; with an agreed amount set, de
 2. Check there is no duplicate ride earning: `SELECT "rideId" FROM "EarningEntry" WHERE type = 'AD_EARNING' AND "rideId" IS NOT NULL GROUP BY 1 HAVING count(*) > 1;`
 3. Set `OORO_PAYOUT_DATA_KEY`. Keep it: losing it makes stored payout details unreadable.
 4. Run `prisma migrate deploy` (migrations `20261231090900` to `20261231091400`), then deploy the API and web together.
-5. In Finance, draft, approve and assign compensation plans. **Until then rides earn nothing**; use "Calculate pay" afterwards for work already done.
+5. Set `OORO_PRIMARY_OWNER_USER_ID`. In Finance, draft a plan, have the owner approve it, propose assignments and have the owner approve them. **Until then rides earn nothing**; use "Calculate pay" afterwards for work already done.
 6. Drivers must add payout methods again: older ones kept only a hash.
 
 Windows are backfilled for what is delivering at migration time. A queued play for a campaign already paused or removed by then will be refused.
+
+### Returning to an earlier release
+
+The migrations stay. Database triggers then protect the money, with nothing to switch on:
+
+- an earlier release records each completed ride's earning as `LEGACY_HELD`, status `HELD`, amount 0, keeping its figure in `metadata` only;
+- its payout requests fail ("payouts are suspended"), and it has no screens for any other money step;
+- rides, duty sessions, proofs and authorization windows are kept.
+
+Record payments made meanwhile: the earlier web app marks a campaign paid without writing the ledger. Keep proof pruning off, since earlier releases cannot read the rolled-up totals.
+
+After deploying this release again, run `scripts/rollback-reconcile.mts <time the earlier release started>`, check the report, then repeat with `--apply`. It rejects plays no screen was authorized for, pays held rides and ended duty sessions from approved plans, and lists payments missing from the ledger.

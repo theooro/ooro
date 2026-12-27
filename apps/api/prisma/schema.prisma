@@ -1260,6 +1260,9 @@ model EarningEntry {
   planId            String?          @db.Uuid
   sourceKey         String?          @unique
   workedAt          DateTime?
+  createdBy         String?          @db.Uuid
+  verifiedBy        String?          @db.Uuid
+  releasedBy        String?          @db.Uuid
   createdAt         DateTime         @default(now())
   driver            Driver           @relation(fields: [driverId], references: [id])
   ride              Ride?            @relation(fields: [rideId], references: [id])
@@ -1293,6 +1296,8 @@ model Payout {
   providerRef    String?
   idempotencyKey String       @unique
   failureReason  String?
+  reviewedBy     String?      @db.Uuid
+  approvedBy     String?      @db.Uuid
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
   driver         Driver       @relation(fields: [driverId], references: [id])
@@ -2517,6 +2522,8 @@ model DriverCompensation {
   effectiveUntil DateTime?
   createdBy      String    @db.Uuid
   createdAt      DateTime  @default(now())
+  approvedBy     String?   @db.Uuid
+  approvedAt     DateTime?
 
   @@index([driverId, effectiveFrom])
 }
@@ -2542,4 +2549,19 @@ model ProofRollup {
 // md5 of each removed proofId, so a resend is recognised.
 model ArchivedProofKey {
   key String @id @db.Uuid
+}
+
+model RefundRequest {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  campaignId  String    @db.Uuid
+  amountPaise BigInt
+  reference   String
+  note        String
+  status      String    @default("PENDING")
+  requestedBy String    @db.Uuid
+  createdAt   DateTime  @default(now())
+  decidedBy   String?   @db.Uuid
+  decidedAt   DateTime?
+
+  @@index([status, createdAt])
 }

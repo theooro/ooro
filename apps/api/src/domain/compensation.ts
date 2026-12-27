@@ -12,6 +12,8 @@
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { ApiError, notFound } from '../errors.js'
+import { isPrimaryOwner, ownerOnly } from './account-owner.js'
+import { secondPerson } from './second-person.js'
 
 type Tx = Prisma.TransactionClient
 type Actor = { userId: string; role: string }
@@ -26,41 +28,62 @@ export type PlanRules = z.infer<typeof planRules>
 const audit = (tx: Tx, actor: Actor, action: string, entityType: string, entityId: string, after: Prisma.InputJsonValue) =>
   tx.auditLog.create({ data: { actorId: actor.userId, actorRole: actor.role, action, entityType, entityId, after } })
 
+const ownerApproves = (actor: Actor) => { if (actor.role !== 'SUPER_ADMIN' || !isPrimaryOwner(actor.userId)) throw ownerOnly() }
+// The owner approves, so the owner cannot also be the one who proposes.
+const notTheOwner = (actor: Actor) => { if (isPrimaryOwner(actor.userId)) throw new ApiError('SECOND_PERSON_REQUIRED', 'You approve pay changes, so someone else must propose them', 403) }
+
 export async function createPlan(tx: Tx, input: { name: string; rules: PlanRules }, actor: Actor) {
+  notTheOwner(actor)
   const plan = await tx.compensationPlan.create({ data: { name: input.name, rules: planRules.parse(input.rules), createdBy: actor.userId } })
   await audit(tx, actor, 'COMPENSATION_PLAN_DRAFTED', 'CompensationPlan', plan.id, plan.rules as Prisma.InputJsonValue)
   return plan
 }
 
 export async function approvePlan(tx: Tx, planId: string, actor: Actor) {
-  if (actor.role !== 'SUPER_ADMIN') throw new ApiError('FORBIDDEN', 'Only a Super Admin can approve pay rates', 403)
+  ownerApproves(actor)
   const plan = await tx.compensationPlan.findUnique({ where: { id: planId } })
   if (!plan) throw notFound('Plan not found')
   if (plan.approvedAt) return plan
+  secondPerson(actor.userId, plan.createdBy)
   const approved = await tx.compensationPlan.update({ where: { id: planId }, data: { approvedBy: actor.userId, approvedAt: new Date() } })
   await audit(tx, actor, 'COMPENSATION_PLAN_APPROVED', 'CompensationPlan', planId, plan.rules as Prisma.InputJsonValue)
   return approved
 }
 
-/** One plan is in force for a driver at a time; assigning another closes the earlier one. */
-export async function assignPlan(tx: Tx, input: { planId: string; driverId: string; effectiveFrom: Date }, actor: Actor) {
+/** A change to what a driver is paid: proposed here, in force only once the owner approves it. */
+export async function proposeAssignment(tx: Tx, input: { planId: string; driverId: string; effectiveFrom: Date }, actor: Actor) {
+  notTheOwner(actor)
   await lockDriver(tx, input.driverId)
   const plan = await tx.compensationPlan.findUnique({ where: { id: input.planId } })
   if (!plan?.approvedAt) throw new ApiError('PLAN_NOT_APPROVED', 'Only an approved plan can be assigned', 409)
   if (!await tx.driver.findUnique({ where: { id: input.driverId }, select: { id: true } })) throw notFound('Driver not found')
-  const later = await tx.driverCompensation.findFirst({ where: { driverId: input.driverId, effectiveFrom: { gte: input.effectiveFrom } } })
-  if (later) throw new ApiError('PLAN_OVERLAP', 'A plan already starts on or after that date', 409)
-  await tx.driverCompensation.updateMany({ where: { driverId: input.driverId, OR: [{ effectiveUntil: null }, { effectiveUntil: { gt: input.effectiveFrom } }] }, data: { effectiveUntil: input.effectiveFrom } })
   const assignment = await tx.driverCompensation.create({ data: { ...input, createdBy: actor.userId } })
-  await audit(tx, actor, 'COMPENSATION_ASSIGNED', 'Driver', input.driverId, { planId: input.planId, effectiveFrom: input.effectiveFrom.toISOString() })
+  await audit(tx, actor, 'COMPENSATION_PROPOSED', 'DriverCompensation', assignment.id, { driverId: input.driverId, planId: input.planId, effectiveFrom: input.effectiveFrom.toISOString() })
   return assignment
+}
+
+/** One plan is in force for a driver at a time; approving another closes the earlier one. */
+export async function approveAssignment(tx: Tx, id: string, actor: Actor) {
+  ownerApproves(actor)
+  const assignment = await tx.driverCompensation.findUnique({ where: { id } })
+  if (!assignment) throw notFound('Assignment not found')
+  await lockDriver(tx, assignment.driverId)
+  const current = await tx.driverCompensation.findUniqueOrThrow({ where: { id } })
+  if (current.approvedAt) return current
+  secondPerson(actor.userId, current.createdBy)
+  const approved = { driverId: current.driverId, approvedAt: { not: null } }
+  if (await tx.driverCompensation.findFirst({ where: { ...approved, effectiveFrom: { gte: current.effectiveFrom } } })) throw new ApiError('PLAN_OVERLAP', 'A plan already starts on or after that date', 409)
+  await tx.driverCompensation.updateMany({ where: { ...approved, OR: [{ effectiveUntil: null }, { effectiveUntil: { gt: current.effectiveFrom } }] }, data: { effectiveUntil: current.effectiveFrom } })
+  const updated = await tx.driverCompensation.update({ where: { id }, data: { approvedBy: actor.userId, approvedAt: new Date() } })
+  await audit(tx, actor, 'COMPENSATION_APPROVED', 'DriverCompensation', id, { driverId: current.driverId, planId: current.planId, proposedBy: current.createdBy })
+  return updated
 }
 
 // The same lock ride events take, so accrual cannot race a completing ride.
 const lockDriver = (tx: Tx, driverId: string) => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${driverId}))`
 
 async function planAt(tx: Tx, driverId: string, at: Date) {
-  const assignment = await tx.driverCompensation.findFirst({ where: { driverId, effectiveFrom: { lte: at }, OR: [{ effectiveUntil: null }, { effectiveUntil: { gt: at } }] } })
+  const assignment = await tx.driverCompensation.findFirst({ where: { driverId, approvedAt: { not: null }, effectiveFrom: { lte: at }, OR: [{ effectiveUntil: null }, { effectiveUntil: { gt: at } }] } })
   if (!assignment) return null
   const plan = await tx.compensationPlan.findUnique({ where: { id: assignment.planId } })
   return plan?.approvedAt ? { id: plan.id, rules: planRules.parse(plan.rules) } : null
@@ -125,7 +148,7 @@ export async function addManualEarning(tx: Tx, input: { driverId: string; type: 
     throw new ApiError('REFERENCE_USED', 'This reference is already used', 409)
   }
   if (!await tx.driver.findUnique({ where: { id: input.driverId }, select: { id: true } })) throw notFound('Driver not found')
-  const entry = await tx.earningEntry.create({ data: { driverId: input.driverId, type: input.type, amountMinor: BigInt(input.amountPaise), status: 'PENDING', sourceKey, metadata: { reason: input.reason, enteredBy: actor.userId } } })
+  const entry = await tx.earningEntry.create({ data: { driverId: input.driverId, type: input.type, amountMinor: BigInt(input.amountPaise), status: 'PENDING', sourceKey, createdBy: actor.userId, metadata: { reason: input.reason, enteredBy: actor.userId } } })
   await audit(tx, actor, `EARNING_${input.type}_ENTERED`, 'EarningEntry', entry.id, { driverId: input.driverId, amountPaise: input.amountPaise, reason: input.reason, reference: input.reference })
   return entry
 }

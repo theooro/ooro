@@ -19,7 +19,6 @@ test('alerts are raised once, separated by audience, updated, resolved and marke
   t.after(async () => {
     await db.displayCampaignAssignment.deleteMany({ where: { campaignId: campaign.id } })
     await db.display.delete({ where: { id: display.id } })
-    await db.auditLog.deleteMany({ where: { entityId: campaign.id } })
     await db.campaign.delete({ where: { id: campaign.id } })
     await db.$disconnect()
   })

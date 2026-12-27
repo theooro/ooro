@@ -3,7 +3,7 @@ import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { prisma } from './prisma.js'
-import { accrueDuty, accrueRide, assignPlan, approvePlan, createPlan } from './domain/compensation.js'
+import { accrueDuty, accrueRide, approveAssignment, approvePlan, createPlan, proposeAssignment } from './domain/compensation.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
 const rules = { basePaise: 300_00, baseBasis: 'DUTY_SESSION' as const, minDutyMinutes: 60, maxBasePerDay: 1, ridePaise: 20_00, adPerMinutePaise: 1_00, compensateCachedPlays: true }
@@ -13,11 +13,15 @@ async function fixture(plan: Partial<typeof rules> | null = {}) {
   const admin = await prisma.user.create({ data: { role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const driver = await prisma.driver.create({ data: { user: { create: { role: 'DRIVER', accountStatus: 'ACTIVE' } } } })
   const actor = { userId: admin.id, role: 'SUPER_ADMIN' }
+  const boss = await prisma.user.create({ data: { role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
+  process.env.OORO_PRIMARY_OWNER_USER_ID = boss.id
+  const owner = { userId: boss.id, role: 'SUPER_ADMIN' }
   let planId = ''
   if (plan) {
     planId = (await run(tx => createPlan(tx, { name: `Synthetic ${randomUUID()}`, rules: { ...rules, ...plan } }, actor))).id
-    await run(tx => approvePlan(tx, planId, actor))
-    await run(tx => assignPlan(tx, { planId, driverId: driver.id, effectiveFrom: new Date(Date.now() - 86_400_000) }, actor))
+    await run(tx => approvePlan(tx, planId, owner))
+    const assignment = await run(tx => proposeAssignment(tx, { planId, driverId: driver.id, effectiveFrom: new Date(Date.now() - 86_400_000) }, actor))
+    await run(tx => approveAssignment(tx, assignment.id, owner))
   }
   const duty = (minutes: number, endedMinutesAgo = 0) => prisma.dutySession.create({ data: { driverId: driver.id, status: 'ENDED', startedAt: new Date(Date.now() - (minutes + endedMinutesAgo) * 60_000), endedAt: new Date(Date.now() - endedMinutesAgo * 60_000) } })
   const ride = () => prisma.ride.create({ data: { driverId: driver.id, provider: 'OORO_NATIVE', source: 'SYNTHETIC', state: 'COMPLETED', completedAt: new Date() } })
@@ -65,9 +69,9 @@ test('short sessions earn no base, and one day earns it only as often as the pla
   assert.deepEqual(await f.earned(), ['BASE_COMPENSATION:30000'])
 })
 
-test('a plan must be approved by a Super Admin before it can be assigned', { skip: !enabled }, async () => {
+test('a plan must be approved by the owner before it can be assigned', { skip: !enabled }, async () => {
   const f = await fixture(null)
   const plan = await run(tx => createPlan(tx, { name: `Draft ${randomUUID()}`, rules }, { userId: f.actor.userId, role: 'FINANCE' }))
-  await assert.rejects(run(tx => assignPlan(tx, { planId: plan.id, driverId: f.driver.id, effectiveFrom: new Date() }, f.actor)), /approved/)
-  await assert.rejects(run(tx => approvePlan(tx, plan.id, { userId: f.actor.userId, role: 'FINANCE' })), /Super Admin/)
+  await assert.rejects(run(tx => proposeAssignment(tx, { planId: plan.id, driverId: f.driver.id, effectiveFrom: new Date() }, f.actor)), /approved/)
+  await assert.rejects(run(tx => approvePlan(tx, plan.id, f.actor)), /owner/i)
 })

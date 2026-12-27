@@ -236,7 +236,7 @@ const routine = [
   'POST /api/admin/partners/submissions/:submissionId/review', 'POST /api/admin/partners/submissions/:submissionId/link-campaign', 'POST /api/admin/partners/webhooks/deliver-due',
 ]
 const sensitive = [
-  'POST /api/admin/finance/compensation/plans', 'POST /api/admin/finance/compensation/plans/:id/approve', 'POST /api/admin/finance/compensation/assignments', 'POST /api/admin/finance/accrue', 'POST /api/admin/finance/earnings', 'POST /api/admin/finance/campaigns/:campaignId/payment',
+  'POST /api/admin/finance/compensation/plans', 'POST /api/admin/finance/compensation/plans/:id/approve', 'POST /api/admin/finance/compensation/assignments', 'POST /api/admin/finance/accrue', 'POST /api/admin/finance/refunds/:id/:decision', 'POST /api/admin/finance/compensation/assignments/:id/approve', 'POST /api/admin/finance/earnings', 'POST /api/admin/finance/campaigns/:campaignId/payment',
   'PATCH /api/admin/users/:id', 'DELETE /api/admin/users/:id', 'POST /api/admin/users/:id/deactivate', 'POST /api/admin/users/:id/restore', 'POST /api/admin/users/:id/purge', 'POST /api/admin/users/:id/password-reset', 'POST /api/admin/users/:id/mfa-reset', 'POST /api/admin/users/:id/revoke-sessions', 'POST /api/admin/users/invitations', 'POST /api/admin/users/invitations/:id/revoke',
   'POST /api/admin/hiring/hr-access/:userId', 'DELETE /api/admin/hiring/hr-access/:userId', 'DELETE /api/hr/applications/:id',
   'POST /api/admin/displays', 'DELETE /api/admin/displays/:displayId', 'PATCH /api/admin/displays/:displayId/assignment', 'POST /api/admin/displays/:displayId/unpair',
