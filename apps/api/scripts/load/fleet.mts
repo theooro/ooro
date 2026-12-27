@@ -103,7 +103,8 @@ export async function points(driver: Driver, size: number) {
 
 // ---------------------------------------------------------------- the running fleet
 async function every(periodMs: number, running: () => boolean, task: () => Promise<unknown>) {
-  await sleep(Math.random() * periodMs)
+  const first = Date.now() + Math.random() * periodMs
+  while (running() && Date.now() < first) await sleep(Math.min(500, first - Date.now()))
   while (running()) {
     const started = Date.now()
     await task()

@@ -50,7 +50,7 @@ export async function movePayout(tx: Prisma.TransactionClient, id: string, input
   if (!payout) throw notFound('Payout not found')
   const reference = input.reference?.trim().toUpperCase() || undefined
   // Repeating a step that already happened is a success, unless it names a different transfer.
-  if (payout.status === input.to && (!reference || reference === payout.providerRef)) return payout
+  if (payout.status === input.to && (input.to !== 'COMPLETED' || !reference || reference === payout.providerRef)) return payout
   if (!PAYOUT_STEPS[input.to]?.includes(payout.status)) throw new ApiError('PAYOUT_STATE', `A payout that is ${payout.status} cannot become ${input.to}`, 409)
   if (input.to === 'COMPLETED' && !reference) throw new ApiError('REFERENCE_REQUIRED', 'Enter the bank or UPI reference of the transfer', 422)
   if (['REJECTED', 'FAILED', 'REVERSED'].includes(input.to) && !input.reason) throw new ApiError('REASON_REQUIRED', 'Say why', 422)

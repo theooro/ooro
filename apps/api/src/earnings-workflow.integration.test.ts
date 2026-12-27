@@ -47,7 +47,8 @@ test('money moves only through staff verification, release, approval and an exte
   assert.equal(created.data.status, 'REQUESTED')
   const move = (id: string, to: string, extra: object = {}) => call(finance, 'POST', `/api/admin/payouts/${id}/transition`, { to, ...extra })
   assert.equal((await move(created.data.id, 'COMPLETED', { reference: 'UTR-1' })).status, 409, 'no skipping review')
-  assert.equal((await move(created.data.id, 'UNDER_REVIEW')).status, 200)
+  assert.equal((await move(created.data.id, 'UNDER_REVIEW', { reference: 'NOTE-1' })).status, 200)
+  assert.equal((await move(created.data.id, 'UNDER_REVIEW', { reference: 'NOTE-1' })).status, 200, 'a repeated step succeeds')
   assert.equal((await move(created.data.id, 'PROCESSING')).status, 200)
   assert.equal((await move(created.data.id, 'COMPLETED')).status, 422, 'paid needs the transfer reference')
   const reference = `UTR-${randomUUID()}`
