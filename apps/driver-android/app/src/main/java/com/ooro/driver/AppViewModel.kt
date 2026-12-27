@@ -60,9 +60,10 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
             val session = sessionStore.get()
             if (session != null) {
                 val refreshed = runCatching { api.refreshSession(session) }
-                if (refreshed.isSuccess) {
-                    sessionStore.save(refreshed.getOrThrow())
-                    _dashboard.value = _dashboard.value.copy(dutySession = api.currentDuty())
+                // Only the server saying the session is over signs the driver out. No network is not that.
+                if ((refreshed.exceptionOrNull() as? com.ooro.driver.network.ApiException)?.status != 401) {
+                    refreshed.onSuccess { sessionStore.save(it) }
+                    runCatching { api.currentDuty() }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = it) }
                     refreshDashboard()
                 } else {
                     sessionStore.clear()
@@ -130,7 +131,9 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
         // Stop collecting before asking the server, so a failed request cannot leave tracking running.
         context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java))
         withContext(Dispatchers.IO) { database.dutyLocations().discardUnsent(); database.locations().discardUnsent(); database.rides().discardUnsentEvents() }
+        PendingWithdrawals.add(context, sessionStore.get()?.driverId, purpose)
         runCatching { api.withdrawConsent(purpose, _consent.value?.locale ?: consentLocale()) }.onSuccess {
+            PendingWithdrawals.remove(context, sessionStore.get()?.driverId, purpose)
             _dashboard.value = _dashboard.value.copy(dutySession = null)
             refreshActivation(); refreshDashboard()
         }.onFailure { _message.value = it.message ?: "Consent could not be withdrawn. Try again." }
@@ -138,7 +141,7 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
     } }
     /** Asks for consent before Android asks for location. Offline, the server still refuses duty without it. */
     fun withConsent(then: () -> Unit) { viewModelScope.launch { val view = runCatching { api.consent(consentLocale()) }.getOrNull(); if (view != null && !view.mayProceed) { _consent.value = view; openConsent() } else then() } }
-    fun startDuty() { viewModelScope.launch { runCatching { DutySessionManager(context, com.ooro.driver.network.ApiProvider(object : SecureTokenProvider { override fun token() = sessionStore.get()?.accessToken })).start() }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = it); _message.value = null; runCatching { autoShiftChoice(api.shiftOptions())?.let { option -> api.startShift(option) } }.onFailure { failure -> _message.value = failure.message ?: "Duty started, but the screen shift did not" }; refreshShifts() }.onFailure { _message.value = it.message ?: "Unable to start duty" } } }
+    fun startDuty() { viewModelScope.launch { if (!PendingWithdrawals.flush(context, sessionStore.get()?.driverId, api)) { _message.value = "Your consent withdrawal has not reached OORO yet. Connect to the internet and try again."; return@launch }; runCatching { DutySessionManager(context, com.ooro.driver.network.ApiProvider(object : SecureTokenProvider { override fun token() = sessionStore.get()?.accessToken })).start() }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = it); _message.value = null; runCatching { autoShiftChoice(api.shiftOptions())?.let { option -> api.startShift(option) } }.onFailure { failure -> _message.value = failure.message ?: "Duty started, but the screen shift did not" }; refreshShifts() }.onFailure { _message.value = it.message ?: "Unable to start duty" } } }
     fun endDuty() { val current = _dashboard.value.dutySession ?: return; viewModelScope.launch { val shiftEnd = runCatching { endOwnShifts() }; runCatching { DutySessionManager(context, com.ooro.driver.network.ApiProvider(object : SecureTokenProvider { override fun token() = sessionStore.get()?.accessToken })).stop(current) }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = null); _message.value = shiftEnd.exceptionOrNull()?.let { "Duty ended, but the screen shift is still open. End it below." } }.onFailure { _message.value = it.message ?: "Unable to end duty" }; refreshShifts() } }
     fun showOnboarding() { if (_step.value == OnboardingStep.APPLICATION_STATUS) _step.value = OnboardingStep.KYC; _mode.value = AppMode.ONBOARDING }
     fun resetSyntheticState() {

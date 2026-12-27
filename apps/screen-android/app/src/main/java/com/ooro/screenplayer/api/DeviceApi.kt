@@ -19,7 +19,7 @@ import java.time.Instant
 
 data class DeviceCommand(val id: String, val type: String, val payload: JSONObject?, val expiresAt: Instant?)
 data class CommandResult(val commandId: String, val deviceId: String, val status: String, val receivedAt: Instant, val startedAt: Instant?, val completedAt: Instant?, val errorCode: String? = null, val errorMessage: String? = null)
-data class ProofUploadResult(val accepted: Int, val acceptedEventIds: Set<String> = emptySet())
+data class ProofUploadResult(val accepted: Int, val acceptedEventIds: Set<String> = emptySet(), val rejectedEventIds: Set<String> = emptySet())
 enum class DeviceFailureKind { DNS_ERROR, CONNECTION_REFUSED, TIMEOUT, TLS_ERROR, NETWORK_UNAVAILABLE, AUTH_EXPIRED, AUTH_INVALID, AUTH_REVOKED, DEVICE_NOT_FOUND, PAIRING_REQUIRED, EDGE_REJECTED, SERVER_UNAVAILABLE, MANIFEST_PARSE_FAILED, REQUEST_FAILED }
 
 class DeviceApiException(
@@ -234,7 +234,9 @@ internal fun parseProofUploadResult(response: String): ProofUploadResult {
             }
         }
     }.orEmpty()
-    return ProofUploadResult(accepted, ids)
+    val rejected = data.optJSONArray("rejected")
+    val refused = (0 until (rejected?.length() ?: 0)).mapNotNull { rejected!!.optJSONObject(it)?.optString("eventId")?.takeIf { id -> id.isNotBlank() && id != "null" } }.toSet()
+    return ProofUploadResult(accepted, ids, refused)
 }
 
 internal fun proofEventPayload(event: ProofOfPlay): JSONObject = JSONObject()

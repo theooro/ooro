@@ -1,5 +1,6 @@
 "use client";
 
+import { AssistedConsentWithdrawal } from "@/components/admin/assisted-consent-withdrawal";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { DriverVerification, type ReviewDocument, type ReviewVehicle } from "./driver-verification";
@@ -131,7 +132,7 @@ export function DriverRegistrationQueue({ canCreate = false, canReview = false, 
 
     {selected && <section className="rounded-xl border border-neutral-200 bg-white p-5">
       <div className="flex items-start justify-between gap-4"><div><h2 className="font-semibold">{selected.user.name || "Unnamed driver"}</h2><p className="mt-1 text-sm text-neutral-500">{selected.user.phone ?? selected.contactPhone} · {selected.user.accountStatus}</p></div><button type="button" className="text-sm underline underline-offset-4" onClick={() => setSelected(null)}>Close</button></div>
-      <DriverVerification driverId={selected.id} documents={selected.documents} vehicles={selected.vehicles} canReview={canReview} canApproveVehicles={canApproveVehicles} onChange={load} />
+      <AssistedConsentWithdrawal key={selected.id} driverId={selected.id}/><DriverVerification driverId={selected.id} documents={selected.documents} vehicles={selected.vehicles} canReview={canReview} canApproveVehicles={canApproveVehicles} onChange={load} />
     </section>}
   </div>;
 }

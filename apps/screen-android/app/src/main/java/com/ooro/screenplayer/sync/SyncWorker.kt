@@ -182,6 +182,12 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             val selectedIds = uploadRows.map { it.eventId }.toSet()
             val acknowledgement = resolveProofAcknowledgement(selectedIds, upload.acceptedEventIds)
             val acknowledgedIds = acknowledgement.acknowledged
+            // Refused for good: keep the record on the screen, out of the way of later proofs.
+            val refusedIds = upload.rejectedEventIds.intersect(selectedIds) - acknowledgedIds
+            if (refusedIds.isNotEmpty()) {
+                db.proofDao().quarantine(refusedIds.toList())
+                Log.w("OoroScreen", "proof upload refused rows=${refusedIds.size}; retained in quarantine")
+            }
             if (acknowledgedIds.isEmpty() && upload.accepted > 0) {
                 Log.w("OoroScreen", "proof upload acknowledgment missing event IDs accepted=${upload.accepted} selected=${events.size}; retaining local rows")
             }

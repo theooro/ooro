@@ -60,6 +60,23 @@ test('duty needs separate consent, withdrawal ends it, and history is kept', { s
   const send = (capturedMsAgo: number) => app.inject({ method: 'POST', url: `/api/driver/duty-sessions/${resumed.json().data.id}/locations`, headers: { ...headers, 'x-ooro-device-time': String(Date.now() - behind) }, payload: { points: [{ ...point().points[0], timestamp: new Date(Date.now() - behind - capturedMsAgo).toISOString() }] } })
   assert.equal((await send(0)).json().data.accepted, 1, 'captured just now, by the phone clock')
   assert.equal((await send(3_600_000)).json().data.accepted, 0, 'captured before consent, by the same clock')
+  // Points are acknowledged one by one, and a session that has ended still takes what was captured during it.
+  const upload = (sessionId: string, points: object[]) => app.inject({ method: 'POST', url: `/api/driver/duty-sessions/${sessionId}/locations`, headers, payload: { points } })
+  const captured = { id: randomUUID(), timestamp: new Date().toISOString(), latitude: 12.9, longitude: 77.5, accuracy: 8 }
+  const broken = { id: randomUUID(), timestamp: new Date().toISOString(), latitude: 999, longitude: 77.5, accuracy: 8 }
+  assert.equal((await post(`/api/driver/duty-sessions/${resumed.json().data.id}/stop`, { reason: 'DRIVER_ENDED', idempotencyKey: `stop-${randomUUID()}` })).statusCode, 200)
+  const late = (await upload(resumed.json().data.id, [captured, broken])).json().data
+  assert.deepEqual(late.acceptedIds, [captured.id], 'one bad record does not take the batch with it')
+  assert.deepEqual(late.rejected, [{ id: broken.id, reason: 'INVALID' }])
+  // A repeat is acknowledged again and stored once.
+  const stored = await prisma.dutyLocationEvent.count({ where: { driverId } })
+  assert.deepEqual((await upload(resumed.json().data.id, [captured])).json().data.acceptedIds, [captured.id])
+  assert.equal(await prisma.dutyLocationEvent.count({ where: { driverId } }), stored)
+  const afterwards = { ...captured, id: randomUUID(), timestamp: new Date(Date.now() + 600_000).toISOString() }
+  assert.deepEqual((await upload(resumed.json().data.id, [afterwards])).json().data.rejected, [{ id: afterwards.id, reason: 'OUTSIDE_SESSION' }])
+  // The first session ran while consent stood and ended in a withdrawal; what was captured before it is kept.
+  const earlier = { ...captured, id: randomUUID(), timestamp: new Date(session.startedAt.getTime() + 1).toISOString() }
+  assert.deepEqual((await upload(session.id, [earlier])).json().data.acceptedIds, [earlier.id])
   const history = await get('/api/driver/consent/history')
   assert.deepEqual(history.map((row: { action: string; purpose: string }) => `${row.action} ${row.purpose}`), ['GRANTED LOCATION', 'WITHDRAWN LOCATION', 'GRANTED DATA_PROCESSING', 'GRANTED LOCATION'])
   assert.equal(await prisma.auditLog.count({ where: { actorId: user.id, action: { startsWith: 'DRIVER_CONSENT_' } } }), 4)

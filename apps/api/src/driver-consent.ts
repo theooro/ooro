@@ -1,9 +1,9 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { prisma } from './prisma.js'
-import { requireAuth, response, type AuthContext } from './http.js'
-import { ApiError, forbidden } from './errors.js'
-import { CONSENT_DOCUMENTS, CONSENT_LABELS, CONSENT_LOCALES, CONSENT_PURPOSES } from './domain/consent-documents.js'
+import { requireAuth, requirePermission, response, type AuthContext } from './http.js'
+import { ApiError, forbidden, notFound } from './errors.js'
+import { CONSENT_DOCUMENTS, CONSENT_LABELS, CONSENT_LOCALES, CONSENT_PURPOSES, type ConsentLocale, type ConsentPurpose } from './domain/consent-documents.js'
 import { endDriverShifts } from './assignments.js'
 import { consentCollectable, consentHash, consentStates, lockDriver, missingConsents } from './domain/driver-consent.js'
 
@@ -15,14 +15,33 @@ function driverId(auth: AuthContext) {
   return auth.driverId
 }
 
+/** Stops tracking at once; says whether there was anything to withdraw. */
+async function withdraw(id: string, chosen: ConsentPurpose, language: ConsentLocale, auth: AuthContext, requestId: string, via: { source: 'DRIVER_APP' | 'STAFF_ASSISTED'; reason?: string }) {
+  return prisma.$transaction(async tx => {
+    await lockDriver(tx, id)
+    const latest = await tx.driverConsentEvent.findFirst({ where: { driverId: id, purpose: chosen }, orderBy: { sequence: 'desc' } })
+    // Drivers tracked on the earlier permission records can withdraw too, without ever having agreed here.
+    const legacy = await tx.driverPermissionGrant.updateMany({ where: { driverId: id, permission: chosen, granted: true, revokedAt: null }, data: { granted: false, revokedAt: new Date() } })
+    const effective = latest?.action === 'GRANTED' || (latest?.action !== 'WITHDRAWN' && legacy.count > 0)
+    if (effective) {
+      const agreed = latest ?? { version: CONSENT_DOCUMENTS[chosen].version, locale: language, contentHash: consentHash(chosen, language) }
+      const event = await tx.driverConsentEvent.create({ data: { driverId: id, purpose: chosen, version: agreed.version, locale: agreed.locale, contentHash: agreed.contentHash, action: 'WITHDRAWN', source: via.source } })
+      await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_CONSENT_WITHDRAWN', entityType: 'DriverConsentEvent', entityId: event.id, after: { purpose: chosen, version: agreed.version, driverId: id, ...via }, requestId } })
+    }
+    await tx.dutySession.updateMany({ where: { driverId: id, status: 'ACTIVE' }, data: { status: 'ENDED', endedAt: new Date(), endReason: 'CONSENT_WITHDRAWN' } })
+    await endDriverShifts(tx, id, { userId: auth.userId, role: auth.role }, requestId)
+    return effective
+  })
+}
+
 async function view(id: string, language: z.infer<typeof locale>) {
-  const [states, blocking] = await Promise.all([consentStates(prisma, id), missingConsents(prisma, id)])
+  const [states, blocking, grants] = await Promise.all([consentStates(prisma, id), missingConsents(prisma, id), prisma.driverPermissionGrant.findMany({ where: { driverId: id, granted: true, revokedAt: null }, select: { permission: true } })])
   return {
     locale: language,
     labels: CONSENT_LABELS[language],
     items: states.map(row => {
       const document = CONSENT_DOCUMENTS[row.purpose]
-      return { ...row, version: document.version, draft: document.status === 'DRAFT', collectable: consentCollectable(row.purpose), blocksDuty: blocking.includes(row.purpose), ...document.text[language], contentHash: consentHash(row.purpose, language) }
+      return { ...row, version: document.version, draft: document.status === 'DRAFT', collectable: consentCollectable(row.purpose), blocksDuty: blocking.includes(row.purpose), canWithdraw: row.state === 'GRANTED' || (row.state !== 'WITHDRAWN' && grants.some(grant => grant.permission === row.purpose)), ...document.text[language], contentHash: consentHash(row.purpose, language) }
     }),
   }
 }
@@ -62,19 +81,20 @@ export function registerDriverConsent(app: FastifyInstance) {
     const auth = await requireAuth(request)
     const id = driverId(auth)
     const input = z.object({ purpose, locale: locale.default('en') }).strict().parse(request.body)
-    await prisma.$transaction(async tx => {
-      await lockDriver(tx, id)
-      const latest = await tx.driverConsentEvent.findFirst({ where: { driverId: id, purpose: input.purpose }, orderBy: { sequence: 'desc' } })
-      // Drivers tracked on the earlier permission records can withdraw too, without ever having agreed here.
-      const legacy = await tx.driverPermissionGrant.updateMany({ where: { driverId: id, permission: input.purpose, granted: true, revokedAt: null }, data: { granted: false, revokedAt: new Date() } })
-      if (latest?.action === 'GRANTED' || (latest?.action !== 'WITHDRAWN' && legacy.count)) {
-        const agreed = latest ?? { version: CONSENT_DOCUMENTS[input.purpose].version, locale: input.locale, contentHash: consentHash(input.purpose, input.locale) }
-        const event = await tx.driverConsentEvent.create({ data: { driverId: id, purpose: input.purpose, version: agreed.version, locale: agreed.locale, contentHash: agreed.contentHash, action: 'WITHDRAWN', source: 'DRIVER_APP' } })
-        await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_CONSENT_WITHDRAWN', entityType: 'DriverConsentEvent', entityId: event.id, after: { purpose: input.purpose, version: agreed.version }, requestId: request.id } })
-      }
-      await tx.dutySession.updateMany({ where: { driverId: id, status: 'ACTIVE' }, data: { status: 'ENDED', endedAt: new Date(), endReason: 'CONSENT_WITHDRAWN' } })
-      await endDriverShifts(tx, id, { userId: auth.userId, role: auth.role }, request.id)
-    })
+    await withdraw(id, input.purpose, input.locale, auth, request.id, { source: 'DRIVER_APP' })
     return reply.send(response(request, await view(id, input.locale)))
   })
+
+  // For a driver who asks Operations because they cannot do it in the app. There is no staff route to give consent.
+  app.post('/api/admin/drivers/:driverId/consent/withdraw', async (request, reply) => {
+    const auth = await requirePermission(request, 'operations:write')
+    const id = z.string().uuid().parse((request.params as { driverId: string }).driverId)
+    const input = z.object({ purpose, reason: z.string().trim().min(10).max(500) }).strict().parse(request.body)
+    const driver = await prisma.driver.findUnique({ where: { id }, select: { preferredLanguage: true } })
+    if (!driver) throw notFound('Driver not found')
+    const language = locale.catch('en').parse(driver.preferredLanguage)
+    const withdrawn = await withdraw(id, input.purpose, language, auth, request.id, { source: 'STAFF_ASSISTED', reason: input.reason })
+    return reply.send(response(request, { withdrawn }))
+  })
+
 }

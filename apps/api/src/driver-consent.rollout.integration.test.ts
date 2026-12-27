@@ -43,6 +43,9 @@ test('a driver tracked on the earlier permissions can withdraw', { skip: !enable
   try {
     process.env.NODE_ENV = 'production'
     assert.ok(await trackingConsentedSince(prisma, person.id))
+    const offered = (await person.get('/api/driver/consent?locale=en')).json().data
+    assert.ok(offered.items.every((item: { canWithdraw: boolean }) => item.canWithdraw), 'a legacy-permission driver is offered the withdrawal')
+    assert.match(offered.labels.withdrawEffect, /cannot start duty/)
     assert.equal((await person.post('/api/driver/consent/withdraw', { purpose: 'LOCATION' })).statusCode, 200)
     assert.equal(await trackingConsentedSince(prisma, person.id), null)
     assert.deepEqual(await missingConsents(prisma, person.id), ['LOCATION'])
@@ -88,4 +91,22 @@ test('screen shifts need consent, and withdrawal ends an open one', { skip: !ena
   assert.equal(await prisma.ride.count({ where: { shiftId, completedAt: null } }), 0)
   assert.equal((await ride()).statusCode, 403)
   assert.equal((await start(null)).statusCode, 403)
+})
+
+test('operations can record a withdrawal a driver asks for, and cannot give consent', { skip: !enabled }, async () => {
+  const run = randomUUID().slice(0, 8)
+  const person = await driver(run)
+  await prisma.driverPermissionGrant.createMany({ data: ['LOCATION', 'DATA_PROCESSING'].map(permission => ({ driverId: person.id, permission, granted: true, grantedAt: new Date() })) })
+  const staff = async (role: string) => (await issueTokens((await prisma.user.create({ data: { email: `assist-${role}-${run}@example.test`, role, accountStatus: 'ACTIVE' } })).id, role, undefined, { mfaVerifiedAt: new Date() })).accessToken
+  const call = async (token: string, payload: object) => app.inject({ method: 'POST', url: `/api/admin/drivers/${person.id}/consent/withdraw`, headers: { authorization: `Bearer ${token}` }, payload })
+  const request = { purpose: 'LOCATION', reason: 'Driver asked by phone, ticket 42' }
+  assert.equal((await call(await staff('FINANCE'), request)).statusCode, 403)
+  assert.equal((await call(person.headers.authorization.slice(7), request)).statusCode, 403)
+  const operations = await staff('OPERATIONS')
+  assert.equal((await call(operations, { purpose: 'LOCATION', reason: 'no' })).statusCode, 422)
+  assert.deepEqual((await call(operations, request)).json().data, { withdrawn: true })
+  assert.deepEqual((await call(operations, request)).json().data, { withdrawn: false })
+  const event = await prisma.driverConsentEvent.findFirstOrThrow({ where: { driverId: person.id }, orderBy: { sequence: 'desc' } })
+  assert.deepEqual([event.action, event.source], ['WITHDRAWN', 'STAFF_ASSISTED'])
+  assert.equal(await prisma.auditLog.count({ where: { entityId: event.id, actorRole: 'OPERATIONS' } }), 1)
 })

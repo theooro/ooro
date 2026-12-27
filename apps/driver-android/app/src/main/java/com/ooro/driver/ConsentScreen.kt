@@ -48,9 +48,11 @@ fun ConsentScreen(vm: DriverAppViewModel, onDone: () -> Unit) {
                     Text(item.body, Modifier.padding(top = 8.dp), lineHeight = 22.sp)
                     val state = when (item.state) { "GRANTED" -> current.labels.granted; "WITHDRAWN" -> current.labels.withdrawn; "OUTDATED" -> current.labels.outdated; else -> current.labels.missing }
                     Text("v${item.version} · $state" + (item.changedAt?.let { " · " + consentDate.format(it.atZone(ZoneId.systemDefault())) } ?: ""), Modifier.padding(top = 10.dp), color = Color.Gray, fontSize = 12.sp)
-                    if (item.state == "GRANTED") OutlinedButton({ withdrawing = item.purpose }, Modifier.fillMaxWidth().padding(top = 10.dp)) { Text(current.labels.withdraw) }
+                    if (item.state == "GRANTED") Unit
                     else if (item.collectable) Button({ vm.grantConsent(item) }, Modifier.fillMaxWidth().padding(top = 10.dp)) { Text(current.labels.agree) }
                     else Text(current.labels.unavailable, Modifier.padding(top = 10.dp), color = Color(0xFF9B2020))
+                    // Also offered to drivers tracked on the earlier permissions, who never agreed on this screen.
+                    if (item.state == "GRANTED" || item.canWithdraw) OutlinedButton({ withdrawing = item.purpose }, Modifier.fillMaxWidth().padding(top = 10.dp)) { Text(current.labels.withdraw) }
                 }
             }
         }
@@ -71,7 +73,7 @@ fun ConsentScreen(vm: DriverAppViewModel, onDone: () -> Unit) {
         AlertDialog(
             onDismissRequest = { withdrawing = null },
             title = { Text(view?.labels?.withdraw.orEmpty()) },
-            text = { Text(view?.items?.firstOrNull { it.purpose == purpose }?.body.orEmpty()) },
+            text = { Text(view?.labels?.withdrawEffect?.ifBlank { null } ?: view?.items?.firstOrNull { it.purpose == purpose }?.body.orEmpty()) },
             confirmButton = { TextButton({ vm.withdrawConsent(purpose); withdrawing = null }) { Text(view?.labels?.withdraw.orEmpty()) } },
             dismissButton = { TextButton({ withdrawing = null }) { Text(stringResource(R.string.consent_close)) } },
         )

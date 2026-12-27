@@ -59,6 +59,16 @@ export async function keepPointsSince(db: Prisma.TransactionClient, driverId: st
   return new Date(Math.max(0, ...granted.map(row => +row.changedAt!)))
 }
 
+/** Whether consent allowed collecting at a past moment, from the history, so earlier captures survive later changes. */
+export async function captureAllowed(db: Prisma.TransactionClient, driverId: string) {
+  const events = await db.driverConsentEvent.findMany({ where: { driverId }, orderBy: { sequence: 'asc' }, select: { purpose: true, action: true, createdAt: true } })
+  return (at: Date) => CONSENT_PURPOSES.every(purpose => {
+    const latest = events.filter(event => event.purpose === purpose && event.createdAt <= at).at(-1)
+    // Nothing recorded yet counts only while consent was not mandatory: the earlier permission rule applied.
+    return latest ? latest.action === 'GRANTED' : !consentEnforced(process.env.NODE_ENV, at)
+  })
+}
+
 /**
  * Point times come from the phone and consent times from the server. The app sends its clock with each
  * request, so a cutoff can be moved onto that clock before the two are compared. Without the header

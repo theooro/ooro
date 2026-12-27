@@ -67,7 +67,11 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             api.report(credentials, target.id, "ASSIGNED", "$id:assigned")
             if (retryingLocalFailure) dao.put(InstallStateEntity(target.id, "ASSIGNED", localPath = existing?.localPath))
         }
-        if (existing?.state == "HEALTHY") return
+        if (existing?.state == "HEALTHY") {
+            // An earlier version marked this healthy before the server had accepted the report.
+            if (target.state == "HEALTH_CHECK" && installedPackageMatches(applicationContext, target.release)) api.report(credentials, target.id, "HEALTHY", "$id:healthy-confirmed", healthyReport(target))
+            return
+        }
         if (existing?.state in setOf("USER_APPROVAL_REQUIRED", "PENDING_USER_ACTION")) {
             runCatching {
                 api.report(credentials, target.id, "PENDING_USER_ACTION", "$id:pending-user-action", JSONObject().put("installerStatus", "PENDING_USER_ACTION").put("installerMessage", existing?.error ?: "User action is required to complete installation"))
@@ -117,8 +121,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         if (existing == null && installedPackageMatches(applicationContext, target.release)) {
             dao.put(InstallStateEntity(target.id, "HEALTH_CHECK"))
             api.report(credentials, target.id, "HEALTH_CHECK", "$id:already-compliant", JSONObject().put("healthStatus", "HEALTHY").put("installedVersionCode", target.release.versionCode).put("installedCertificateSha256", installedPackageCertificateSha256(applicationContext, target.release.packageName)).put("installerStatus", "ALREADY_COMPLIANT"))
+            api.report(credentials, target.id, "HEALTHY", "$id:already-healthy", healthyReport(target))
             dao.put(InstallStateEntity(target.id, "HEALTHY"))
-            api.report(credentials, target.id, "HEALTHY", "$id:already-healthy", JSONObject().put("healthStatus", "HEALTHY").put("installedVersionCode", target.release.versionCode).put("installerStatus", "ALREADY_COMPLIANT"))
             return
         }
         if (existing?.state in setOf("INSTALLED", "INSTALLED_CONFIRMED", "HEALTH_CHECK")) {
@@ -144,7 +148,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
                 val free = StatFs(applicationContext.filesDir.absolutePath).availableBytes
                 if (free < target.release.sizeBytes * 2) error("INSUFFICIENT_STORAGE")
-                api.download(credentials, target.release.id, apk, target.release.sizeBytes); dao.put(InstallStateEntity(target.id, "STAGED", localPath = apk.absolutePath)); api.report(credentials, target.id, "DOWNLOADED", "$id:downloaded", JSONObject().put("bytesDownloaded", apk.length()))
+                api.download(credentials, target.release.id, apk, target.release.sizeBytes); api.report(credentials, target.id, "DOWNLOADED", "$id:downloaded", JSONObject().put("bytesDownloaded", if (apk.exists()) apk.length() else stagedApk.length())); dao.put(InstallStateEntity(target.id, "STAGED", localPath = apk.absolutePath))
 
             }
             val candidate = existing?.localPath?.let(::File)?.takeIf { it.exists() } ?: stagedApk
@@ -157,6 +161,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             dao.put(InstallStateEntity(target.id, "VERIFIED", localPath = apk.absolutePath)); api.report(credentials, target.id, "VERIFIED", "$id:verified", JSONObject().put("checksumVerified", true).put("packageVerified", true).put("versionVerified", true).put("signingIdentityVerified", true))
             val sessionId = ApkInstaller(applicationContext, db).install(target.id, apk, target.release); api.report(credentials, target.id, "INSTALLING", "$id:installing", JSONObject().put("installerSessionId", sessionId.toString()))
         } catch (error: Throwable) {
+            // A dropped connection is not an installation failure: keep the partial download and try again later.
+            if (isTransient(error)) return
             if (stagedApk.exists()) stagedApk.delete()
             if (isCredentialTerminal(error)) {
                 store.clear()
@@ -168,7 +174,11 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             runCatching { api.report(credentials, target.id, "FAILED", "$id:failed", JSONObject().put("errorCode", code).put("errorMessage", error.message ?: "Installation failed").put("installerStatus", code)) }.onFailure { reportError -> if (isCredentialTerminal(reportError)) store.clear() }
         }
     }
+
+    private fun healthyReport(target: com.ooro.deviceagent.model.DeploymentTarget) = JSONObject().put("healthStatus", "HEALTHY").put("installedVersionCode", target.release.versionCode).put("installedCertificateSha256", installedPackageCertificateSha256(applicationContext, target.release.packageName)).put("installerStatus", "ALREADY_COMPLIANT")
 }
+
+internal fun isTransient(error: Throwable): Boolean = error is com.ooro.deviceagent.network.TransportException || error.message.orEmpty().let { it.startsWith("API_5") || it.startsWith("API_429") }
 
 internal fun isCredentialTerminal(error: Throwable): Boolean {
     return error.message?.uppercase()?.contains("API_401") == true
