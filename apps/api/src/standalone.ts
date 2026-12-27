@@ -6,7 +6,9 @@ import { prisma } from './prisma.js'
 import { runPublishJobs } from './domain/campaign-publish-job.js'
 import { sweepNotifications } from './domain/notifications.js'
 
-const address = await app.listen({ port: config.port, host: '0.0.0.0' })
+// Node queues only 511 pending connections by default. A fleet returning after an outage overflows that,
+// and the dropped connections stall for seconds. The kernel still caps this at net.core.somaxconn.
+const address = await app.listen({ port: config.port, host: '0.0.0.0', backlog: 4096 })
 app.log.info(`OORO API listening at ${address}`)
 if (config.nodeEnv === 'production' && (!config.trustedProxies.length || !config.internalProxyKey)) app.log.warn('OORO_TRUSTED_PROXIES or OORO_INTERNAL_PROXY_KEY is not set: per-address sign-in limits are off.')
 // Logged rather than fatal, so a configuration slip cannot take the whole API down.
