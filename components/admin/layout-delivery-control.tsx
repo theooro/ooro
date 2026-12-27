@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { EmptyState, ErrorState, LoadingSkeleton, SectionCard, StatusBadge } from "@/components/app/app-ui";
 import { readLayoutResponse, screenDeliveryState, type LayoutAssignmentRow, type ScreenDeliveryState } from "@/lib/admin/layout-studio-model";
 
@@ -20,19 +20,26 @@ export function LayoutDeliveryControl({ layoutId, versions, canPublish }: { layo
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const latest = useRef(0);
   const refresh = useCallback(async () => {
+    const request = ++latest.current;
     try {
       const screens = await fetch(`/api/admin/layout-studio/screens?${new URLSearchParams({ search, skip: String(skip) })}`, { cache: "no-store" }).then(response => readLayoutResponse<Omit<Data, "assignments">>(response));
       const ids = (screens.data.screens ?? []).map(screen => screen.id).join(",");
       const history = ids ? await fetch(`/api/admin/layout-studio/${layoutId}/assignments?displayIds=${ids}`, { cache: "no-store" }).then(response => readLayoutResponse<{ assignments: Assignment[] }>(response)) : { data: { assignments: [] as Assignment[] } };
       if (!Array.isArray(screens.data.screens) || !Array.isArray(history.data.assignments)) throw new Error("Invalid screen synchronization response.");
+      // An earlier search can answer after a later one.
+      if (request !== latest.current) return;
+      if (skip && skip >= screens.data.total) return setSkip(0);
       setData({ ...screens.data, assignments: history.data.assignments }); setLoadError("");
-    } catch (error) { setLoadError(error instanceof Error ? error.message : "Screen synchronization status unavailable."); }
+    } catch (error) { if (request === latest.current) setLoadError(error instanceof Error ? error.message : "Screen synchronization status unavailable."); }
   }, [layoutId, search, skip]);
+  // Arriving from a screen's detail page preselects that screen, once.
   useEffect(() => {
-    // Arriving from a screen's detail page preselects that screen.
     const requested = new URLSearchParams(window.location.search).get("screenId");
     if (requested) setSelected([requested]);
+  }, []);
+  useEffect(() => {
     void refresh(); const timer = window.setInterval(() => void refresh(), 10000);
     return () => window.clearInterval(timer);
   }, [refresh]);
@@ -72,6 +79,7 @@ export function LayoutDeliveryControl({ layoutId, versions, canPublish }: { layo
             <input aria-label="Search screens" placeholder="Search name, vehicle or city" value={search} onChange={event => { setSearch(event.target.value); setSkip(0); }} className={`${control} flex-1 basis-56`}/>
             <select aria-label="Screen filter" value={filter} onChange={event => setFilter(event.target.value)} className={control}><option value="ALL">All screens</option><option value="COMPATIBLE">Compatible</option><option value="INCOMPATIBLE">Incompatible</option><option value="ASSIGNED">Assigned this layout</option></select>
             <button type="button" disabled={!assignable} onClick={() => setSelected(shown.filter(screen => !screen.unmet.length).map(screen => screen.id).slice(0, 200))} className={control}>Select compatible on this page</button>
+            {selected.length > 0 && <button type="button" onClick={() => setSelected([])} className={control}>Clear selection</button>}
           </div>
           <ul className="max-h-[480px] divide-y divide-neutral-200 overflow-y-auto rounded-lg border border-neutral-200">
             {shown.map(screen => <li key={screen.id} className="flex gap-3 p-3">
