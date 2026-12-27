@@ -508,6 +508,7 @@ model Campaign {
   pricingSnapshot         Json?
   deliveryTier            String                      @default("STANDARD")
   commercialFundingStatus String                      @default("UNFUNDED")
+  agreedAmountPaise        BigInt?
   offlinePlaysPerDisplay  Int?
   unlimitedOfflineDelivery Boolean                    @default(false)
   createdAt               DateTime                    @default(now())
@@ -2472,4 +2473,19 @@ model DeliveryAuthorization {
   validUntil DateTime?
 
   @@index([displayId, campaignId])
+}
+
+// Append-only: a database trigger refuses updates and deletes.
+model CampaignLedgerEntry {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  campaignId  String   @db.Uuid
+  type        String
+  amountPaise BigInt
+  reference   String
+  actorId     String?
+  note        String?
+  createdAt   DateTime @default(now())
+
+  @@unique([type, reference])
+  @@index([campaignId])
 }
