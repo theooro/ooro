@@ -24,7 +24,7 @@ async function open(tx: Prisma.TransactionClient, input: { campaignId: string; a
 
 async function totals(db: Prisma.TransactionClient, campaignId: string) {
   const rows = await db.campaignLedgerEntry.groupBy({ by: ['type'], where: { campaignId }, _sum: { amountPaise: true } })
-  const sum = (type: string) => rows.find(row => row.type === type)?._sum.amountPaise ?? 0n
+  const sum = (type: string) => rows.find(row => row.type === type)?._sum.amountPaise ?? BigInt(0)
   return { paidPaise: sum('PAYMENT'), refundedPaise: -sum('REFUND') }
 }
 
@@ -94,8 +94,8 @@ export async function recordRefund(tx: Prisma.TransactionClient, input: Entry) {
 export async function campaignAccount(db: Prisma.TransactionClient, campaignId: string) {
   const campaign = await db.campaign.findUniqueOrThrow({ where: { id: campaignId }, select: { commercialFundingStatus: true, agreedAmountPaise: true } })
   const sums = await totals(db, campaignId)
-  const due = campaign.agreedAmountPaise === null || campaign.commercialFundingStatus !== 'UNFUNDED' ? 0n : campaign.agreedAmountPaise - sums.paidPaise + sums.refundedPaise
-  return { fundingStatus: campaign.commercialFundingStatus, agreedPaise: campaign.agreedAmountPaise, ...sums, outstandingPaise: due > 0n ? due : 0n }
+  const due = campaign.agreedAmountPaise === null || campaign.commercialFundingStatus !== 'UNFUNDED' ? BigInt(0) : campaign.agreedAmountPaise - sums.paidPaise + sums.refundedPaise
+  return { fundingStatus: campaign.commercialFundingStatus, agreedPaise: campaign.agreedAmountPaise, ...sums, outstandingPaise: due > BigInt(0) ? due : BigInt(0) }
 }
 
 /** The client campaigns with no payment recorded: what Finance needs to match a receipt, and no more. */
