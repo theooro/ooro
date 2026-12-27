@@ -22,7 +22,7 @@ export async function money(run: string, rides: number, walletScreens: number, r
   const amounts = ['1500.50', '0.01', '999999999.99', '250', '73.7']
   const funded: Array<{ id: string; creativeId: string; reference: string; amount: string }> = []
   for (const [index, amount] of amounts.entries()) {
-    const campaign = await draftCampaign(admin, run, `funded${index}`, client.email)
+    const campaign = await draftCampaign(admin, run, `funded${index}`, client)
     const reference = `MONEY-${run}-${index}`
     const pay = () => admin('web payment', `/api/admin/campaigns/${campaign.id}/payment`, { body: { reference, amountRupees: amount }, expect: [409, 500] })
     const replies = await Promise.all([pay(), pay(), pay(), pay()])

@@ -37,13 +37,16 @@ export async function clientSession(run: string, name: string) {
   const client = session().run
   const reply = await client('web signup', '/api/auth', { body: { email, password, name: `Load ${name}`, phone: '9876543210', accountType: 'BRAND' } })
   if (!reply.ok) throw new Error(`Client sign-up failed: ${reply.status} ${reply.code}`)
-  return { client, email }
+  // Verification is a staff decision; it is seeded here.
+  const account = await prisma.webAccount.findUniqueOrThrow({ where: { email } })
+  const organization = await prisma.organization.create({ data: { name: `Load ${run} ${name}`, type: 'BRAND', verificationStatus: 'VERIFIED', members: { create: { userId: account.id } } } })
+  return { client, email, organizationId: organization.id }
 }
 const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10)
 
 /** Create a campaign the way the console does; its creative is seeded because there is no object storage here. */
-export async function draftCampaign(admin: Session, run: string, name: string, clientEmail?: string) {
-  const reply = await admin('web create', '/api/admin/campaigns', { body: { name: `Load ${run} ${name}`, startDate: day(-1), endDate: day(7), campaignType: clientEmail ? 'CLIENT' : 'INTERNAL_TEST', ...(clientEmail ? { clientEmail } : {}) } })
+export async function draftCampaign(admin: Session, run: string, name: string, client?: { email: string; organizationId: string }) {
+  const reply = await admin('web create', '/api/admin/campaigns', { body: { name: `Load ${run} ${name}`, startDate: day(-1), endDate: day(7), campaignType: client ? 'CLIENT' : 'INTERNAL_TEST', ...(client ? { clientEmail: client.email, clientOrganizationId: client.organizationId } : {}) } })
   const id = (reply.data as unknown as { id: string } | undefined)?.id
   if (!id) throw new Error(`Campaign create failed: ${reply.status} ${reply.code}`)
   const creative = await prisma.creative.create({ data: { campaignId: id, name: `${name} creative`, type: 'IMAGE', status: 'APPROVED', asset: { create: { url: `https://media.example.test/${run}/${id}.jpg`, checksum: 'b'.repeat(64), mimeType: 'image/jpeg', sizeBytes: 400_000, width: 1920, height: 1080, durationSeconds: 10 } } } })
@@ -87,7 +90,7 @@ export async function publishing(run: string, admin: Session, screens: Screen[])
   const alpha = await clientSession(run, 'alpha'), beta = await clientSession(run, 'beta')
 
   // A client campaign on 20 chosen screens: funded, approved, activated, then published.
-  const selected = await draftCampaign(admin, run, 'selected', alpha.email)
+  const selected = await draftCampaign(admin, run, 'selected', alpha)
   check((await admin('web payment', `/api/admin/campaigns/${selected.id}/payment`, { body: { reference: `LOAD-${run}-A`, amountRupees: '1500.50' } })).ok, 'payment refused')
   check((await setStatus(admin, selected.id, 'APPROVED')).ok, 'approval refused')
   check((await setStatus(admin, selected.id, 'ACTIVE')).ok, 'activation refused')
