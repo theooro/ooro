@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 mkdir -p "$out"
 [ -z "$(git status --porcelain)" ] || { echo "commit first: the results must belong to a commit"; exit 2; }
 export NODE_ENV=test JWT_SECRET=load-only-admin-secret-at-least-32-characters-long OORO_SESSION_SECRET=load-only-session-secret-at-least-32-characters-long
-export RAZORPAY_WEBHOOK_SECRET=load-only-webhook-secret OORO_PRIMARY_OWNER_USER_ID=0f0f0f0f-1111-4222-8333-444444444444
+export RAZORPAY_WEBHOOK_SECRET=load-only-webhook-secret OORO_PAYOUT_DATA_KEY=load-only-payout-data-key-at-least-32-characters OORO_PRIMARY_OWNER_USER_ID=0f0f0f0f-1111-4222-8333-444444444444
 export OORO_RADIUS_POLICY='{"latitude":12,"longitude":77,"version":1,"allocation":"EMPTY_PRIMARY_ONLY","billing":"COMPLETED_PLAY","overlap":"LEAST_RECENTLY_SERVED","entryMarginMeters":15,"coverageMeters":3000,"radii":[500],"pricePaise":100,"maxAgeSeconds":30,"maxAccuracyMeters":20}'
 docker exec "$container" psql -U postgres -qc "DROP DATABASE IF EXISTS $db WITH (FORCE)" -c "CREATE DATABASE $db ${TEMPLATE_DB:+TEMPLATE $TEMPLATE_DB}"
 url="postgresql://postgres:postgres@127.0.0.1:$pg_port/$db?schema=public"

@@ -36,6 +36,8 @@ export async function seedFleet(run: string, size: number) {
   const screens: Screen[] = Array.from({ length: size }, (_, index) => ({ id: randomUUID(), token: `load-${run}-${index}`, name: `Load ${String(index).padStart(5, '0')}${index < 100 ? ` g100-${run}` : ''}${index < 500 ? ` g500-${run}` : ''} all-${run}`, pending: [], offline: false, uploading: false, failures: 0, synced: true }))
   await prisma.display.createMany({ data: screens.map((screen, index) => ({ id: screen.id, deviceId: `load-${run}-${index}`, name: screen.name, deviceTokenHash: hashSecret(screen.token), state: 'ONLINE', pairingStatus: 'PAIRED', supportsDeliveryQuota: true })) })
   await prisma.displayCampaignAssignment.createMany({ data: screens.flatMap(screen => campaigns.map(item => ({ campaignId: item.id, displayId: screen.id, offlinePlaysAuthorized: null, unlimitedOfflineAuthorized: true }))) })
+  // The fleet has been running this campaign for a day, so queued plays from the last hour were authorized.
+  await prisma.$executeRaw`UPDATE "DeliveryAuthorization" SET "validFrom" = "validFrom" - interval '1 day' WHERE "campaignId" = ANY(${campaigns.map(item => item.id)}::uuid[])`
   const drivers: Driver[] = []
   for (let index = 0; index < size; index++) {
     const driver = await seedDriver(`load-${run}-${index}@example.test`)

@@ -32,12 +32,21 @@ export async function money(run: string, rides: number, walletScreens: number, r
   }
   const reused = await admin('web payment', `/api/admin/campaigns/${funded[1]!.id}/payment`, { body: { reference: funded[0]!.reference, amountRupees: '1500.50' }, expect: [409] })
   check(!reused.ok, 'one payment reference funded two campaigns')
-  const audits = await prisma.auditLog.findMany({ where: { entityId: { in: funded.map(item => item.id) }, action: { contains: 'PAYMENT' } } })
-  check(audits.length === funded.length, `${audits.length} payment records for ${funded.length} payments`)
-  const recordedPaise = audits.reduce((sum, row) => sum + BigInt(/"amountPaise":\s*"?(\d+)/.exec(JSON.stringify(row.after))?.[1] ?? -1), 0n)
+  const ledger = await prisma.campaignLedgerEntry.findMany({ where: { campaignId: { in: funded.map(item => item.id) } } })
+  check(ledger.length === funded.length, `${ledger.length} ledger payments for ${funded.length} payments`)
+  const recordedPaise = ledger.reduce((sum, row) => sum + row.amountPaise, 0n)
   const expectedPaise = amounts.reduce((sum, amount) => sum + paise(amount), 0n)
   check(recordedPaise === expectedPaise, `recorded ${recordedPaise} paise, expected ${expectedPaise}`)
   outcome.funding = { campaigns: funded.length, expectedPaise: String(expectedPaise), recordedPaise: String(recordedPaise) }
+
+  // ---- an agreed amount met in installments, each sent three times at once
+  const contract = await draftCampaign(admin, run, 'contract', client)
+  const money = (body: object, expect?: number[]) => admin('web payment', `/api/admin/campaigns/${contract.id}/payment`, { body, expect })
+  check((await money({ action: 'AGREE', reference: 'AGREE', amountRupees: '10000.01' })).ok, 'agreed amount not recorded')
+  for (const [index, amountRupees] of ['2500.00', '2500.00', '5000.01'].entries()) await Promise.all([1, 2, 3].map(() => money({ reference: `CON-${run}-${index}`, amountRupees })))
+  check(!(await money({ reference: `CON-${run}-over`, amountRupees: '0.01' }, [409, 422])).ok, 'money beyond the agreed amount was accepted')
+  const account = (await admin<{ data: { fundingStatus: string; paidPaise: string; outstandingPaise: string } }>('web read', `/api/admin/campaigns/${contract.id}/payment`, { method: 'GET' })).data?.data
+  check(account?.fundingStatus === 'PAID' && account.paidPaise === '1000001' && account.outstandingPaise === '0', `contract account ${JSON.stringify(account)}`)
 
   // ---- approval and assignment
   const campaign = funded[0]!
@@ -63,7 +72,7 @@ export async function money(run: string, rides: number, walletScreens: number, r
     driver.rideId = (await prisma.ride.findFirstOrThrow({ where: { driverId: driver.id } })).id
     await call('ride location', `/api/rides/${driver.rideId}/locations`, driver.token, { body: { points: [{ timestamp: new Date().toISOString(), latitude: 12.9, longitude: 77.5, accuracy: 5 }] } })
     await event(driver, 'RIDE_ACTIVE')
-    const proof = (seconds: number, extra: Record<string, unknown> = {}) => ({ eventId: randomUUID(), rideId: driver.rideId, campaignId: campaign.id, creativeId: campaign.creativeId, slot: 'MAIN', deliveryGrantId: `${campaign.id}:${driver.display}`, deliveryQuotaRevision: 1, startedAt: new Date(Date.now() - 20_000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: DURATION, actualDuration: seconds, playbackCompleted: true, timingVerified: true, ...extra })
+    const proof = (seconds: number, extra: Record<string, unknown> = {}) => ({ eventId: randomUUID(), rideId: driver.rideId, campaignId: campaign.id, creativeId: campaign.creativeId, slot: 'MAIN', deliveryGrantId: `${campaign.id}:${driver.display}`, deliveryQuotaRevision: 1, startedAt: new Date().toISOString(), expectedDuration: DURATION, actualDuration: seconds, playbackCompleted: true, timingVerified: true, ...extra })
     // Between 20 and 45 full plays, plus plays that must not earn.
     const full = 20 + (index % 26)
     const eligible = Array.from({ length: full }, () => proof(DURATION))
@@ -97,28 +106,46 @@ export async function money(run: string, rides: number, walletScreens: number, r
   check(!wrong.length, `${wrong.length} drivers with wrong earnings, e.g. expected ${wrong[0]?.expected} got ${entries.filter(entry => entry.driverId === wrong[0]?.id).map(entry => entry.amountMinor)}`)
   outcome.earnings = { rides: drivers.length, restartedDuringCompletion: restart, entries: entries.length, expectedPaise: String(drivers.reduce((sum, driver) => sum + driver.expected, 0n)), storedPaise: String(entries.reduce((sum, entry) => sum + entry.amountMinor, 0n)) }
 
-  // ---- payout guard. Nothing in the product settles earnings or verifies a method, so both are set here.
-  const payee = drivers[0]!
-  await prisma.earningEntry.updateMany({ where: { driverId: payee.id }, data: { status: 'AVAILABLE' } })
-  await prisma.earningEntry.create({ data: { driverId: payee.id, type: 'ADJUSTMENT', amountMinor: 5000n, status: 'AVAILABLE' } })
-  const method = await prisma.payoutMethod.create({ data: { driverId: payee.id, type: 'UPI', verified: true, maskedValue: 'synthetic@upi', secretRef: 'synthetic' } })
-  {
-    const available = payee.expected + 5000n, amount = 2000
-    const keys = Array.from({ length: 10 }, () => randomUUID())
-    const pay = (idempotencyKey: string) => call('payout', '/api/payouts', payee.token, { body: { payoutMethodId: method.id, amountMinor: amount, idempotencyKey }, expect: [409, 422, 400] })
-    await Promise.all(keys.flatMap(key => [pay(key), pay(key)]))
-    const paid = await prisma.payout.findMany({ where: { driverId: payee.id } })
-    const total = paid.reduce((sum, row) => sum + row.amountMinor, 0n)
-    check(total === (available / BigInt(amount)) * BigInt(amount), `payouts total ${total} of ${available} available`)
-    outcome.payout = { availablePaise: String(available), requests: 20, payouts: paid.length, paidPaise: String(total) }
-  }
+  // ---- earnings released and paid through the staff steps, each repeated and concurrent
+  const finance = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
+  const staff = (await issueTokens(finance.id, 'FINANCE', undefined, { mfaVerifiedAt: new Date() })).accessToken
+  const act = <T,>(path: string, body: object = {}, expect?: number[]) => call<T>('finance', `/api/admin/${path}`, staff, { body, expect })
+  await inBatches(entries, 10, async entry => {
+    for (const step of ['verify', 'release']) await Promise.all([act(`earnings/${entry.id}/${step}`), act(`earnings/${entry.id}/${step}`)])
+  })
+  let paidPaise = 0n
+  await inBatches(drivers, 10, async driver => {
+    const method = (await call<{ id: string }>('payout method', '/api/payout-methods', driver.token, { body: { type: 'UPI', value: 'synthetic@okbank' } })).data!
+    await act(`payout-methods/${method.id}/verify`)
+    const whole = Number(driver.expected)
+    // Two requests for the whole balance at once: only one can be granted.
+    const asked = await Promise.all([randomUUID(), randomUUID()].map(idempotencyKey => call<{ id: string }>('payout', '/api/payouts', driver.token, { body: { payoutMethodId: method.id, amountMinor: whole, idempotencyKey }, expect: [409, 422] })))
+    const granted = asked.filter(reply => reply.ok)
+    check(granted.length === 1, `${granted.length} payouts granted for one balance`)
+    const id = granted[0]?.data?.id
+    if (!id) return
+    for (const to of ['UNDER_REVIEW', 'PROCESSING', 'COMPLETED']) await Promise.all([1, 2].map(() => act(`payouts/${id}/transition`, { to, reference: `UTR-${run}-${id}` })))
+    const books = (await call<{ paid: string; available: string; balanced: boolean }>('finance', `/api/admin/drivers/${driver.id}/reconciliation`, staff)).data
+    check(books?.balanced === true && books.available === '0' && books.paid === String(driver.expected), `books for a driver ${JSON.stringify(books)}`)
+    paidPaise += BigInt(books?.paid ?? 0)
+  })
+  const expectedTotal = drivers.reduce((sum, driver) => sum + driver.expected, 0n)
+  check(paidPaise === expectedTotal, `paid ${paidPaise} of ${expectedTotal}`)
+  outcome.payout = { drivers: drivers.length, paidPaise: String(paidPaise), expectedPaise: String(expectedTotal) }
 
-  // ---- what happens to plays reported after a campaign is taken off a screen (observed, not judged)
+  // ---- after removal: a play from before counts however late, a play from after never does
   const removed = drivers[1] ?? drivers[0]!
+  const play = (startedAt: Date) => ({ eventId: randomUUID(), campaignId: campaign.id, creativeId: campaign.creativeId, slot: 'MAIN', deliveryGrantId: `${campaign.id}:${removed.display}`, deliveryQuotaRevision: 1, startedAt: startedAt.toISOString(), expectedDuration: DURATION, actualDuration: DURATION, playbackCompleted: true })
+  const before = play(new Date())
+  await sleep(100)
   await setScreens(admin, campaign.id, { removeScreenIds: [removed.display] })
-  const late = await call<{ acceptedEventIds: string[] }>('proofs', '/api/device/proof-of-play', removed.device, { body: { events: [{ eventId: randomUUID(), campaignId: campaign.id, creativeId: campaign.creativeId, slot: 'MAIN', deliveryGrantId: `${campaign.id}:${removed.display}`, deliveryQuotaRevision: 1, startedAt: new Date(Date.now() - 10_000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: DURATION, actualDuration: DURATION, playbackCompleted: true }] }, expect: [403, 409] })
-  const lateRow = late.data?.acceptedEventIds?.[0] ? await prisma.proofOfPlay.findUnique({ where: { proofId: late.data.acceptedEventIds[0] } }) : null
-  outcome.playAfterRemoval = { status: late.status, storedAs: lateRow?.status ?? 'not stored' }
+  await sleep(100)
+  const after = play(new Date())
+  await call('proofs', '/api/device/proof-of-play', removed.device, { body: { events: [before, after] } })
+  const rows = await prisma.proofOfPlay.findMany({ where: { proofId: { in: [before.eventId, after.eventId] } } })
+  const status = (id: string) => rows.find(row => row.proofId === id)?.status
+  check(status(before.eventId) === 'VALID' && status(after.eventId) === 'REJECTED', `after removal: before=${status(before.eventId)} after=${status(after.eventId)}`)
+  outcome.removal = { playedBefore: status(before.eventId), playedAfter: status(after.eventId) }
 
   outcome.radius = await radius(run, walletScreens)
   return outcome
