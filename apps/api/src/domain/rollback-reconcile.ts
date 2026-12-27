@@ -33,11 +33,14 @@ export async function reconcileRollback(db: PrismaClient, since: Date, apply: bo
     for (const session of sessions) await db.$transaction(tx => accrueDuty(tx, session.id))
   }
 
+  // Never completed, so nothing accrues for them: someone has to decide.
+  const unfinished = await db.ride.findMany({ where: { createdAt: { gte: since }, state: { notIn: ['COMPLETED', 'CANCELLED', 'REJECTED', 'FAILED'] } }, select: { id: true }, orderBy: { createdAt: 'asc' } })
+
   // The earlier web app marks campaigns paid without writing the ledger. Listed for Finance to enter.
   const payments = await db.idempotencyKey.findMany({ where: { scope: 'CAMPAIGN_OFFLINE_PAYMENT', createdAt: { gte: since } }, select: { key: true } })
   const ledgered = new Set((await db.campaignLedgerEntry.findMany({ where: { type: 'PAYMENT', reference: { in: payments.map(item => item.key) } }, select: { reference: true } })).map(item => item.reference))
   return {
-    heldRides: rideIds.length, dutySessions: sessions.length,
+    heldRides: rideIds.length, dutySessions: sessions.length, unfinishedRides: unfinished.map(ride => ride.id),
     uncoveredProofs: [...uncovered.values()].reduce((sum, ids) => sum + ids.length, 0),
     paymentsMissingFromLedger: payments.map(item => item.key).filter(key => !ledgered.has(key)),
   }

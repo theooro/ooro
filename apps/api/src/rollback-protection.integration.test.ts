@@ -33,7 +33,10 @@ test('after rolling forward, held rides are paid by the approved plan and uncove
   const campaign = await prisma.campaign.create({ data: { name: `Synthetic rollback ${randomUUID()}` } })
   const proof = await prisma.proofOfPlay.create({ data: { proofId: randomUUID(), rideId: ride.id, displayId: display.id, campaignId: campaign.id, playbackStartedAt: new Date(), expectedDuration: 10, actualDuration: 10, playbackCompleted: true, status: 'VALID' } })
 
+  // The earlier release stops advancing a ride once it starts verifying it.
+  const stuck = await prisma.ride.create({ data: { driverId: driver.id, provider: 'OORO_NATIVE', source: 'SYNTHETIC', state: 'VERIFYING' } })
   const preview = await reconcileRollback(prisma, since, false)
+  assert.ok(preview.unfinishedRides.includes(stuck.id) && !preview.unfinishedRides.includes(ride.id))
   assert.ok(preview.heldRides >= 1 && preview.uncoveredProofs >= 1)
   assert.equal((await prisma.earningEntry.findUniqueOrThrow({ where: { id: held.id } })).status, 'HELD', 'a preview changes nothing')
   await reconcileRollback(prisma, since, true)

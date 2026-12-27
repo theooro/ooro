@@ -376,7 +376,8 @@ The migrations stay. Database triggers then protect the money, with nothing to s
 
 - an earlier release records each completed ride's earning as `LEGACY_HELD`, status `HELD`, amount 0, keeping its figure in `metadata` only;
 - its payout requests fail ("payouts are suspended"), and it has no screens for any other money step;
-- rides, duty sessions, proofs and authorization windows are kept.
+- rides, duty sessions, proofs and authorization windows are kept;
+- a ride that release starts verifying stays unfinished; the reconciliation lists it for a person to decide.
 
 Record payments made meanwhile: the earlier web app marks a campaign paid without writing the ledger. Keep proof pruning off, since earlier releases cannot read the rolled-up totals.
 
