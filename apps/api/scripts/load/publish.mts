@@ -52,7 +52,11 @@ export async function draftCampaign(admin: Session, run: string, name: string, c
   const creative = await prisma.creative.create({ data: { campaignId: id, name: `${name} creative`, type: 'IMAGE', status: 'APPROVED', asset: { create: { url: `https://media.example.test/${run}/${id}.jpg`, checksum: 'b'.repeat(64), mimeType: 'image/jpeg', sizeBytes: 400_000, width: 1920, height: 1080, durationSeconds: 10 } } } })
   return { id, creativeId: creative.id }
 }
-export const setStatus = (admin: Session, id: string, status: string, expect?: number[]) => admin(`web ${status.toLowerCase()}`, `/api/admin/campaigns/${id}`, { method: 'PATCH', body: { status }, expect })
+export async function setStatus(admin: Session, id: string, status: string, expect?: number[]) {
+  const reply = await admin(`web ${status.toLowerCase()}`, `/api/admin/campaigns/${id}`, { method: 'PATCH', body: { status }, expect })
+  if (!reply.ok && !expect?.includes(reply.status)) console.log(`  ${status} answered ${reply.status}: ${JSON.stringify(reply.body).slice(0, 300)}`)
+  return reply
+}
 export const setScreens = (admin: Session, id: string, change: { addScreenIds?: string[]; removeScreenIds?: string[] }) => admin('web screens', `/api/admin/campaigns/${id}`, { method: 'PATCH', body: change })
 async function publishJob(admin: Session, id: string, search: string) {
   const started = Date.now()
