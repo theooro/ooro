@@ -26,6 +26,7 @@ export SEO_INDEXNOW_ENABLED=false
 # The platform account tests sign in as this user, the configured primary owner.
 export OORO_PRIMARY_OWNER_USER_ID=0f0f0f0f-1111-4222-8333-444444444444
 export RAZORPAY_WEBHOOK_SECRET=synthetic-webhook-secret
+export OORO_PAYOUT_DATA_KEY=ci-only-payout-data-key-at-least-32-characters
 export DOCUMENT_STORAGE_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ooro-e2e-documents"
 
 database_url() { echo "postgresql://postgres:postgres@127.0.0.1:55432/$1?schema=public"; }

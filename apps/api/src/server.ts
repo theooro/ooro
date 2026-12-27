@@ -14,6 +14,7 @@ import { registerOperations, listedDisplays } from './operations.js'
 import { registerAdminManagement } from './admin-management.js'
 import { registerAssetRoutes } from './asset-routes.js'
 import { registerMoneyRoutes } from './money-routes.js'
+import { registerFinanceRoutes } from './finance-routes.js'
 import { registerHiringRoutes } from './hiring.js'
 import { Prisma } from '@prisma/client'
 import cors from '@fastify/cors'
@@ -783,7 +784,7 @@ app.post('/api/admin/users/:id/mfa-reset', async (request, reply) => {
 // Screen control, device releases, layout publication, credentials, driver
 // identity and payout decisions, and administrator accounts need a second-factor
 // check from the last ten minutes. admin-mfa.integration.test.ts classifies every write.
-const sensitiveRoute = /^\/api\/(admin\/(earnings|payout-methods|payouts|users|hiring\/hr-access|displays|deviceos|drivers|documents|network|v1\/(brightness|access|radius|location-grants)|partners(?!\/(submissions|webhooks))|layout-studio\/:layoutId\/(assign|publish|rollback|archive))(\/|$)|displays\/(pairing-code$|:displayId\/recovery-code\/))/
+const sensitiveRoute = /^\/api\/(admin\/(finance|earnings|payout-methods|payouts|users|hiring\/hr-access|displays|deviceos|drivers|documents|network|v1\/(brightness|access|radius|location-grants)|partners(?!\/(submissions|webhooks))|layout-studio\/:layoutId\/(assign|publish|rollback|archive))(\/|$)|displays\/(pairing-code$|:displayId\/recovery-code\/))/
 app.addHook('preHandler', async (request) => {
   const url = request.routeOptions.url ?? ''
   const deletesApplicant = request.method === 'DELETE' && url === '/api/hr/applications/:id'
@@ -2517,6 +2518,7 @@ registerOperations(app)
 registerAdminManagement(app)
 registerAssetRoutes(app)
 registerMoneyRoutes(app)
+registerFinanceRoutes(app)
 registerHiringRoutes(app)
 registerNetworkOperations(app)
 app.register(registerPartnerRuntime)
