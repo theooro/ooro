@@ -43,6 +43,32 @@ export async function cancelPublishJob(db: PrismaClient, jobId: string) {
   return (await db.campaignPublishJob.updateMany({ where: { id: jobId, status: { in: OPEN_JOB } }, data: { status: 'CANCELLED' } })).count === 1
 }
 
+const REFUSAL_HELP: Record<string, string> = {
+  NOT_FOUND: 'The screen no longer exists.',
+  DISABLED: 'The screen is disabled. Enable it, then publish again.',
+  BLOCKED: 'The screen is blocked. Unblock it, then publish again.',
+  MAINTENANCE: 'The screen is under maintenance. Publish again when it returns to service.',
+  UNPAIRED: 'No player is paired with this screen. Pair one first.',
+  DELETED: 'The screen has been removed.',
+  PLAYER_UPDATE_REQUIRED: 'The screen player is too old for a running campaign. Update the player app.',
+}
+// A leading apostrophe stops a spreadsheet reading a screen name as a formula.
+const csvCell = (value: string) => `"${(/^[=+\-@\t\r]/.test(value) ? `'${value}` : value).replaceAll('"', '""')}"`
+const csvRow = (values: string[]) => `${values.map(csvCell).join(',')}\r\n`
+
+/** Every screen a job refused and what to do about it, read a page at a time so no size limit applies. */
+export async function* refusedScreensCsv(db: PrismaClient, jobId: string, page = 1000) {
+  yield `\ufeff${csvRow(['Screen', 'Screen ID', 'Reason', 'What to do'])}`
+  let after: string | undefined
+  for (;;) {
+    const refused = await db.campaignPublishTarget.findMany({ where: { jobId, state: 'REJECTED', ...(after ? { displayId: { gt: after } } : {}) }, orderBy: { displayId: 'asc' }, take: page, select: { displayId: true, reason: true } })
+    if (!refused.length) return
+    const names = new Map((await db.display.findMany({ where: { id: { in: refused.map(item => item.displayId) } }, select: { id: true, name: true } })).map(item => [item.id, item.name]))
+    yield refused.map(item => csvRow([names.get(item.displayId) ?? '', item.displayId, item.reason ?? '', REFUSAL_HELP[item.reason ?? ''] ?? ''])).join('')
+    after = refused.at(-1)!.displayId
+  }
+}
+
 /** Assign one batch. Safe to run from several processes; a crash rolls the batch back for the next run. */
 export async function runPublishBatch(db: PrismaClient, size = 500): Promise<boolean> {
   let claimedId: string | undefined
