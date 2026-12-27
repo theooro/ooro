@@ -25,6 +25,16 @@ import com.ooro.screenplayer.location.LocationReporter
 import androidx.work.Constraints
 import androidx.room.withTransaction
 import androidx.work.ExistingWorkPolicy
+import androidx.work.BackoffPolicy
+import androidx.work.WorkRequest
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.delay
+import kotlin.random.Random
+import com.ooro.screenplayer.MAX_BUSY_WAITS_PER_RUN
+import com.ooro.screenplayer.MAX_PROOF_BATCHES_PER_RUN
+import com.ooro.screenplayer.busyRetryDelayMillis
+import com.ooro.screenplayer.proofBatchPauseMillis
+import com.ooro.screenplayer.api.DeviceApiException
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -62,13 +72,18 @@ object ProofSyncScheduler {
     private const val WORK_NAME = "ooro-proof-sync-v5"
     private val LEGACY_WORK_NAMES = arrayOf("ooro-proof-sync", "ooro-proof-sync-v2", "ooro-proof-sync-v3", "ooro-proof-sync-v4")
 
-    fun enqueue(context: Context, reason: String) {
+    /** [replacePending] drops a retry that is backing off, which a recovered network must not wait for. */
+    fun enqueue(context: Context, reason: String, delayMillis: Long = 0L, replacePending: Boolean = false) {
         // Do not gate the proof queue on Android's validated-network capability.
         // A local API reached through ADB reverse is intentionally not validated,
         // and hosted outages must be handled by the worker's retry/backoff path.
         // The periodic heartbeat remains network-constrained in OoroApplication.
-        val request = OneTimeWorkRequestBuilder<SyncWorker>().build()
-        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
+        val request = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, WorkRequest.MIN_BACKOFF_MILLIS, TimeUnit.MILLISECONDS)
+            .build()
+        val policy = if (replacePending) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, policy, request)
         Log.i("OoroScreen", "proof sync enqueued reason=$reason work=$WORK_NAME")
     }
 
@@ -145,6 +160,33 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             }
             // With queued events, upload immediately. Do not put heartbeat or command
             // polling ahead of this request; those calls have their own retry paths.
+            // WorkManager adds no jitter to its backoff, so screens that failed together add their own.
+            if (attempt > 0) delay(Random.nextLong(5_000L))
+            var batches = 0
+            var busyWaits = 0
+            while (true) {
+                try {
+                    val outcome = uploadNextBatch(db, api, credentials, attempt)
+                    if (outcome != null) return outcome
+                    if (++batches >= MAX_PROOF_BATCHES_PER_RUN || db.proofDao().pendingCount() == 0) break
+                    delay(proofBatchPauseMillis())
+                } catch (error: DeviceApiException) {
+                    val wait = error.retryAfterSeconds
+                    if (error.status != 503 || wait == null || ++busyWaits > MAX_BUSY_WAITS_PER_RUN) throw error
+                    delay(busyRetryDelayMillis(wait))
+                }
+            }
+            Log.i("OoroScreen", "proof worker completed batches=$batches attempt=$attempt")
+            Result.success()
+        } catch (error: Throwable) {
+            if (!retryProofFailure(error)) throw error
+            Log.w("OoroScreen", "proof worker failed attempt=$attempt retry=${retryProofFailure(error)} ${safeProofFailure(error)}; local rows retained")
+            Result.retry()
+        }
+    }
+
+    /** Uploads the oldest batch. Null means it was fully settled and the run may continue. */
+    private suspend fun uploadNextBatch(db: OoroDatabase, api: DeviceApi, credentials: DeviceCredentials, attempt: Int): Result? {
             var rows = db.proofDao().pending(50)
             var uploadRows: List<ProofEntity> = emptyList()
             var staleCount = 0
@@ -202,13 +244,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 Log.w("OoroScreen", "proof upload partial acknowledgment accepted=${upload.accepted} acknowledged=${acknowledgedIds.size} selected=${events.size}; retaining unacknowledged rows")
                 return Result.retry()
             }
-            Log.i("OoroScreen", "proof worker completed attempt=$attempt")
-            Result.success()
-        } catch (error: Throwable) {
-            if (!retryProofFailure(error)) throw error
-            Log.w("OoroScreen", "proof worker failed attempt=$attempt retry=${retryProofFailure(error)} ${safeProofFailure(error)}; local rows retained")
-            Result.retry()
-        }
+            return null
     }
 
 }

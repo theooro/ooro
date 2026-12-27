@@ -19,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
 import com.ooro.screenplayer.repository.ProofOfPlayRepository
@@ -106,6 +107,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     private var trustedTimeFailureMessage: String? = null
     private var technicianSnapshotJob: Job? = null
     private var reconnectAttempt = 0
+    private var recoveryJob: Job? = null
     private var lastNetworkRecoveryAt = 0L
     @Volatile private var networkRecoveryReady = false
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
@@ -136,11 +138,17 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             lastNetworkRecoveryAt = now
             reconnectJob?.cancel()
             reconnectJob = null
-            sync()
+            // Its own job: a heartbeat that happens to succeed first must not cancel the schedule refresh.
+            recoveryJob?.cancel()
+            recoveryJob = viewModelScope.launch {
+                delay(recoverySyncDelayMillis())
+                sync()
+            }
     }
     private fun isValidated(network: Network): Boolean = runCatching { connectivityManager?.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true }.getOrDefault(false)
     @Volatile private var repairMode = false
     private val syncMutex = Mutex()
+    private val syncQueued = AtomicBoolean(false)
     private val _validatedInternet = MutableStateFlow(networkInfo(context).internet)
     val validatedInternet: StateFlow<Boolean> = _validatedInternet.asStateFlow()
     // The first network heartbeat can fail immediately after a reboot. Do not
@@ -180,6 +188,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                                 current?.let { "PLAYING" } ?: "IDLE", current?.startedAt,
                                 if (current != null) playbackPositionMs else null, current?.expectedDurationMs)))
                     }.onSuccess {
+                        // The server answers again after failures: queued history need not sit out its backoff.
+                        if (reconnectAttempt > 0 && db.proofDao().pendingCount() > 0) ProofSyncScheduler.enqueue(context, "server-recovered", recoveryProofDelayMillis(), replacePending = true)
                         if (online) {
                             reconnectAttempt = 0
                             reconnectJob?.cancel()
@@ -383,7 +393,18 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         val credentials = store.credentials() ?: return
         viewModelScope.launch { runCatching { api.acknowledgeLayout(credentials, manifest, "APPLIED") } }
     }
-    fun sync() { viewModelScope.launch { cachedStartupReady.await(); syncMutex.withLock { syncInternal() } } }
+    /** At most one sync runs and one waits: callers that arrive meanwhile are served by the waiting one. */
+    fun sync() {
+        if (!syncQueued.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                cachedStartupReady.await()
+                syncMutex.withLock { syncQueued.set(false); syncInternal() }
+            } finally {
+                syncQueued.set(false)
+            }
+        }
+    }
     private fun hasValidatedInternet(): Boolean = runCatching {
         val network = connectivityManager?.activeNetwork ?: return false
         connectivityManager.getNetworkCapabilities(network)
@@ -568,6 +589,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 retainedItems.mapNotNull { it.checksum?.takeIf { checksum -> checksum.matches(Regex("[0-9a-fA-F]{64}")) } }.toSet(),
             )
             online=true
+            if (reconnectAttempt > 0 && db.proofDao().pendingCount() > 0) ProofSyncScheduler.enqueue(context, "server-recovered", recoveryProofDelayMillis(), replacePending = true)
             reconnectAttempt = 0
             reconnectJob?.cancel(); reconnectJob = null
             scheduleManifestRefresh(incoming)
@@ -686,7 +708,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         if (reconnectJob?.isActive == true || store.credentials() == null) return
         reconnectJob = viewModelScope.launch {
             reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(8)
-            delay(syncRetryDelayMillis(reconnectAttempt, Random.nextLong(0, 1_000)))
+            delay(syncRetryDelayMillis(reconnectAttempt, Random.nextDouble()))
             if (store.credentials() != null) sync()
         }
     }

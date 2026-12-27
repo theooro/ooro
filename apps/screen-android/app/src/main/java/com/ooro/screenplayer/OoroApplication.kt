@@ -22,15 +22,16 @@ class OoroApplication : Application(), Configuration.Provider {
             .build()
         work.enqueueUniquePeriodicWork("ooro-heartbeat", ExistingPeriodicWorkPolicy.UPDATE, request)
         ProofSyncScheduler.cancelLegacy(this)
-        ProofSyncScheduler.enqueue(this, "application-start")
+        // Power often returns to many vehicles at once, so history waits behind the schedule.
+        ProofSyncScheduler.enqueue(this, "application-start", recoveryProofDelayMillis())
         val cm = getSystemService(ConnectivityManager::class.java)
         cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             private var lastRecovery = 0L
             override fun onAvailable(network: Network) {
                 if (System.currentTimeMillis() - lastRecovery < 30_000) return
                 lastRecovery = System.currentTimeMillis()
-                ProofSyncScheduler.enqueue(this@OoroApplication, "network-available")
-                ManifestRefreshBus.request()
+                // The schedule is refreshed by the player screen, which spreads its own request.
+                ProofSyncScheduler.enqueue(this@OoroApplication, "network-available", recoveryProofDelayMillis(), replacePending = true)
             }
         })
     }

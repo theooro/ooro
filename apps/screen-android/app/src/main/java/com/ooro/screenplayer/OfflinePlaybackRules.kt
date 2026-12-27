@@ -121,10 +121,11 @@ internal fun shouldPollForManifestUpdate(nowElapsedMillis: Long, lastPollElapsed
 internal fun shouldRefreshAfterNetworkRecovery(nowElapsedMillis: Long, lastRefreshElapsedMillis: Long): Boolean =
     lastRefreshElapsedMillis <= 0L || nowElapsedMillis - lastRefreshElapsedMillis >= NETWORK_RECOVERY_THROTTLE_MILLIS
 
-internal fun syncRetryDelayMillis(attempt: Int, jitterMillis: Long): Long {
+/** Doubles up to 30 s, and draws from the upper half of that, so screens that failed together do not retry together. */
+internal fun syncRetryDelayMillis(attempt: Int, random: Double): Long {
     val exponent = attempt.coerceIn(1, 8)
-    val baseMillis = (1L shl exponent).coerceAtMost(300L) * 1_000L
-    return baseMillis + jitterMillis.coerceIn(0L, 999L)
+    val ceilingMillis = (1L shl exponent).coerceAtMost(30L) * 1_000L
+    return ceilingMillis / 2 + (ceilingMillis / 2 * random.coerceIn(0.0, 1.0)).toLong()
 }
 
 /** Fresh response authorization comes from the authenticated HTTPS server time and bounded lease, never device wall time. */

@@ -310,10 +310,10 @@ class OfflinePlaybackRulesTest {
     }
 
     @Test fun manifestReconnectBackoffIsBoundedAndExponential() {
-        assertEquals(2_000L, syncRetryDelayMillis(1, 0))
-        assertEquals(4_999L, syncRetryDelayMillis(2, 999))
-        assertEquals(256_999L, syncRetryDelayMillis(8, 999))
-        assertEquals(256_999L, syncRetryDelayMillis(20, 999))
+        assertEquals(1_000L, syncRetryDelayMillis(1, 0.0))
+        assertEquals(4_000L, syncRetryDelayMillis(2, 1.0))
+        assertEquals(15_000L, syncRetryDelayMillis(8, 0.0))
+        assertEquals(30_000L, syncRetryDelayMillis(20, 1.0))
     }
 
     @Test fun networkRecoveryRefreshIsThrottledForThirtySecondsUsingElapsedTime() {
