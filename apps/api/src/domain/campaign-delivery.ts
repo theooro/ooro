@@ -88,7 +88,7 @@ export async function retryDelivery(db: PrismaClient, campaignId: string, target
   return db.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('campaign-delivery-retry'))`
     return tx.$executeRaw(insert)
-  })
+  }, { maxWait: 10_000, timeout: 60_000 })
 }
 
 /** Screen counts by delivery state for every active campaign, in one query. */
