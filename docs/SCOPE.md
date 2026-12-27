@@ -29,7 +29,7 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 ## 4. Campaign management — IMPLEMENTED
 - **Core:** drafts, review, funding state, screen assignment, eligibility. Staff can create for a verified brand or business; Finance or a Super Admin records an offline payment on the Payments page, after which the advertiser can no longer edit the campaign. A client's files can only be used on that client's campaigns. A sponsored ad cannot go live on a screen without a free sponsored slot. Clients see their booked vehicles, their status and verified plays, without location or driver data. Screens are chosen exactly; an empty selection never means the fleet. Any number of matching screens can be added by a background job that fixes the list when requested.
 - **Rules:** activation needs `ACTIVE` state, approval, recognized funding, approved verified asset, assignment and a capable player. Nothing is auto-activated. Delivery runs between inclusive start and end dates (Asia/Kolkata); daily time windows are retired. Clients can edit only before approval.
-- **Limitations:** no inventory capacity, reservation or overbooking control; no saved screen groups for campaigns; no invoices or payment gateway; the recorded amount is not checked against a quote; Operations cannot upload or approve creatives; screen, vehicle, driver and creative lists still load every row; Layout Studio assigns at most 200 screens at a time and lists 500; no heartbeat or location retention; completed rides do not yet create driver earnings; agency campaigns cannot be created by staff.
+- **Limitations:** no inventory capacity, reservation or overbooking control; no saved screen groups for campaigns; no invoices or payment gateway; payments are checked against an agreed amount only when staff set one; Operations cannot upload or approve creatives; screen, vehicle, driver and creative lists still load every row; Layout Studio assigns at most 200 screens at a time and lists 500; no heartbeat or location retention; agency campaigns cannot be created by staff.
 
 ## 5. Creative management — IMPLEMENTED
 - **Users:** verified Brands, approved Agencies, admin reviewers.
@@ -104,7 +104,7 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 | Duty sessions and duty location | Implemented, not verified | |
 | Ride detection | Partially implemented | Opt-in notification reading only; needs privacy review. No manual start, stop or platform choice |
 | Trip capture | Partially implemented | Per-ride capture API is not used by the app |
-| Earnings and payouts | Partially implemented | Balances and history shown; no payout request or dispute screen |
+| Earnings and payouts | Partially implemented | Balances and history shown; staff verify and approve through the API; no admin screen or dispute flow |
 | Brightness request | Implemented, not verified on a device or panel | Needs a screen shift and a calibrated `dim-floor-N` tag |
 | Emergency assistance | Not implemented | No SOS or direct emergency call |
 | Road-rage and accident assistance | Not implemented | |

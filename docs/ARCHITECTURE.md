@@ -311,3 +311,20 @@ For admin 5xx errors, run `node scripts/diagnose-super-admin.mjs` in both the we
 - Devices never receive storage credentials.
 - Keep private trip and driver data off public screens.
 - HR applicant data is visible only to the `HR` role. No automatic retention or deletion is configured, because no retention schedule is approved.
+
+## Money, delivery authorization and history
+
+- **Authorization windows.** Triggers record in `DeliveryAuthorization` when each screen was delivering each campaign. A proof counts only if playback started inside a window and within the upload age limit. Refused proofs are stored as `REJECTED` with a reason.
+- **Campaign billing.** Fixed-price. `CampaignLedgerEntry` is append-only; with an agreed amount set, delivery waits until it has been received. No per-play charges. Radius bookings keep their own prepaid wallet.
+- **Earnings.** `PENDING`, `VERIFIED`, `AVAILABLE`, or `REVERSED`. Payouts go `REQUESTED`, `UNDER_REVIEW`, `PROCESSING`, `COMPLETED`, or `REJECTED`, `FAILED`, `REVERSED`. Finance moves each step under `/api/admin/earnings`, `/api/admin/payout-methods` and `/api/admin/payouts`; there is no admin screen for these yet, and nothing transfers money.
+- **History.** `scripts/retention.mts` totals, archives, verifies and restores. It never deletes proofs or financial rows.
+
+### Deploying these changes
+
+1. Back up the database. Stop the old API.
+2. Check there is no duplicate ride earning: `SELECT "rideId" FROM "EarningEntry" WHERE type = 'AD_EARNING' AND "rideId" IS NOT NULL GROUP BY 1 HAVING count(*) > 1;`
+3. Set `OORO_PAYOUT_DATA_KEY`. Keep it: losing it makes stored payout details unreadable.
+4. Run `prisma migrate deploy` (migrations `20261231090900` to `20261231091200`), then deploy the API and web together.
+5. Drivers must add payout methods again: older ones kept only a hash.
+
+Windows are backfilled for what is delivering at migration time. A queued play for a campaign already paused or removed by then will be refused.
