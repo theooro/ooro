@@ -10,7 +10,10 @@ import { locationAnswer } from "../../src/components/seo/LocationPage";
 import { cities, getLocalities } from "../../src/data/seo/locations-registry";
 import { findVillage, villagesOf } from "../../src/data/seo/villages";
 import { adminIndexGate } from "../../src/lib/seo/admin-index-gate";
-import { cpm } from "../../src/lib/seo/cpm";
+import { PLANNING_AUTO_DAY_RATE_RUPEES } from "../../lib/campaign-policy";
+import { cityHubs } from "../../src/data/seo/city-hubs";
+import { localityGuides } from "../../src/data/seo/locality-guides";
+import { cpm, OORO_AUTO_DAY_RATE, OORO_COST_PER_SESSION } from "../../src/lib/seo/cpm";
 import { marketGate } from "../../src/lib/seo/global-gate";
 import { densityGate } from "../../src/lib/seo/quality-gate";
 import { indexablePaths, sitemapPartitions } from "../../src/lib/seo/sitemaps";
@@ -48,6 +51,24 @@ test("the earlier sitemap name is served, not redirected", async ({ request }) =
   expect(response.status()).toBe(200);
 });
 
+test("waitlist cities never read as operating", () => {
+  for (const slug of ["chennai", "hyderabad"]) {
+    expect(cityHubs[slug].availability).toContain("waitlist-only");
+    expect(cityHubs[slug].faqs[0].answer).toContain("waitlist-only");
+  }
+  for (const [key, guide] of Object.entries(localityGuides))
+    if (!key.startsWith("bengaluru/")) expect(`${guide.check} ${guide.faqs.map((f) => f.answer).join(" ")}`, key).toMatch(/waitlist|no confirmed|no screens|no .{0,30}inventory|no vehicles|nothing/i);
+});
+
+test("priced pages follow the configured rate", () => {
+  expect(OORO_AUTO_DAY_RATE).toBe(PLANNING_AUTO_DAY_RATE_RUPEES);
+  expect(OORO_COST_PER_SESSION).toBe("2.46");
+});
+
+test("sitemap names that lost their entries still answer", async ({ request }) => {
+  for (const name of ["states", "districts"]) expect((await request.get(`/sitemaps/${name}.xml`)).status()).toBe(200);
+});
+
 test("density gate needs every requirement", () => {
   const complete = { profile: "x".repeat(140), references: ["a", "b"], pricingContext: true, statusLabelled: true, uniqueShare: 0.45 };
   expect(densityGate(complete).index).toBe(true);
@@ -65,7 +86,7 @@ test("country blueprints stay out of search", () => {
 });
 
 test("sitemap partitions are all non-empty and named by entity", () => {
-  expect(sitemapPartitions).toEqual(expect.arrayContaining(["core", "formats", "states", "districts", "cities", "localities", "global"]));
+  expect(sitemapPartitions).toEqual(expect.arrayContaining(["core", "formats", "cities", "localities", "global"]));
 });
 
 test("imported villages resolve on demand, noindex, and only under a real district", () => {
@@ -103,8 +124,29 @@ test("cost pages lead with the day rate and ride session, with CPM secondary", a
   await expect(page.getByText("₹2,458")).toBeVisible();
 
   await page.goto("/tools/cpm-compare");
-  await expect(page.getByRole("cell", { name: "₹2.46" })).toBeVisible();
+  await expect(page.locator("output").getByText("₹2.46", { exact: true })).toBeVisible();
   await expect(page.getByRole("columnheader", { name: "CPM (per 1,000)" })).toHaveCount(0);
   await page.getByLabel("Show CPM view (secondary)").check();
-  await expect(page.getByRole("cell", { name: "₹2,458.33" })).toBeVisible();
+  await expect(page.locator("output").getByText("₹2,458.33", { exact: true })).toBeVisible();
+});
+
+test("calculators agree with their stated assumptions", async ({ page }) => {
+  await page.goto("/tools/dooh-cost-calculator");
+  await expect(page.locator("[data-direct-answer]")).toContainText("₹2.46");
+  // 10 screens x 14 days x 24 sessions.
+  await expect(page.getByText("3,360", { exact: true })).toBeVisible();
+  await page.goto("/tools/cpm-compare");
+  await page.getByLabel("Static hoarding cost").fill("60000");
+  await page.getByLabel("Static hoarding sessions or impressions").fill("300000");
+  await expect(page.locator("output").getByText("₹0.2", { exact: true })).toBeVisible();
+});
+
+test("enriched hubs and localities replace tables with their own content", async ({ page }) => {
+  await page.goto("/advertising/hyderabad");
+  await expect(page.getByRole("heading", { name: "Waitlist status" })).toBeVisible();
+  await expect(page.getByText("not a Hyderabad quote")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Coverage results" })).toHaveCount(0);
+  await expect(page.locator('a[href="/ads-in/hyderabad/madhapur"]')).toHaveCount(1);
+  await page.goto("/ads-in/bengaluru/bellandur");
+  await expect(page.getByRole("heading", { name: "An illustrative brief" })).toBeVisible();
 });

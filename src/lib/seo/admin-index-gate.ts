@@ -1,5 +1,4 @@
 import {
-  coverage,
   units,
   type AdminUnit,
 } from "../../data/seo/admin-hierarchy";
@@ -36,31 +35,9 @@ export function adminIndexGate(u: AdminUnit): QualityDecision {
     return unique ? locationQuality(city) : decision(false, "Incomplete city");
   if (u.level === "COUNTRY")
     return decision(u.children.length === 36, "National directory");
-  const references = new Set(
-    [...u.keyLandmarks, ...u.majorCorridors].map(normalize).filter(Boolean),
-  );
-  if (
-    unique &&
-    (references.size >= 2 ||
-      u.demandEvidence?.trim() ||
-      u.inventoryEvidence?.trim())
-  )
-    return decision(true, "Distinct local planning context");
-  if (
-    ["DISTRICT", "MUNICIPAL_CORPORATION", "ZONE", "CORRIDOR"].includes(u.level)
-  ) {
-    const rows = coverage(u);
-    const measured = rows.filter(
-      (r) => r.level === "WARD" && r.areaSqKm,
-    ).length;
-    const guides = rows.filter(
-      (r) => r.commuterProfile.length >= 100 && r.keyLandmarks.length > 0,
-    );
-    if (
-      measured >= 5 ||
-      new Set(guides.map((r) => normalize(r.commuterProfile))).size >= 3
-    )
-      return decision(true, "Detailed coverage directory");
-  }
-  return decision(false, "Insufficient distinct planning data");
+  // A directory entry with one planning sentence and a list of names has no
+  // independent value. It returns to search when a review adds local evidence.
+  if (unique && (u.demandEvidence?.trim() || u.inventoryEvidence?.trim()))
+    return decision(true, "Reviewed local evidence");
+  return decision(false, "Directory only; no local evidence yet");
 }

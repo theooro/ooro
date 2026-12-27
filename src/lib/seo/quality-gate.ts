@@ -1,4 +1,6 @@
 import { getLocalities, type City, type Locality } from "@/src/data/seo/locations-registry";
+import { localityGuide } from "@/src/data/seo/locality-guides";
+import { cityHubs } from "@/src/data/seo/city-hubs";
 export interface QualityDecision { index: boolean; follow: true; reason: string }
 /** Editorial readiness is independent of operational availability. Waitlist pages never assert inventory. */
 export function locationQuality(city: City, locality?: Locality): QualityDecision {
@@ -7,6 +9,8 @@ export function locationQuality(city: City, locality?: Locality): QualityDecisio
   const ready = city.context.length >= 160 && city.planningAdvice.length >= 140 && (locality ? locality.citySlug === city.slug && rich(locality) : areas.length >= 3 && areas.every(rich));
   if (!ready) return { index: false, follow: true, reason: "Insufficient distinct editorial planning content." };
   if (city.status === "EXPANSION_WAITLIST") return { index: false, follow: true, reason: "Expansion research is not ready for search publication." };
+  // No operations there, so a waitlist page has to earn its place with its own writing.
+  if (city.status !== "ACTIVE_PILOT" && !(locality ? localityGuide(city.slug, locality.slug) : cityHubs[city.slug])) return { index: false, follow: true, reason: "Waitlist page awaiting local content." };
   if (city.status === "ACTIVE_PILOT" && !city.inventoryEvidence) return { index: false, follow: true, reason: "Pilot requires a public field-evidence reference." };
   return { index: true, follow: true, reason: city.status === "ACTIVE_PILOT" ? "Launch-market planning guide with field documentation; availability checked per request." : "Enriched expansion planning guide; explicitly waitlisted without confirmed inventory." };
 }

@@ -58,6 +58,9 @@ for (const path of paths) {
   if (estimatedPixels(description, "description") > 920) warnings.push(`${path}: description ${Math.round(estimatedPixels(description, "description"))}px`);
   if (canonical.replace(/\/$/, "") !== (canonicalOrigin + path).replace(/\/$/, "")) errors.push(`${path}: canonical ${canonical || "missing"}`);
   if (robots.includes("noindex")) errors.push(`${path}: noindex URL in sitemap`);
+  const og = (name: string) => attr(body, new RegExp(`<meta property="og:${name}" content="([^"]*)"`));
+  for (const name of ["title", "description", "image", "url"]) if (!og(name)) errors.push(`${path}: missing og:${name}`);
+  if (path !== "/" && !body.includes('"BreadcrumbList"')) warnings.push(`${path}: no breadcrumb data`);
   for (const m of body.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)) {
     try { JSON.parse(m[1]); } catch { errors.push(`${path}: invalid JSON-LD`); }
   }
@@ -82,6 +85,14 @@ for (const page of pages) {
   page.unique = page.shingles.size ? [...page.shingles].filter((s) => owners.get(s) === 1).length / page.shingles.size : 0;
   if (page.unique < MIN_UNIQUE_SHARE) warnings.push(`${page.path}: unique share ${(page.unique * 100).toFixed(0)}%`);
 }
+const nearDuplicates: string[] = [];
+for (const [i, a] of pages.entries())
+  for (const b of pages.slice(i + 1)) {
+    let shared = 0;
+    for (const s of a.shingles) if (b.shingles.has(s)) shared++;
+    const score = shared / (a.shingles.size + b.shingles.size - shared);
+    if (score >= 0.8) nearDuplicates.push(`${a.path} ~ ${b.path}`);
+  }
 for (const page of pages) if (!linked.has(page.path)) errors.push(`orphan: ${page.path}`);
 let broken = 0;
 for (const path of linked) {
@@ -106,6 +117,7 @@ const report = {
   withDirectAnswer: pages.filter((p) => p.answerWords !== null).length,
   belowUniqueShare: pages.filter((p) => p.unique < MIN_UNIQUE_SHARE).length,
   brokenLinks: broken,
+  nearDuplicates,
   errors,
   warnings,
   pages: pages.map((p) => ({ path: p.path, title: p.title, unique: Math.round(p.unique * 100), shingles: p.shingles.size, answerWords: p.answerWords })),

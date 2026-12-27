@@ -10,7 +10,8 @@ import { indexablePaths, sitemapEntries } from "../../src/lib/seo/sitemaps";
 test("every administrative canonical agrees with the publication gate", () => {
   const paths = indexablePaths();
   const all = [...units.values()];
-  expect(sitemapEntries("states")).toHaveLength(36);
+  // Directory pages wait for local evidence before they enter search.
+  expect(sitemapEntries("states")).toHaveLength(0);
   expect(
     all
       .filter((u) => u.fleetStatus !== "WAITLIST")
