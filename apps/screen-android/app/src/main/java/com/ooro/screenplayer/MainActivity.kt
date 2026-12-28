@@ -1023,7 +1023,7 @@ internal enum class TechnicianSection(val title: String, val subtitle: String) {
     PLAYBACK("Playback", "Media and authorization"),
     PRESENTATION("Presentation", "Local screen geometry"),
     SETTINGS("Settings", "Permissions, device & repair"),
-    MANAGEMENT("Management", "Enrollment, commands and updates")
+    MANAGEMENT("Management", "Enrollment and updates")
 }
 
 internal data class TechnicianStateSubscriptions(
@@ -1110,7 +1110,8 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                             TechnicianNavItem(destination, selected = section == destination, onClick = { section = destination })
                         }
                         Spacer(Modifier.weight(1f))
-                        TechnicianCard(containerColor = PanelRaised) {
+                        // On a short panel the menu needs the room; the same status is in Overview.
+                        if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 620) TechnicianCard(containerColor = PanelRaised) {
                             Text("SCREEN STATUS", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
                             Spacer(Modifier.height(7.dp))
                             Text(if (vm.isPaired) "Ready" else "Setup needed", color = if (vm.isPaired) Color(0xFF71D6A0) else Color(0xFFFFC46B), fontSize = 17.sp, fontWeight = FontWeight.Bold)
