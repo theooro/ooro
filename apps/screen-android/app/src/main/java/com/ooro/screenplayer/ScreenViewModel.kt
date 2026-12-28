@@ -22,7 +22,6 @@ import kotlinx.coroutines.sync.Mutex
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
-import com.ooro.screenplayer.repository.ProofOfPlayRepository
 import com.ooro.screenplayer.player.ProofPolicy
 import com.ooro.screenplayer.player.PlaybackStateTracker
 import com.ooro.screenplayer.sync.CommandProcessor
@@ -40,6 +39,8 @@ import java.time.Instant
 
 sealed interface ScreenState { data object Preparing : ScreenState; data class Setup(val message: String? = null, val repair: Boolean = false) : ScreenState; data class AuthRecovery(val kind: DeviceFailureKind, val message: String, val reconnecting: Boolean = false, val cachedManifest: DeviceManifest? = null) : ScreenState; data class Player(val manifest: DeviceManifest) : ScreenState; data class Admin(val manifest: DeviceManifest?) : ScreenState }
 internal fun shouldEnqueueProofSync(pendingProofCount: Int): Boolean = pendingProofCount > 0
+
+private const val PLAYBACK_CHECKPOINT_MILLIS = 5_000L
 
 class ScreenViewModel(private val context: Context, private val store: DeviceStore, private val api: DeviceApi, private val db: OoroDatabase, private val assets: AssetManager) : ViewModel() {
     private val _pairedScreenId = MutableStateFlow(store.credentials()?.screenId)
@@ -76,8 +77,9 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     }
     var online = false; private set
     private var active: DeviceManifest? = null
-    private val scheduler = ScheduleEngine(); private val proof = ProofOfPlayRepository(db); private val playback = PlaybackStateTracker(); private val session get() = playback.current
+    private val scheduler = ScheduleEngine(); private val journal = PlaybackJournal(db); private val playback = PlaybackStateTracker(); private val session get() = playback.current
     private var playbackPositionMs: Long? = null
+    private var playbackStartedElapsed = 0L
     private val location = LocationReporter(context)
     private val _location = MutableStateFlow<LocationSnapshot?>(null)
     val latestLocation: StateFlow<LocationSnapshot?> = _location
@@ -158,6 +160,12 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     init {
         runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
         location.start()
+        viewModelScope.launch {
+            while (true) {
+                delay(PLAYBACK_CHECKPOINT_MILLIS)
+                session?.let { current -> runCatching { journal.checkpoint(current.eventId, SystemClock.elapsedRealtime() - playbackStartedElapsed) } }
+            }
+        }
         viewModelScope.launch {
             cachedStartupReady.await()
             while (true) {
@@ -249,6 +257,9 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             }
         }
         viewModelScope.launch {
+            // Before anything can play again, account for what a restart cut off.
+            runCatching { if (journal.recover(currentBootCount()) > 0) ProofSyncScheduler.enqueue(context, "playback-recovered") }
+                .onFailure { Log.e("OoroScreen", "playback recovery failed; records kept for the next start", it) }
             try {
                 val revocation = retryAuthorizationRevocation(store) { db.manifestDao().invalidateAuthorization() }
                 if (revocation is AuthorizationRevocationAttempt.Pending) {
@@ -790,14 +801,16 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 // Keep bounded legacy quota accounting, but never reserve or
                 // decrement plays for an unmetered grant.
                 val requiresReservation = requiresLocalQuotaReservation(quota)
-                val consumed = !requiresReservation || db.deliveryQuotaDao().consumeOnce(quota.id, quota.revision, playbackSession.eventId)
-                if (!consumed) {
+                val screenId = store.credentials()?.screenId ?: return@launch
+                val started = proofForPlayback(playbackSession, screenId, deviceId, playbackSession.startedAt, 0L, false, "STARTED", BuildConfig.VERSION_NAME)
+                if (!journal.begin(started, currentBootCount(), requiresReservation)) {
                     _diagnostic.value = "Authorized delivery quota exhausted · waiting for a new server grant"
                     _playbackOffset.value += 1
                     return@launch
                 }
                 if (requiresReservation) refreshPersistedQuotas()
-                if (!playback.start(playbackSession)) return@launch
+                if (!playback.start(playbackSession)) { journal.abandon(playbackSession.eventId); return@launch }
+                playbackStartedElapsed = SystemClock.elapsedRealtime()
                 scheduler.recordStarted(item)
                 _currentCreative.value = item
                 playbackPositionMs = 0
@@ -810,13 +823,13 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         if (session?.itemId == item.id) creativeFinished(item, positionMs, false, reason) else markAssetUnavailable(item.id)
     }
     fun creativePosition(item: ManifestItem, positionMs: Long) { if (session?.itemId == item.id) playbackPositionMs = positionMs.coerceAtLeast(0) }
-    private suspend fun persistPlayback(event: ProofOfPlay) {
+    private suspend fun finishPlayback(event: ProofOfPlay) {
         com.ooro.screenplayer.sync.recordProofThenSchedule(
-            record = { proof.record(event) },
+            record = { journal.finish(event); refreshPersistedQuotas() },
             schedule = { ProofSyncScheduler.enqueue(context, "playback-recorded") },
         )
     }
-    fun creativeFinished(item: ManifestItem, actualMs: Long, success: Boolean, reason: String? = null) { val s = playback.finish(item.id) ?: return; val accepted = success && (item.type != CreativeType.VIDEO || ProofPolicy().videoSuccess(s.expectedDurationMs, actualMs)); val authenticatedEnd = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount()); reportPlayback(item, if (accepted) "IDLE" else "FAILED", actualMs); playbackPositionMs = null; if (_currentCreative.value?.id == item.id) _currentCreative.value = null; _playbackOffset.value = _playbackOffset.value + 1; viewModelScope.launch { persistPlayback(ProofOfPlay(eventId = s.eventId, manifestVersion = s.manifestVersion, screenId = store.credentials()?.screenId ?: "", deviceId = deviceId, campaignId = s.campaignId, creativeId = s.creativeId, scheduleItemId = s.itemId, startedAt = s.startedAt, endedAt = authenticatedEnd ?: Instant.now(), expectedDurationMs = s.expectedDurationMs, actualPlayedMs = actualMs, success = accepted, failureReason = reason ?: if (!accepted) "PLAYBACK_BELOW_COMPLETION_POLICY" else null, appVersion = BuildConfig.VERSION_NAME, assetId = s.assetId, deliveryGrantId = item.deliveryQuota?.id, deliveryQuotaRevision = item.deliveryQuota?.revision, timingVerified = s.timingVerified && authenticatedEnd != null)) } }
+    fun creativeFinished(item: ManifestItem, actualMs: Long, success: Boolean, reason: String? = null) { val s = playback.finish(item.id) ?: return; val accepted = success && (item.type != CreativeType.VIDEO || ProofPolicy().videoSuccess(s.expectedDurationMs, actualMs)); val authenticatedEnd = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount()); reportPlayback(item, if (accepted) "IDLE" else "FAILED", actualMs); playbackPositionMs = null; if (_currentCreative.value?.id == item.id) _currentCreative.value = null; _playbackOffset.value = _playbackOffset.value + 1; viewModelScope.launch { finishPlayback(ProofOfPlay(eventId = s.eventId, manifestVersion = s.manifestVersion, screenId = store.credentials()?.screenId ?: "", deviceId = deviceId, campaignId = s.campaignId, creativeId = s.creativeId, scheduleItemId = s.itemId, startedAt = s.startedAt, endedAt = authenticatedEnd ?: Instant.now(), expectedDurationMs = s.expectedDurationMs, actualPlayedMs = actualMs, success = accepted, failureReason = reason ?: if (!accepted) "PLAYBACK_BELOW_COMPLETION_POLICY" else null, appVersion = BuildConfig.VERSION_NAME, assetId = s.assetId, deliveryGrantId = item.deliveryQuota?.id, deliveryQuotaRevision = item.deliveryQuota?.revision, timingVerified = s.timingVerified && authenticatedEnd != null)) } }
     fun sponsoredDisplayCompleted(item: ManifestItem, displayedMs: Long) {
         val credentials = store.credentials() ?: return
         if (displayedMs < 1_000L || item.type != CreativeType.IMAGE) return
@@ -825,14 +838,15 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         val sponsorManifest = active?.version
         viewModelScope.launch {
             val requiresReservation = requiresLocalQuotaReservation(quota)
-            if (requiresReservation && !db.deliveryQuotaDao().consumeOnce(quota.id, quota.revision, eventId)) {
+            val authenticatedEnd = trustedScheduleTime(activeAuthorization, credentials.screenId, SystemClock.elapsedRealtime(), currentBootCount())
+            val endedAt = authenticatedEnd ?: Instant.now()
+            val proofShown = ProofOfPlay(eventId = eventId, manifestVersion = sponsorManifest, screenId = credentials.screenId, deviceId = deviceId, campaignId = item.campaignId, creativeId = item.creativeId, scheduleItemId = item.id, startedAt = endedAt.minusMillis(displayedMs), endedAt = endedAt, expectedDurationMs = item.durationSeconds * 1_000L, actualPlayedMs = displayedMs, success = true, appVersion = BuildConfig.VERSION_NAME, assetId = item.assetId, slot = "SPONSORED", deliveryGrantId = quota.id, deliveryQuotaRevision = quota.revision, timingVerified = authenticatedEnd != null)
+            if (!journal.recordShown(proofShown, currentBootCount(), requiresReservation)) {
                 Log.w("OoroPlayback", "sponsored delivery withheld: authorized quota unavailable campaignId=${item.campaignId} creativeId=${item.creativeId}")
                 return@launch
             }
             if (requiresReservation) refreshPersistedQuotas()
-            val authenticatedEnd = trustedScheduleTime(activeAuthorization, credentials.screenId, SystemClock.elapsedRealtime(), currentBootCount())
-            val endedAt = authenticatedEnd ?: Instant.now()
-            persistPlayback(ProofOfPlay(eventId = eventId, manifestVersion = sponsorManifest, screenId = credentials.screenId, deviceId = deviceId, campaignId = item.campaignId, creativeId = item.creativeId, scheduleItemId = item.id, startedAt = endedAt.minusMillis(displayedMs), endedAt = endedAt, expectedDurationMs = item.durationSeconds * 1_000L, actualPlayedMs = displayedMs, success = true, appVersion = BuildConfig.VERSION_NAME, assetId = item.assetId, slot = "SPONSORED", deliveryGrantId = quota.id, deliveryQuotaRevision = quota.revision, timingVerified = authenticatedEnd != null))
+            ProofSyncScheduler.enqueue(context, "playback-recorded")
         }
     }
     fun setNavigationState(state: NavigationState) { _navigation.value = state.copy(currentLatitude = _location.value?.latitude, currentLongitude = _location.value?.longitude) }

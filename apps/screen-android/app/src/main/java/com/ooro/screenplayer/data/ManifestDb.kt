@@ -9,6 +9,14 @@ import androidx.room.*
 @Entity(tableName = "delivery_quota") data class DeliveryQuotaEntity(@PrimaryKey val grantId: String, val campaignId: String, val revision: Int, val remainingPlays: Int?, val unlimited: Boolean)
 @Entity(tableName = "quota_consumption", indices = [Index(value = ["grantId", "revision"])]) data class QuotaConsumptionEntity(@PrimaryKey val eventId: String, val grantId: String, val revision: Int, val consumedAt: Long = System.currentTimeMillis())
 
+@Entity(tableName = "playback_journal") data class PlaybackJournalEntity(@PrimaryKey val eventId: String, val payload: String, val playedMs: Long, val bootCount: Int?)
+@Dao interface PlaybackJournalDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun put(entity: PlaybackJournalEntity)
+    @Query("SELECT * FROM playback_journal WHERE eventId = :eventId") suspend fun find(eventId: String): PlaybackJournalEntity?
+    @Query("SELECT * FROM playback_journal") suspend fun all(): List<PlaybackJournalEntity>
+    @Query("UPDATE playback_journal SET playedMs = :playedMs WHERE eventId = :eventId") suspend fun checkpoint(eventId: String, playedMs: Long)
+    @Query("DELETE FROM playback_journal WHERE eventId = :eventId") suspend fun delete(eventId: String)
+}
 @Dao interface ManifestDao {
     @Query("SELECT * FROM campaign_manifest WHERE id = 'active' LIMIT 1") suspend fun active(): ManifestEntity?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(entity: ManifestEntity)
@@ -33,6 +41,7 @@ import androidx.room.*
     @Query("DELETE FROM quota_consumption WHERE eventId IN (:eventIds)") suspend fun acknowledgeConsumptions(eventIds: List<String>)
     @Query("UPDATE delivery_quota SET remainingPlays = :remaining WHERE grantId = :grantId AND revision = :revision") suspend fun setRemaining(grantId: String, revision: Int, remaining: Int)
     @Query("UPDATE delivery_quota SET remainingPlays = remainingPlays - 1 WHERE grantId = :grantId AND revision = :revision AND unlimited = 0 AND remainingPlays > 0") suspend fun decrement(grantId: String, revision: Int): Int
+    @Query("UPDATE delivery_quota SET remainingPlays = remainingPlays + 1 WHERE grantId = :grantId AND unlimited = 0 AND remainingPlays IS NOT NULL") suspend fun restore(grantId: String)
     @Transaction suspend fun mergeIncoming(incoming: DeliveryQuotaEntity) {
         val old = find(incoming.grantId)
         if (old == null) put(incoming)
@@ -67,8 +76,8 @@ internal fun ensureDeliveryQuotaTables(db: androidx.sqlite.db.SupportSQLiteDatab
     db.execSQL("CREATE INDEX IF NOT EXISTS index_quota_consumption_grantId_revision ON quota_consumption (grantId, revision)")
 }
 
-@Database(entities = [ManifestEntity::class, ProofEntity::class, ErrorEntity::class, DeliveryQuotaEntity::class, QuotaConsumptionEntity::class], version = 6, exportSchema = false)
-abstract class OoroDatabase : RoomDatabase() { abstract fun manifestDao(): ManifestDao; abstract fun proofDao(): ProofDao; abstract fun errorDao(): ErrorDao; abstract fun deliveryQuotaDao(): DeliveryQuotaDao
+@Database(entities = [ManifestEntity::class, ProofEntity::class, ErrorEntity::class, DeliveryQuotaEntity::class, QuotaConsumptionEntity::class, PlaybackJournalEntity::class], version = 7, exportSchema = false)
+abstract class OoroDatabase : RoomDatabase() { abstract fun manifestDao(): ManifestDao; abstract fun proofDao(): ProofDao; abstract fun errorDao(): ErrorDao; abstract fun deliveryQuotaDao(): DeliveryQuotaDao; abstract fun playbackJournalDao(): PlaybackJournalDao
     companion object {
         internal val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) = ensureDeliveryQuotaTables(db)
@@ -103,10 +112,15 @@ abstract class OoroDatabase : RoomDatabase() { abstract fun manifestDao(): Manif
                 ensureDeliveryQuotaTables(db)
             }
         }
+        internal val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS playback_journal (eventId TEXT NOT NULL PRIMARY KEY, payload TEXT NOT NULL, playedMs INTEGER NOT NULL, bootCount INTEGER)")
+            }
+        }
         @Volatile private var instance: OoroDatabase? = null
         fun get(context: Context) = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context, OoroDatabase::class.java, "ooro.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build().also { instance = it }
         }
     }
 }
