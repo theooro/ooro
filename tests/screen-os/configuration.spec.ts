@@ -50,3 +50,22 @@ test('passenger page with no current token cannot submit', async ({ page }) => {
   await expect(page.getByText('Scan a current QR code')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Send request' })).toHaveCount(0);
 });
+test('group publishing uses the reviewed screen identities and revisions', async ({ page }) => {
+  const groupId = '33333333-3333-4333-8333-333333333333';
+  const targets = [{ displayId: '11111111-1111-4111-8111-111111111111', name: 'Contract screen A', state: 'READY', revision: 4 }, { displayId: '44444444-4444-4444-8444-444444444444', name: 'Contract screen B', state: 'READY', revision: 2 }];
+  await page.route('**/api/admin/widget-sources', route => route.fulfill({ json: { data: [] } }));
+  await page.route('**/screen-os', route => route.fulfill({ json: { data: config } }));
+  await page.route('**/api/admin/widget-cohorts', route => route.fulfill({ json: { data: [{ id: groupId, name: 'Contract cohort', _count: { members: 2 } }] } }));
+  await page.route(`**/api/admin/widget-cohorts/${groupId}`, route => route.fulfill({ json: { data: { id: groupId, name: 'Contract cohort', targets } } }));
+  let published: unknown;
+  await page.route(`**/api/admin/widget-cohorts/${groupId}/widgets`, route => { published = route.request().postDataJSON(); return route.fulfill({ json: { data: { saved: true, publishedScreens: 2 } } }); });
+  await page.goto('/');
+  await page.getByText('Publish widgets to a screen group', { exact: true }).click();
+  await page.getByRole('button', { name: 'Load screen groups' }).click();
+  await page.getByRole('combobox', { name: 'Screen group', exact: true }).selectOption(groupId);
+  await expect(page.getByText('2 screens in Contract cohort', { exact: true })).toBeVisible();
+  await expect(page.getByText('Contract screen B · READY', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Publish current widgets to reviewed group' }).click();
+  await expect(page.getByText('Published widgets to 2 screens.', { exact: false })).toBeVisible();
+  expect(published).toEqual({ widgets: [], targets: targets.map(({ displayId, revision }) => ({ displayId, revision })) });
+});

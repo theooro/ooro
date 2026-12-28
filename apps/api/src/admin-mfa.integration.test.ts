@@ -240,6 +240,7 @@ const sensitive = [
   'PATCH /api/admin/users/:id', 'DELETE /api/admin/users/:id', 'POST /api/admin/users/:id/deactivate', 'POST /api/admin/users/:id/restore', 'POST /api/admin/users/:id/purge', 'POST /api/admin/users/:id/password-reset', 'POST /api/admin/users/:id/mfa-reset', 'POST /api/admin/users/:id/revoke-sessions', 'POST /api/admin/users/invitations', 'POST /api/admin/users/invitations/:id/revoke',
   'POST /api/admin/hiring/hr-access/:userId', 'DELETE /api/admin/hiring/hr-access/:userId', 'DELETE /api/hr/applications/:id',
   'POST /api/admin/widget-sources', 'POST /api/admin/widget-sources/:sourceId/revoke',
+  'PUT /api/admin/displays/widget-cohorts/:groupId/widgets',
   'PUT /api/admin/displays/:displayId/screen-os/widgets', 'POST /api/admin/displays/:displayId/screen-os/technician', 'POST /api/admin/displays/:displayId/screen-os/technician/code', 'PUT /api/admin/displays/:displayId/screen-os/update-controls',
   'POST /api/admin/displays', 'DELETE /api/admin/displays/:displayId', 'PATCH /api/admin/displays/:displayId/assignment', 'POST /api/admin/displays/:displayId/unpair',
   'POST /api/admin/displays/:displayId/driver-pairing-code', 'POST /api/admin/displays/:displayId/player-release', 'PUT /api/admin/displays/:displayId/sponsor-slot',

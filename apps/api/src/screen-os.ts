@@ -1,3 +1,4 @@
+import { MAX_WIDGET_COHORT, publishScreenWidgets } from './domain/screen-widget-publishing.js'
 import { buildDisplayManifest } from './domain/campaign-eligibility.js'
 import { asDeviceOsJson } from './domain/deviceos-http.js'
 import { screenCapabilityProfile } from './domain/screen-capabilities.js'
@@ -35,6 +36,41 @@ export async function technicianManifestAccess(displayId: string) {
   } catch { return { secret: '', recovery: [] as string[] } }
 }
 export function registerScreenOs(app: FastifyInstance) {
+  app.get('/api/admin/displays/widget-cohorts', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store')
+    await requirePermission(request, 'device:read')
+    return response(request, await prisma.screenGroup.findMany({ select: { id: true, name: true, _count: { select: { members: true } } }, orderBy: { name: 'asc' } }))
+  })
+  app.get('/api/admin/displays/widget-cohorts/:groupId', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store')
+    await requirePermission(request, 'device:read')
+    const groupId = z.string().uuid().safeParse((request.params as { groupId: string }).groupId)
+    if (!groupId.success) throw new ApiError('VALIDATION_ERROR', 'A valid group ID is required', 422)
+    const group = await prisma.screenGroup.findUnique({ where: { id: groupId.data }, include: { members: { take: MAX_WIDGET_COHORT + 1, orderBy: { displayId: 'asc' }, select: { display: { select: { id: true, name: true, state: true, screenOsConfiguration: { select: { revision: true } } } } } } } })
+    if (!group) throw notFound('Screen group not found')
+    if (group.members.length > MAX_WIDGET_COHORT) throw new ApiError('WIDGET_COHORT_TOO_LARGE', 'Publish to groups with at most 200 screens', 422)
+    return response(request, { id: group.id, name: group.name, targets: group.members.map(({ display }) => ({ displayId: display.id, name: display.name, state: display.state, revision: display.screenOsConfiguration?.revision ?? 0 })) })
+  })
+  app.put('/api/admin/displays/widget-cohorts/:groupId/widgets', async request => {
+    const auth = await requirePermission(request, 'device:write')
+    const groupId = z.string().uuid().safeParse((request.params as { groupId: string }).groupId)
+    if (!groupId.success) throw new ApiError('VALIDATION_ERROR', 'A valid group ID is required', 422)
+    const input = body(request, z.object({ widgets: screenWidgetsSchema, targets: z.array(z.object({ displayId: z.string().uuid(), revision: z.number().int().nonnegative() }).strict()).min(1).max(MAX_WIDGET_COHORT) }).strict())
+    const result = await prisma.$transaction(async tx => {
+      // Parent FOR UPDATE blocks membership inserts through their foreign key;
+      // member locks also prevent removals until the reviewed publication commits.
+      const [group] = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "ScreenGroup" WHERE id = ${groupId.data}::uuid FOR UPDATE`
+      if (!group) throw notFound('Screen group not found')
+      const members = await tx.$queryRaw<Array<{ displayId: string }>>`SELECT "displayId" FROM "ScreenGroupMember" WHERE "groupId" = ${groupId.data}::uuid ORDER BY "displayId" LIMIT ${MAX_WIDGET_COHORT + 1} FOR UPDATE`
+      const selection = (ids: string[]) => [...new Set(ids)].sort().join(',')
+      if (selection(members.map(member => member.displayId)) !== selection(input.targets.map(target => target.displayId))) throw new ApiError('WIDGET_COHORT_CHANGED', 'Group membership changed; review its targets again. Nothing was published.', 409)
+      return publishScreenWidgets(tx, { ...input, groupId: groupId.data, actor: auth, requestId: request.id })
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 15000 }).catch(error => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') throw new ApiError('SCREEN_CONFIGURATION_CHANGED', 'The group changed concurrently; reload before publishing', 409)
+      throw error
+    })
+    return response(request, result)
+  })
   app.get('/api/admin/widget-sources', async (request, reply) => {
     reply.header('Cache-Control', 'private, no-store')
     await requirePermission(request, 'device:read')
@@ -89,23 +125,7 @@ export function registerScreenOs(app: FastifyInstance) {
     const auth = await requirePermission(request, 'device:write')
     const displayId = displayIdOf(request)
     const input = body(request, z.object({ revision: z.number().int().nonnegative(), widgets: screenWidgetsSchema }).strict())
-    await prisma.$transaction(async tx => {
-      await lockScreen(tx, displayId)
-      const row = await tx.screenOsConfiguration.findUnique({ where: { displayId } })
-      if ((row?.revision ?? 0) !== input.revision) throw new ApiError('SCREEN_CONFIGURATION_CHANGED', 'Reload this screen before saving', 409)
-      // Lock approval rows through commit, so source revocation and authoring cannot race.
-      const ids = [...new Set(input.widgets.map(widget => widget.sourceId))]
-      if (ids.length) await tx.$queryRaw(Prisma.sql`SELECT id FROM "WidgetSource" WHERE id IN (${Prisma.join(ids.map(id => Prisma.sql`${id}::uuid`))}) FOR SHARE`)
-      const sources = await tx.widgetSource.findMany({ where: { id: { in: ids } } })
-      const now = new Date()
-      if (input.widgets.some(widget => !sources.some(source => source.id === widget.sourceId && !source.revokedAt && source.permittedTypes.includes(widget.type))))
-        throw new ApiError('WIDGET_SOURCE_NOT_APPROVED', 'Every widget needs a current source approval for its type', 422)
-      if (resolveScreenWidgets(input.widgets, sources, now).length !== input.widgets.length)
-        throw new ApiError('WIDGET_NOT_FRESH', 'Refresh expired or future-dated content before publishing', 422)
-      await tx.screenOsConfiguration.upsert({ where: { displayId }, create: { displayId, widgets: input.widgets, revision: 1 }, update: { widgets: input.widgets, revision: { increment: 1 } } })
-      await notify(tx, displayId)
-      await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'SCREEN_WIDGETS_PUBLISHED', entityType: 'Display', entityId: displayId, after: { ids: input.widgets.map(widget => widget.id), sourceIds: ids }, requestId: request.id } })
-    })
+    await prisma.$transaction(tx => publishScreenWidgets(tx, { targets: [{ displayId, revision: input.revision }], widgets: input.widgets, actor: auth, requestId: request.id }))
     return response(request, { saved: true, revision: input.revision + 1 })
   })
   app.post('/api/admin/displays/:displayId/screen-os/technician', async (request, reply) => {

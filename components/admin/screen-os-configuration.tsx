@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { screenWidgetTypes, screenWidgetsSchema, type ScreenWidget } from "@/apps/api/src/domain/screen-os-widgets";
 
 type Source = { id: string; name: string; sourceUrl: string; permittedTypes: string[]; revokedAt: string | null };
+type Cohort = { id: string; name: string; targets: Array<{ displayId: string; name: string; state: string; revision: number }> };
 type Configuration = { widgetPlacement?: { layout: string; hasNavigationSlot: boolean; deviceVisibility: string }; revision: number; widgets: ScreenWidget[]; deliveredWidgets: unknown[]; technicianEnabled: boolean; technicianUserIds: string[]; recoveryCodesRemaining: number; updatesPaused: boolean; maintenanceWindowStart: string | null; maintenanceWindowEnd: string | null; reportedCapabilities: unknown; capabilitiesReportedAt: string | null };
 async function call<T>(url: string, method = "GET", value?: unknown): Promise<T> {
   const result = await fetch(url, { method, headers: { "Content-Type": "application/json" }, cache: "no-store", ...(value === undefined ? {} : { body: JSON.stringify(value) }) });
@@ -16,6 +17,10 @@ export function ScreenOsConfiguration({ screenId, canManage, canApproveSources, 
   const [config, setConfig] = useState<Configuration | null>(null);
   const [sources, setSources] = useState<Source[]>([]);
   const [widgets, setWidgets] = useState<ScreenWidget[]>([]);
+  const [groups, setGroups] = useState<Array<{ id: string; name: string; _count: { members: number } }>>([]);
+  const [groupId, setGroupId] = useState("");
+  const [cohort, setCohort] = useState<Cohort | null>(null);
+  const [publishedCohort, setPublishedCohort] = useState<number | null>(null);
   const [technicians, setTechnicians] = useState("");
   const [recovery, setRecovery] = useState<string[]>([]);
   const [code, setCode] = useState<{ code: string; validUntil: string } | null>(null);
@@ -36,6 +41,14 @@ export function ScreenOsConfiguration({ screenId, canManage, canApproveSources, 
     setBusy(true); setMessage("");
     try { await action(); await load(); setMessage("Saved. The screen receives changes at its next authenticated sync."); }
     catch (error) { setMessage(error instanceof Error ? error.message : "Request failed"); }
+    finally { setBusy(false); }
+  }
+  async function reviewGroup(id: string) {
+    setGroupId(id); setCohort(null); setPublishedCohort(null);
+    if (!id) return;
+    setBusy(true);
+    try { setCohort(await call<Cohort>(`/api/admin/widget-cohorts/${id}`)); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Group targets are unavailable"); }
     finally { setBusy(false); }
   }
   const update = (index: number, values: Partial<ScreenWidget>) => setWidgets(items => items.map((widget, at) => at === index ? { ...widget, ...values } : widget));
@@ -61,6 +74,14 @@ export function ScreenOsConfiguration({ screenId, canManage, canApproveSources, 
         <p className="text-sm">Use authorized content snapshots with their original timestamps. Live data providers must be approved before their content is published. Driver cards cannot contain contact details.</p>
         <div className="flex gap-3"><button type="button" className="rounded border px-3 py-2" disabled={widgets.length >= 12} onClick={() => setWidgets(items => [...items, { id: crypto.randomUUID(), type: "ANNOUNCEMENT", sourceId: "", title: "", lines: [] }])}>Add card</button><button type="button" className="rounded border px-3 py-2" onClick={() => void run(async () => { const parsed = screenWidgetsSchema.safeParse(widgets); if (!parsed.success) throw new Error(parsed.error.issues.map(issue => issue.message).join("; ")); await call(base + "/widgets", "PUT", { revision: config.revision, widgets: parsed.data }); })}>Publish widgets</button></div>
       </fieldset>
+      <details><summary className="cursor-pointer font-semibold">Publish widgets to a screen group</summary><fieldset disabled={!canManage || busy} className="mt-3 space-y-3"><legend>Group targeting</legend>
+        <p className="text-sm">This replaces the widget list on every reviewed screen. A changed target list or saved configuration stops publication for the whole group.</p>
+        <button type="button" className="rounded border px-3 py-2" onClick={() => { setBusy(true); void call<typeof groups>("/api/admin/widget-cohorts").then(setGroups).catch(error => setMessage(error.message)).finally(() => setBusy(false)); }}>Load screen groups</button>
+        <label className="block">Screen group<select className={field} value={groupId} onChange={event => void reviewGroup(event.target.value)}><option value="">Choose a group</option>{groups.map(group => <option key={group.id} value={group.id}>{group.name} ({group._count.members} screens)</option>)}</select></label>
+        <button type="button" disabled={!groupId} className="rounded border px-3 py-2" onClick={() => void reviewGroup(groupId)}>Refresh reviewed targets</button>
+        {cohort && <><p>{cohort.targets.length} screens in {cohort.name}</p><ul className="max-h-48 overflow-auto text-sm">{cohort.targets.map(target => <li key={target.displayId}>{target.name} · {target.state}</li>)}</ul><button type="button" className="rounded border px-3 py-2" disabled={!cohort.targets.length} onClick={() => void run(async () => { const parsed = screenWidgetsSchema.safeParse(widgets); if (!parsed.success) throw new Error(parsed.error.issues.map(issue => issue.message).join("; ")); const result = await call<{ publishedScreens: number }>(`/api/admin/widget-cohorts/${cohort.id}/widgets`, "PUT", { widgets: parsed.data, targets: cohort.targets.map(({ displayId, revision }) => ({ displayId, revision })) }); setPublishedCohort(result.publishedScreens); })}>Publish current widgets to reviewed group</button></>}
+        {publishedCohort !== null && <p role="status">Published widgets to {publishedCohort} screens. Changes arrive at each screen’s next authenticated sync.</p>}
+      </fieldset></details>
       <details><summary className="cursor-pointer font-semibold">Technician access</summary><div className="mt-3 space-y-3"><p>{config.technicianEnabled ? "Provisioned" : "Locked"} · {config.recoveryCodesRemaining} recovery entries remain. Recovery is enforced locally by this APK; device audit upload requires a later player integration.</p><label>Authorized technician user IDs (comma separated)<input disabled={!canProvisionTechnicians || busy} className={field} value={technicians} onChange={event => setTechnicians(event.target.value)}/></label>
         {canProvisionTechnicians && <div className="flex gap-3"><button disabled={busy} className="rounded border px-3 py-2" onClick={() => void run(async () => { const result = await call<{ recoveryCodes: string[] }>(base + "/technician", "POST", { enabled: true, technicianUserIds: technicians.split(",").map(value => value.trim()).filter(Boolean) }); setRecovery(result.recoveryCodes); setCode(null); })}>Provision / rotate access</button><button disabled={busy} className="rounded border px-3 py-2" onClick={() => void run(async () => { await call(base + "/technician", "POST", { enabled: false, technicianUserIds: [] }); setRecovery([]); setCode(null); })}>Withdraw access</button></div>}
         <button disabled={busy || !config.technicianEnabled} className="rounded border px-3 py-2" onClick={() => { setBusy(true); void call<{ code: string; validUntil: string }>(base + "/technician/code", "POST", {}).then(setCode).catch(error => setMessage(error.message)).finally(() => setBusy(false)); }}>View current code (audited)</button>
