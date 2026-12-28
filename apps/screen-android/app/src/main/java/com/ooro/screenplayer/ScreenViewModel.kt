@@ -588,7 +588,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             val cachedMainIds = required.mapNotNull { item -> assets.ensure(item)?.let { item.id } }.toSet()
             val sponsorCached = incoming.sponsoredItem?.let { item -> runCatching { assets.ensure(item) }.getOrNull() != null } == true
             val cachedIds = cachedMainIds + if (sponsorCached) setOfNotNull(incoming.sponsoredItem?.id) else emptySet()
-            if (!canCommitDownloadedManifest(required.size, cachedMainIds.size, revokesContent(active?.items.orEmpty().map { it.id }, incoming.items.map { it.id }))) error("required assets are unavailable")
+            if (!canCommitDownloadedManifest(required.size, cachedMainIds.size, revokesContent(active, incoming))) error("required assets are unavailable")
             if (offlineAuthorizationRemainingMillis(authorization, c.screenId, SystemClock.elapsedRealtime(), currentBootCount()) <= 0L) error("manifest authorization expired while assets were prepared")
             failureStage = "ACTIVATE_MANIFEST"
             attempt = attempt.copy(failureStage = failureStage)

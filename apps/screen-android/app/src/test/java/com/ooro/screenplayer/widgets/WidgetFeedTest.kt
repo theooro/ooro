@@ -35,6 +35,16 @@ class WidgetFeedTest {
         assertEquals("windows may cross midnight", listOf("MUSIC"), visible(card("MUSIC", ""","showFrom":"22:00","showUntil":"16:00"""")))
     }
 
+    @Test fun aWindowWithOneEndStillApplies() {
+        assertEquals(emptyList<String>(), visible(card("MUSIC", ""","showUntil":"15:00"""")))
+        assertEquals(emptyList<String>(), visible(card("MUSIC", ""","showFrom":"16:00"""")))
+        assertEquals(listOf("MUSIC"), visible(card("MUSIC", ""","showFrom":"15:00"""")))
+    }
+
+    @Test fun anUnauthorizedCacheShowsNoServerText() {
+        assertEquals(emptyList<String>(), visible("""{"id":"a","type":"ANNOUNCEMENT","title":"Old notice"}""", at = null))
+    }
+
     @Test fun onlySecureLinksBecomeQrCodesAndTextIsBounded() {
         val parsed = parseWidgets("[" + card("SUPPORT", ""","qrUrl":"http://example.test/x"""") + "," + card("LOST_ITEM", ""","qrUrl":"https://example.test/x"""") + "]")
         assertNull(parsed[0].qrUrl)

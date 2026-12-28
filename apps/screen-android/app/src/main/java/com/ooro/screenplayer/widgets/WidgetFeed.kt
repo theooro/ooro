@@ -48,7 +48,8 @@ private fun parseCard(json: JSONObject): WidgetCard {
 
 /** `trustedNow` is authenticated server time, or null when it cannot be established. */
 fun visibleWidgets(cards: List<WidgetCard>, trustedNow: Instant?, timezone: String): List<WidgetCard> {
-    if (trustedNow == null) return cards.filter { it.type !in datedTypes && it.type != WidgetType.CLOCK && it.validUntil == null && it.showFrom == null }
+    // Without trusted time the cache is unauthorised: fall back to the neutral slot.
+    if (trustedNow == null) return emptyList()
     val local = trustedNow.atZone(runCatching { ZoneId.of(timezone) }.getOrDefault(ZoneId.of("Asia/Kolkata"))).toLocalTime()
     return cards.filter { card ->
         val fresh = if (card.type in datedTypes) card.updatedAt != null && card.validUntil != null && !card.updatedAt.isAfter(trustedNow.plusSeconds(300)) else true
@@ -58,7 +59,8 @@ fun visibleWidgets(cards: List<WidgetCard>, trustedNow: Instant?, timezone: Stri
 }
 
 private fun withinDailyWindow(now: LocalTime, from: LocalTime?, until: LocalTime?): Boolean = when {
-    from == null || until == null -> true
+    from == null -> until == null || now < until
+    until == null -> now >= from
     from <= until -> now >= from && now < until
     else -> now >= from || now < until
 }

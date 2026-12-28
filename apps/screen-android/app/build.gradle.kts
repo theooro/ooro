@@ -57,7 +57,7 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
             buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
             buildConfigField("boolean", "USE_MOCK_BACKEND", useMockBackend.toString())
             buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "true")
-            buildConfigField("String", "TECHNICIAN_TEST_SECRET", "\"$technicianTestSecret\""); buildConfigField("boolean", "TECHNICIAN_UNGATED", technicianTestSecret.isBlank().toString())
+            buildConfigField("String", "TECHNICIAN_TEST_SECRET", "\"$technicianTestSecret\""); buildConfigField("boolean", "TECHNICIAN_UNGATED", (project.findProperty("technicianUngated") == "true").toString())
             buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\"")
             buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15")
             buildConfigField("String", "MAP_STYLE_URL", "\"${mapStyleUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")

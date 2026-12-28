@@ -159,6 +159,17 @@ internal fun canCommitDownloadedManifest(requiredCount: Int, verifiedCount: Int,
 internal fun revokesContent(activeItemIds: List<String>, incomingItemIds: List<String>): Boolean =
     !incomingItemIds.toSet().containsAll(activeItemIds)
 
+internal fun revokesContent(active: DeviceManifest?, incoming: DeviceManifest): Boolean {
+    if (active == null) return false
+    val next = (incoming.items + listOfNotNull(incoming.sponsoredItem)).associateBy { it.id }
+    return (active.items + listOfNotNull(active.sponsoredItem)).any { old ->
+        val new = next[old.id] ?: return@any true
+        val endsSooner = new.endAt != null && (old.endAt == null || new.endAt.isBefore(old.endAt))
+        val usedUp = new.deliveryQuota?.let { !it.unlimited && (it.remainingPlays ?: 0) <= 0 } == true
+        endsSooner || usedUp
+    }
+}
+
 /** A background sync may refresh what staff are looking at, never replace it with passenger playback. */
 internal fun stateAfterSync(current: ScreenState, repairMode: Boolean, manifest: DeviceManifest): ScreenState = when {
     current is ScreenState.AuthRecovery || repairMode -> current
