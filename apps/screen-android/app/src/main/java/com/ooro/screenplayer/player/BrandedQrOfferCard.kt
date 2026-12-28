@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.testTag
@@ -49,7 +50,6 @@ private val CardInk = Color(0xFF182A27)
 private val CardMuted = Color(0xFF50615C)
 private val CardPale = Color(0xFFF4F4E9)
 private val OfferGreen = Color(0xFF087B52)
-private const val MIN_QR_SYMBOL_PIXELS = 160
 
 /** Compact, reusable offer composition for the existing QR offer zone. */
 @Composable
@@ -81,6 +81,24 @@ internal fun BrandedQrOfferCard(item: ManifestItem?, modifier: Modifier = Modifi
             }
     ) {
         val edgeInset = if (maxWidth < 170.dp) 4.dp else 7.dp
+        val density = LocalDensity.current
+        val innerWidth = maxWidth - edgeInset * 2 - 16.dp
+        val innerHeight = maxHeight - edgeInset * 2 - 14.dp
+        val compactPane = innerWidth < 175.dp || innerHeight < 400.dp
+        val fullQr = fullCardQrSize(innerWidth, innerHeight, compactPane, offerValue != null, showSupporting = supportingOffer != null && !compactPane)
+        val fullSymbolPixels = with(density) { (fullQr - (if (compactPane) 10.dp else 14.dp)).toPx().roundToInt() }
+        val plan = if (item != null && destination != null && fullSymbolPixels < MIN_QR_SYMBOL_PIXELS)
+            qrFirstPlan(maxWidth, maxHeight, density, listOfNotNull(
+                QrLine("OORO", 17f, 3, "offer-ooro-brand", OfferGreen, FontWeight.ExtraBold),
+                QrLine(merchant, 9f, 5, "offer-brand", CardMuted, FontWeight.SemiBold),
+                QrLine(headline, 13f, 2, "offer-headline", CardInk, FontWeight.Bold),
+                offerValue?.let { QrLine(it, 11f, 1, "offer-value", OfferGreen, FontWeight.ExtraBold) },
+                QrLine(cta, 10f, 4, "offer-cta", OfferGreen, FontWeight.ExtraBold, below = true),
+                QrLine("Open camera • Scan • Explore", 8f, 6, "offer-support", CardMuted, below = true),
+            )) else null
+        if (plan != null && destination != null) {
+            QrFirst(destination, plan, CardPale, "Brand offer QR code", "offer-qr")
+        } else
         Surface(
             modifier = Modifier.fillMaxSize().padding(edgeInset),
             color = CardPale,
@@ -95,7 +113,6 @@ internal fun BrandedQrOfferCard(item: ManifestItem?, modifier: Modifier = Modifi
                 val compact = maxWidth < 175.dp || maxHeight < 400.dp
                 val contentPadding = if (compact) 3.dp else 5.dp
                 val quietPadding = if (compact) 5.dp else 7.dp
-                val density = LocalDensity.current
                 val contentMaxWidth = maxWidth
                 val headlineLines = if (compact) 1 else 2
                 val headlineLineHeight = if (compact) 16 else 19
@@ -103,21 +120,7 @@ internal fun BrandedQrOfferCard(item: ManifestItem?, modifier: Modifier = Modifi
                 val supportingLineHeight = if (compact) 12 else 14
                 val ctaLineHeight = if (compact) 12 else 14
                 val showSupportingOffer = supportingOffer != null && !compact
-                val reservedTextDp = if (compact) {
-                    (19 + 1 + 11 + 2 + headlineLineHeight + (if (offerValue != null) 16 else 0) + 4 + 20 + 2 + 10 + 14).dp
-                } else {
-                    (22 + 4 + 16 + 4 + headlineLineHeight * headlineLines +
-                        (if (showSupportingOffer) 3 + supportingLineHeight * supportingLines else 0) +
-                        (if (offerValue != null) 3 + 18 else 0) + 6 + 32 + 3 + 12 + 14).dp
-                }
-                val qrSize = minOf(
-                    maxWidth - contentPadding * 2,
-                    // Compact legacy panes have shorter font metrics than the
-                    // Compose text boxes consume. Reserve extra vertical slack so
-                    // the CTA/support text never clips; if that leaves too little
-                    // square for the QR, show the explicit unsupported-size state.
-                    maxHeight - reservedTextDp - if (compact) 48.dp else 0.dp,
-                ).coerceAtLeast(0.dp)
+                val qrSize = fullCardQrSize(maxWidth, maxHeight, compact, offerValue != null, showSupportingOffer)
                 val qrSymbolPixels = with(density) { (qrSize - quietPadding * 2).toPx().roundToInt() }
                 val qrCanFit = destination != null && qrSymbolPixels >= MIN_QR_SYMBOL_PIXELS
                 val qrState = produceState<Bitmap?>(null, destination, qrSymbolPixels, qrCanFit) {
@@ -253,4 +256,22 @@ internal fun BrandedQrOfferCard(item: ManifestItem?, modifier: Modifier = Modifi
             }
         }
     }
+}
+
+/** Side of the code square the full composition leaves after its copy. */
+private fun fullCardQrSize(width: Dp, height: Dp, compact: Boolean, hasValue: Boolean, showSupporting: Boolean): Dp {
+    val headlineLines = if (compact) 1 else 2
+    val headlineLineHeight = if (compact) 16 else 19
+    val supportingLines = if (compact) 1 else 2
+    val supportingLineHeight = if (compact) 12 else 14
+    val reserved = if (compact) {
+        (19 + 1 + 11 + 2 + headlineLineHeight + (if (hasValue) 16 else 0) + 4 + 20 + 2 + 10 + 14).dp
+    } else {
+        (22 + 4 + 16 + 4 + headlineLineHeight * headlineLines +
+            (if (showSupporting) 3 + supportingLineHeight * supportingLines else 0) +
+            (if (hasValue) 3 + 18 else 0) + 6 + 32 + 3 + 12 + 14).dp
+    }
+    // Compact legacy panes have shorter font metrics than the Compose text boxes consume. Reserve extra
+    // vertical slack so the CTA and support text never clip; the QR-first arrangement covers the rest.
+    return minOf(width - (if (compact) 3.dp else 5.dp) * 2, height - reserved - if (compact) 48.dp else 0.dp).coerceAtLeast(0.dp)
 }
