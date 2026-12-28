@@ -1,7 +1,7 @@
 package com.ooro.screenplayer.manage
 
 import android.content.Context
-import com.ooro.screenplayer.data.DeviceStore
+import com.ooro.screenplayer.lastManifestSyncAt
 import android.app.ActivityManager
 import android.content.pm.PackageInfo
 import android.net.ConnectivityManager
@@ -81,7 +81,7 @@ class ManagementSync(context: Context) {
         // A replaced player reports nothing until it has proved it still works. A build that cannot
         // sync stays unconfirmed on the server; Android allows no downgrade, so recovery is a newer build.
         if (target.release.packageName == applicationContext.packageName && installedPackageMatches(applicationContext, target.release) &&
-            !selfUpdateHealthy(DeviceStore(applicationContext).lastSuccessfulManifestSyncAt(), applicationContext.packageManager.getPackageInfo(applicationContext.packageName, 0).lastUpdateTime)
+            !updatedPlayerIsHealthy(applicationContext, applicationContext.packageManager.getPackageInfo(applicationContext.packageName, 0).lastUpdateTime)
         ) return
         validateReleaseMetadata(target.release, android.os.Build.VERSION.SDK_INT)
         val dao = db.installStates(); val existing = dao.get(target.id); val id = "${target.id}:${target.attemptNumber}"
@@ -204,6 +204,9 @@ internal inline fun stageArtifact(apk: File, part: File, download: (File) -> Uni
     validate(apk)
     return apk
 }
+
+internal fun updatedPlayerIsHealthy(context: Context, installedAtMillis: Long): Boolean =
+    selfUpdateHealthy(lastManifestSyncAt(context), installedAtMillis)
 
 internal fun selfUpdateHealthy(lastSyncAtMillis: Long?, installedAtMillis: Long): Boolean =
     lastSyncAtMillis != null && lastSyncAtMillis > installedAtMillis

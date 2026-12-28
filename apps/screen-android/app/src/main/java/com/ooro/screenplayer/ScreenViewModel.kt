@@ -910,6 +910,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 missingAssets = counts.second,
                 proofQueued = queued,
                 recentErrors = recentErrors,
+                manifestLastSyncAt = lastManifestSyncAt(context),
             )
         }
     }
