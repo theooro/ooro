@@ -110,8 +110,7 @@ class OfferPanelScreenshotTest {
             assertTrue("offer state missing for $scenario", device.wait(Until.hasObject(By.desc(state)), 10_000))
             if (expectedBrandOffer) {
                 if (expectUnsupportedQr) {
-                    assertTrue("undersized QR must explain the limitation", device.wait(Until.hasObject(By.textContains("Use split 50/25/25 for QR")), 10_000))
-                    assertTrue("unsupported QR must recommend split layout", device.hasObject(By.textContains("Use split 50/25/25")))
+                    assertTrue("undersized panel must not draw an unreadable QR", device.findObject(By.desc("Brand offer QR code")) == null)
                 } else {
                     assertTrue("brand QR missing for $scenario", device.wait(Until.hasObject(By.desc("Brand offer QR code")), 10_000))
                 }
@@ -120,7 +119,7 @@ class OfferPanelScreenshotTest {
                     assertTrue("OORO fallback headline missing for $scenario", device.wait(Until.hasObject(By.text("Advertise your business here")), 5_000))
                     if (scenario == "OFFER_FALLBACK") assertTrue("OORO advertising contact is incorrect", device.hasObject(By.text("+91 7981399132")))
                 } else {
-                    assertTrue("missing QR destination must be clear", device.wait(Until.hasObject(By.text("Offer link unavailable")), 5_000))
+                    assertTrue("passengers must not see link errors", device.findObject(By.textContains("unavailable")) == null)
                 }
                 assertTrue("fallback must not invent a QR", device.findObject(By.desc("Brand offer QR code")) == null)
             }

@@ -60,7 +60,7 @@ class OfflineCachedStartupScreenshotTest {
 
         ActivityScenario.launch<RenderTestActivity>(intent).use {
             device.wait(Until.findObject(By.text("Got it")), 1_000)?.click()
-            assertTrue("missing cache must show an actionable safe state", device.wait(Until.hasObject(By.text("Verifying cached creative…")), 10_000))
+            assertTrue("missing cache must show neutral branding", device.wait(Until.hasObject(By.desc("OORO")), 10_000))
             assertTrue("fallback should remain in the foreground", device.currentPackageName == context.packageName)
         }
     }

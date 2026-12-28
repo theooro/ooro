@@ -3,6 +3,16 @@
 
 package com.ooro.screenplayer
 
+import androidx.compose.foundation.focusable
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import com.ooro.screenplayer.player.NeutralOoro
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -248,7 +258,7 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     colorScheme = darkColorScheme(primary = Yellow, onPrimary = Color(0xFF111316), background = Color(0xFF080A0D), onBackground = Color.White, surface = Panel, onSurface = Color.White, surfaceVariant = PanelRaised, onSurfaceVariant = Muted),
     content = content
 )
-@Composable private fun Root(vm: ScreenViewModel, locationGranted: Boolean, locationMessage: String?, locationState: OptionalLocationState, onRequestLocation: () -> Unit, onOpenAppSettings: () -> Unit, presentationPreference: PresentationPreference, onPresentationPreferenceChanged: (PresentationPreference) -> Unit) { SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.ROOT_COMPOSITION) }; val state by vm.state.collectAsState(); var taps by remember { mutableIntStateOf(0) }; var lastTap by remember { mutableLongStateOf(0L) }; Box(Modifier.fillMaxSize()) { when (state) { ScreenState.Preparing -> Message("Preparing screen…"); is ScreenState.Setup -> { val setup = state as ScreenState.Setup; Setup(vm, setup.message, setup.repair, locationGranted, locationMessage) }; is ScreenState.AuthRecovery -> AuthRecovery(vm, state as ScreenState.AuthRecovery, presentationPreference); is ScreenState.Player -> Player(vm, (state as ScreenState.Player).manifest, presentationPreference = presentationPreference); is ScreenState.Admin -> Admin(vm, (state as ScreenState.Admin).manifest, locationGranted, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged) }; Box(Modifier.size(96.dp).align(Alignment.TopStart).pointerInput(Unit) { detectTapGestures { val now = System.currentTimeMillis(); taps = if (now - lastTap < 2_500) taps + 1 else 1; lastTap = now; if (taps >= 7) { taps = 0; vm.showAdmin() } } }) } }
+@Composable private fun Root(vm: ScreenViewModel, locationGranted: Boolean, locationMessage: String?, locationState: OptionalLocationState, onRequestLocation: () -> Unit, onOpenAppSettings: () -> Unit, presentationPreference: PresentationPreference, onPresentationPreferenceChanged: (PresentationPreference) -> Unit) { SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.ROOT_COMPOSITION) }; val state by vm.state.collectAsState(); var taps by remember { mutableIntStateOf(0) }; var lastTap by remember { mutableLongStateOf(0L) }; var staffView by rememberSaveable { mutableStateOf(false) }; LaunchedEffect(state) { if (state is ScreenState.Admin) staffView = true else if (state is ScreenState.Player) staffView = false }; if (!staffView && (state is ScreenState.AuthRecovery || (state as? ScreenState.Setup)?.repair == true)) { StaffGate { staffView = true }; return }; Box(Modifier.fillMaxSize()) { when (state) { ScreenState.Preparing -> NeutralOoro(Modifier.fillMaxSize()); is ScreenState.Setup -> { val setup = state as ScreenState.Setup; Setup(vm, setup.message, setup.repair, locationGranted, locationMessage) }; is ScreenState.AuthRecovery -> AuthRecovery(vm, state as ScreenState.AuthRecovery, presentationPreference); is ScreenState.Player -> Player(vm, (state as ScreenState.Player).manifest, presentationPreference = presentationPreference); is ScreenState.Admin -> Admin(vm, (state as ScreenState.Admin).manifest, locationGranted, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged) }; Box(Modifier.size(96.dp).align(Alignment.TopStart).pointerInput(Unit) { detectTapGestures { val now = System.currentTimeMillis(); taps = if (now - lastTap < 2_500) taps + 1 else 1; lastTap = now; if (taps >= 7) { taps = 0; vm.showAdmin() } } }) } }
 @Composable private fun Message(text: String) { Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { Text("OORO\n$text", color = Color.White, fontSize = 28.sp) } }
 @Composable private fun Setup(vm: ScreenViewModel, message: String?, repair: Boolean = false, locationGranted: Boolean, locationMessage: String?) {
     var code by remember { mutableStateOf("") }
@@ -641,7 +651,10 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
         if (item == null) {
             val retained = lastReadyImage
             if (retained != null) Image(retained.first, "OORO creative", Modifier.fillMaxSize().clipToBounds(), contentScale = retained.second.toContentScale())
-            else Text(emptyMessage, color = Color.White, fontSize = 24.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            else {
+                LaunchedEffect(emptyMessage) { Log.i("OoroScreen", "neutral content shown: ${emptyMessage.substringBefore('\n')}") }
+                NeutralOoro(Modifier.fillMaxSize())
+            }
         }
         else if (path == null) {
             val retained = lastReadyImage
@@ -792,9 +805,8 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
 
 @Composable
 private fun CreativeLoadPlaceholder(message: String, tag: String) {
-    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-        Text(message, color = Color.LightGray, fontSize = 20.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(24.dp).testTag(tag))
-    }
+    LaunchedEffect(message) { Log.i("OoroScreen", "neutral content shown: ${message.substringBefore('\n')}") }
+    Box(Modifier.fillMaxSize().testTag(tag)) { NeutralOoro(Modifier.fillMaxSize()) }
 }
 
 private fun captureLastVideoFrame(view: PlayerView?, fitMode: FitMode): Pair<androidx.compose.ui.graphics.ImageBitmap, FitMode>? {
@@ -829,23 +841,21 @@ private fun creativeDuration(item: ManifestItem) = item.durationSeconds * 1000L
     val showMap = navigationMapIsVisible(nav.active)
     Box(modifier.background(Panel).clipToBounds().padding(4.dp)) {
         if (showMap) MapPanel(nav, Modifier.fillMaxSize().clipToBounds(), onMapHealth)
-        else Box(Modifier.fillMaxSize().background(Panel))
+        else NeutralOoro(Modifier.fillMaxSize())
         if (nav.active) {
             Text("▲", color = Yellow, fontSize = 22.sp, modifier = Modifier.align(Alignment.Center))
             if ((nav.nextInstruction ?: nav.destinationName) != null) Text(nav.nextInstruction ?: nav.destinationName.orEmpty(), color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.TopStart).fillMaxWidth().background(Color(0xAA121820)).padding(horizontal = 6.dp, vertical = 4.dp))
         }
     }
 }
-@Composable private fun MapPanel(nav: NavigationState, modifier: Modifier, onMapHealth: (Boolean, String?) -> Unit) {
+@Composable internal fun MapPanel(nav: NavigationState, modifier: Modifier, onMapHealth: (Boolean, String?) -> Unit) {
     SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.MAP_COMPOSITION) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val styleUri = remember { ConfiguredMapStyleProvider(BuildConfig.MAP_STYLE_URL).styleUri() }
     if (styleUri == null) {
         LaunchedEffect(Unit) { onMapHealth(false, "Map provider is not configured") }
-        Box(modifier.background(Color(0xFF263238)), contentAlignment = Alignment.Center) {
-            Text("Map unavailable · configure map style", color = Color.LightGray, fontSize = 13.sp)
-        }
+        NeutralOoro(modifier)
         return
     }
     remember(context.applicationContext) {
@@ -960,8 +970,8 @@ private fun creativeDuration(item: ManifestItem) = item.durationSeconds * 1000L
                 vehicleMarker = null
             }
         )
-        if (latitude == null || longitude == null) Text("Map ready · location unavailable", color = Color.White, fontSize = 14.sp, modifier = Modifier.align(Alignment.Center).background(Color(0xAA121820)).padding(8.dp))
-        else if (!mapLoaded && mapError != null) Text("Map tiles unavailable", color = Color.LightGray, fontSize = 13.sp, modifier = Modifier.align(Alignment.BottomStart).background(Color(0xAA121820)).padding(6.dp))
+        // A map without a position, or without tiles, tells a passenger nothing.
+        if (latitude == null || longitude == null || (!mapLoaded && mapError != null)) NeutralOoro(Modifier.fillMaxSize())
     }
 }
 
@@ -973,7 +983,7 @@ private fun distanceMeters(start: LatLng, end: LatLng): Double {
     return earthRadius * 2 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1 - a))
 }
 
-@Composable private fun OfferPanel(item: ManifestItem?, modifier: Modifier) {
+@Composable internal fun OfferPanel(item: ManifestItem?, modifier: Modifier) {
     BrandedQrOfferCard(item, modifier.fillMaxSize().clipToBounds())
 }
 
@@ -1369,6 +1379,27 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
             Text(label, color = Muted, fontSize = 10.sp, maxLines = 1)
         }
     }
+}
+
+/** Neutral branding; the remote's OK key, or seven taps top-left, opens the screen behind it. */
+@Composable internal fun StaffGate(onReveal: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    var taps by remember { mutableIntStateOf(0) }
+    var lastTap by remember { mutableLongStateOf(0L) }
+    Box(Modifier.fillMaxSize().onKeyEvent { event ->
+        val ok = event.key == Key.DirectionCenter || event.key == Key.Enter
+        if (ok && event.type == KeyEventType.KeyUp) onReveal()
+        ok
+    }.focusRequester(focus).focusable()) {
+        NeutralOoro(Modifier.fillMaxSize())
+        Box(Modifier.size(96.dp).align(Alignment.TopStart).pointerInput(Unit) { detectTapGestures {
+            val now = System.currentTimeMillis()
+            taps = if (now - lastTap < 2_500) taps + 1 else 1
+            lastTap = now
+            if (taps >= 7) onReveal()
+        } })
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
 }
 
 @Composable private fun SetupMessage(message: String) {

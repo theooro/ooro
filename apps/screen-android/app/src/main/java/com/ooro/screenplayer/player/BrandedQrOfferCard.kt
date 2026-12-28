@@ -211,28 +211,10 @@ internal fun BrandedQrOfferCard(item: ManifestItem?, modifier: Modifier = Modifi
                             contentScale = ContentScale.Fit,
                             filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
                         )
-                        destination != null && !qrCanFit -> Text(
-                            "Use split 50/25/25 for QR",
-                            color = CardInk,
-                            fontSize = if (compact) 10.sp else 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.size(qrSize).semantics { contentDescription = "QR unsupported at this panel size" }.testTag("offer-qr-unsupported"),
-                        )
-                        destination != null -> Text(
-                            "QR unavailable",
-                            color = CardInk,
-                            fontSize = 10.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.size(qrSize).testTag("offer-qr-error"),
-                        )
-                        else -> Text(
-                            "Offer link unavailable",
-                            color = CardInk,
-                            fontSize = 10.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.testTag("offer-qr-error"),
-                        )
+                        // Passengers get the offer without a code; the reason is for staff, not this screen.
+                        destination != null && !qrCanFit -> Spacer(Modifier.size(qrSize).testTag("offer-qr-unsupported"))
+                        destination != null -> Spacer(Modifier.size(qrSize).testTag("offer-qr-error"))
+                        else -> Spacer(Modifier.testTag("offer-qr-error"))
                     }
                     Spacer(Modifier.height(5.dp))
                     if (qrImage != null) {
