@@ -4,7 +4,7 @@ import { siteUrl } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: { absolute: "Auto & Cab Screen Advertising in Bengaluru | OORO" },
-  description: "Your next customer could be in the next auto. OORO helps Bengaluru businesses and brands plan advertising on passenger-facing digital screens inside auto-rickshaws. Availability is confirmed before booking.",
+  description: "Your next customer could be in the next auto. OORO plans ads on passenger screens in Bengaluru auto-rickshaws.",
   alternates: { canonical: "/" },
   openGraph: {
     title: "Auto & Cab Screen Advertising in Bengaluru | OORO",

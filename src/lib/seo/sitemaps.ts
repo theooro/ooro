@@ -4,22 +4,20 @@ import { cities } from "@/src/data/seo/locations-registry";
 import { formats, founders, industries } from "@/src/data/seo/catalog";
 import { units } from "../../data/seo/admin-hierarchy";
 import { adminIndexGate } from "./admin-index-gate";
+import { comparisons } from "../../data/seo/comparisons";
+import { globalMarkets } from "../../data/seo/global-markets";
+import { marketGate } from "./global-gate";
 export type SitemapPartition =
   | "core"
+  | "formats"
   | "states"
   | "districts"
-  | "metros-zones"
+  | "cities"
   | "localities"
+  | "global"
   | `towns-${number}`;
 const buckets: Map<SitemapPartition, string[]> = new Map();
-for (const key of [
-  "core",
-  "states",
-  "districts",
-  "metros-zones",
-  "localities",
-  "towns-1",
-] as const)
+for (const key of ["core", "formats", "states", "districts", "cities", "localities", "global"] as const)
   buckets.set(key, []);
 let towns = 0;
 for (const u of units.values()) {
@@ -32,17 +30,16 @@ for (const u of units.values()) {
         : u.level === "DISTRICT"
           ? "districts"
           : u.metro === u.slug
-            ? "metros-zones"
-            : u.level.startsWith("TOWN_")
+            ? "cities"
+            : u.level.startsWith("TOWN_") || u.level === "VILLAGE"
               ? `towns-${1 + Math.floor(towns++ / 25000)}`
               : ["LOCALITY", "WARD"].includes(u.level) ||
                   u.path.startsWith("/ads-in/")
                 ? "localities"
-                : "metros-zones";
+                : "cities";
   if (!buckets.has(part)) buckets.set(part, []);
   buckets.get(part)!.push(u.path);
 }
-export const sitemapPartitions = [...buckets.keys()];
 export interface SitemapEntry {
   path: string;
   lastmod: string | null;
@@ -72,6 +69,10 @@ const corePaths = [
   "/auto-advertising-cost-bengaluru",
   "/guides",
   "/tools/ad-budget-planner",
+  "/tools/cpm-compare",
+  "/research/india-dooh-mobility-benchmark",
+  "/press",
+  ...comparisons.map((c) => `/compare/${c.slug}`),
 ];
 export function sitemapEntries(partition: SitemapPartition): SitemapEntry[] {
   const entries = (
@@ -80,6 +81,13 @@ export function sitemapEntries(partition: SitemapPartition): SitemapEntry[] {
     lastmod: string | null = seoReviewedOn,
   ) => paths.map((path) => ({ path, priority, lastmod }));
   const pages = entries(buckets.get(partition) ?? [], 0.7, "2026-12-20");
+  if (partition === "formats")
+    return entries(["/formats", ...formats.map((format) => `/formats/${format.slug}`)], 0.8, "2026-12-27");
+  if (partition === "global")
+    return [
+      ...entries(["/global"], 0.5, "2026-12-27"),
+      ...entries(globalMarkets.filter((m) => marketGate(m).index).map((m) => `/global/${m.slug}`), 0.5),
+    ];
   if (partition !== "core") return pages;
   return [
     ...pages,
@@ -91,7 +99,6 @@ export function sitemapEntries(partition: SitemapPartition): SitemapEntry[] {
     ...entries(
       [
         "/advertising",
-        "/formats",
         "/industries",
         "/tools/dooh-cost-calculator",
         "/tools/campaign-brief-builder",
@@ -107,7 +114,6 @@ export function sitemapEntries(partition: SitemapPartition): SitemapEntry[] {
     ),
     ...entries(
       [
-        ...formats.map((format) => `/formats/${format.slug}`),
         ...industries.map((industry) => `/industries/${industry.slug}`),
       ],
       0.7,
@@ -124,6 +130,7 @@ export function sitemapEntries(partition: SitemapPartition): SitemapEntry[] {
     })),
   ];
 }
+export const sitemapPartitions = [...buckets.keys()].filter((partition) => sitemapEntries(partition).length > 0);
 export function escapeXml(text: string): string {
   return text.replace(
     /[<>&"']/g,

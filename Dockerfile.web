@@ -54,6 +54,8 @@ COPY --from=build /app/src/lib/seo/redirects.ts ./src/lib/seo/redirects.ts
 COPY --from=build /app/src/data/seo/catalog.ts /app/src/data/seo/locations-registry.ts ./src/data/seo/
 COPY --from=build /app/.next ./.next
 COPY --from=build /app/public ./public
+# Per-district village files, read when an India coverage page is rendered.
+COPY --from=build /app/src/data/seo/india-villages ./src/data/seo/india-villages
 COPY --from=build /app/scripts/diagnose-super-admin.mjs ./scripts/diagnose-super-admin.mjs
 
 EXPOSE 8080

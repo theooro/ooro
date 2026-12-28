@@ -1,4 +1,6 @@
-import { readFileSync, writeFileSync, renameSync } from "node:fs";
+// LGD / Census import: districts, towns and villages.
+//   tsx scripts/import-india-admin.ts <files.csv|json...> [--national] [--check]
+import { readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import { parse } from "csv-parse/sync";
 import {
   slugify,
@@ -22,7 +24,8 @@ const stateAliases = new Map(
   }),
 );
 const districts = new Map<string, ImportRow>(),
-  towns = new Map<string, ImportRow>();
+  towns = new Map<string, ImportRow>(),
+  villages = new Map<string, Map<string, ImportRow>>();
 const codes = new Set<string>();
 for (const file of files) {
   const data = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
@@ -89,6 +92,20 @@ for (const file of files) {
             : fail("unknown town classification");
     const isTown = level !== "DISTRICT";
     if (isTown && !town) fail("town name missing");
+    const village = get("village", "villageName", "Village Name (In English)", "nameOfVillage");
+    if (village) {
+      const code = get("villageCode", "villageLgdCode", "lgdCode");
+      const census = get("censusCode", "Census 2011 Code", "villageCensusCode");
+      const value = code || census;
+      if (!/^\d+$/.test(value)) fail("village needs a numeric LGD or Census code");
+      const key = "village/" + (code ? "lgd" : "census") + "/" + value;
+      if (codes.has(key)) fail("invalid or duplicate code " + key);
+      codes.add(key);
+      if (!villages.has(id)) villages.set(id, new Map());
+      const slug = id + "-village-" + (code ? "lgd-" : "census-") + value;
+      villages.get(id)!.set(slug, { level: "VILLAGE", slug, name: village, parentSlug: id, lgdCode: code || undefined, censusCode: census || undefined });
+      continue;
+    }
     const lgdCode = get(
       "lgdCode",
       isTown ? "townLgdCode" : "districtCode",
@@ -148,8 +165,7 @@ for (const file of files) {
     target.set(slug, row);
   }
 }
-for (const row of towns.values()) {
-  const id = row.parentSlug!;
+for (const id of [...[...towns.values()].map((t) => t.parentSlug!), ...villages.keys()]) {
   if (!districts.has(id)) {
     const district = units.get(id);
     if (
@@ -169,6 +185,7 @@ console.log({
   towns: towns.size,
   statutory,
   census: towns.size - statutory,
+  villages: [...villages.values()].reduce((n, rows) => n + rows.size, 0),
 });
 if (
   args.includes("--national") &&
@@ -178,12 +195,16 @@ if (
     new Set([...districts.values()].map((d) => d.parentSlug)).size !== 36)
 )
   throw Error("National snapshot count mismatch");
-if (!args.includes("--check")) {
-  const output = "src/data/seo/india-import.json";
+function write(output: string, rows: unknown) {
   const tmp = output + "." + process.pid;
-  writeFileSync(
-    tmp,
-    JSON.stringify([...districts.values(), ...towns.values()], null, 2) + "\n",
-  );
+  writeFileSync(tmp, JSON.stringify(rows, null, 2) + "\n");
   renameSync(tmp, output);
+}
+if (!args.includes("--check")) {
+  // A village-only run must not wipe the district and town snapshot.
+  if (districts.size || towns.size)
+    write("src/data/seo/india-import.json", [...districts.values(), ...towns.values()]);
+  if (villages.size) mkdirSync("src/data/seo/india-villages", { recursive: true });
+  for (const [district, rows] of villages)
+    write(`src/data/seo/india-villages/${district}.json`, [...rows.values()].map(({ slug, name, lgdCode, censusCode }) => ({ slug, name, lgdCode, censusCode })));
 }

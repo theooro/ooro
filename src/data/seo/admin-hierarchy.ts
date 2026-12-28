@@ -19,6 +19,7 @@ export interface AdminUnit {
     | "MUNICIPAL_CORPORATION"
     | "TOWN_STATUTORY"
     | "TOWN_CENSUS"
+    | "VILLAGE"
     | "ZONE"
     | "WARD"
     | "LOCALITY"
@@ -139,9 +140,8 @@ for (const c of cities)
       path: cityPath(c),
       aliases: c.aliases,
       commuterProfile: c.context,
-      fleetStatus: ["bengaluru", "chennai", "hyderabad"].includes(c.slug)
-        ? "VERIFIED_ACTIVE"
-        : "WAITLIST",
+      // Only the launch market has a public field reference; every other city is a waitlist.
+      fleetStatus: c.status === "ACTIVE_PILOT" ? "ONBOARDING" : "WAITLIST",
       ...(c.slug === "bengaluru"
         ? { areaSqKm: 712, wardCount: 369 }
         : c.slug === "chennai"
