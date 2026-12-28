@@ -45,6 +45,7 @@ import { proofKey } from './domain/proof-retention.js'
 import { sealPayoutValue, validPayoutValue } from './domain/payout-data.js'
 import { cutoffBefore, maxPlaybackAgeDays, playbackRefusal } from './domain/playback-authorization.js'
 import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand } from './domain/display-command.js'
+import { DEVICEOS_COMMAND_TTL_MS, DEVICEOS_OPEN_STATES, deviceOsAckApplies } from './domain/deviceos-command.js'
 import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay } from './domain/proof-policy.js'
 import { completeMfaChallenge, mfaFreshMillis, resetAdminMfa, startMfaChallenge, stepUpMfa, unlockEnrollment } from './domain/admin-mfa.js'
 import { canAdmin, adminRoles, isAdminRole, requiresMfa, deviceOsDeploymentRoles, deviceOsReleaseRoles, deviceOsWriteRoles } from './domain/admin-auth.js'
@@ -1197,12 +1198,22 @@ app.get('/api/deviceos/state', async (request, reply) => {
   return ok(request, asDeviceOsJson({ managedDeviceId: device.id, displayId: device.displayId, enrollmentStatus: device.enrollmentStatus, desiredStateVersion: device.desiredStateVersion, installerCapability: { eligible: installerEligible, verified: installerVerified, unavailableReason: !installerEligible ? 'DEVICE_OWNER_INSTALLER_REQUIRED' : !installerVerified ? 'STAGING_INSTALL_VERIFICATION_REQUIRED' : undefined }, targets: deviceTargets }), reply)
 })
 
+/** Closes timed-out commands, so their status never suggests they are still on the way. */
+async function expireDeviceOsCommands(managedDeviceId: string, now: Date) {
+  const expired = { managedDeviceId, expiresAt: { lte: now } }
+  await prisma.deviceOsCommand.updateMany({ where: { ...expired, status: 'QUEUED' }, data: { status: 'FAILED', failedAt: now, errorCode: 'EXPIRED', errorMessage: 'Command expired before delivery' } })
+  await prisma.deviceOsCommand.updateMany({ where: { ...expired, status: { in: DEVICEOS_OPEN_STATES } }, data: { status: 'FAILED', failedAt: now, errorCode: 'EXPIRED_UNACKNOWLEDGED', errorMessage: 'Command expired without a result from the device' } })
+}
+
 app.get('/api/deviceos/commands', async (request, reply) => {
   const device = await authenticateDeviceOs(request)
   const now = new Date()
-  await prisma.deviceOsCommand.updateMany({ where: { managedDeviceId: device.id, status: 'QUEUED', expiresAt: { lt: now } }, data: { status: 'FAILED', failedAt: now, errorCode: 'EXPIRED', errorMessage: 'Command expired before delivery' } })
-  const commands = await prisma.deviceOsCommand.findMany({ where: { managedDeviceId: device.id, status: 'QUEUED', OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }, orderBy: { createdAt: 'asc' }, take: 20 })
-  if (commands.length) await prisma.deviceOsCommand.updateMany({ where: { id: { in: commands.map((command) => command.id) } }, data: { status: 'DELIVERED', deliveredAt: now } })
+  await expireDeviceOsCommands(device.id, now)
+  // Offered on every poll until the device reports an outcome, so a lost response loses nothing.
+  // The agent journals command ids and never repeats an action it already holds.
+  const commands = await prisma.deviceOsCommand.findMany({ where: { managedDeviceId: device.id, status: { in: DEVICEOS_OPEN_STATES }, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }, orderBy: { createdAt: 'asc' }, take: 20 })
+  const first = commands.filter((command) => command.status === 'QUEUED').map((command) => command.id)
+  if (first.length) await prisma.deviceOsCommand.updateMany({ where: { id: { in: first }, status: 'QUEUED' }, data: { status: 'DELIVERED', deliveredAt: now } })
   return ok(request, asDeviceOsJson(commands.map((command) => ({ id: command.id, commandType: command.commandType, packageName: command.packageName, payload: command.payload, expiresAt: command.expiresAt }))), reply)
 })
 
@@ -1212,8 +1223,12 @@ app.post('/api/deviceos/commands/:commandId/ack', async (request, reply) => {
   const input = bodyOf(request, z.object({ status: z.enum(['RECEIVED', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'PENDING_USER_ACTION', 'UNSUPPORTED']), errorCode: z.string().max(120).optional(), errorMessage: z.string().max(1000).optional(), metadata: z.record(z.string(), z.unknown()).optional() }))
   const command = await prisma.deviceOsCommand.findFirst({ where: { id: commandId, managedDeviceId: device.id } })
   if (!command) throw notFound('DeviceOS command not found')
+  // A repeated or stale acknowledgement answers with the current command: refusing it would leave
+  // the agent retrying it ahead of every later command.
+  if (!deviceOsAckApplies(command, input.status)) return ok(request, asDeviceOsJson(command), reply)
   const updated = await prisma.$transaction(async (tx) => {
-    const row = await tx.deviceOsCommand.update({ where: { id: command.id }, data: { status: input.status, acknowledgedAt: new Date(), failedAt: input.status === 'FAILED' ? new Date() : undefined, errorCode: input.errorCode, errorMessage: input.errorMessage, payload: input.metadata ? { ...(command.payload as Record<string, unknown> | null ?? {}), result: input.metadata } as any : undefined } })
+    const [row] = await tx.deviceOsCommand.updateManyAndReturn({ where: { id: command.id, status: command.status }, data: { status: input.status, acknowledgedAt: new Date(), failedAt: input.status === 'FAILED' ? new Date() : null, errorCode: input.errorCode ?? null, errorMessage: input.errorMessage ?? null, payload: input.metadata ? { ...(command.payload as Record<string, unknown> | null ?? {}), result: input.metadata } as any : undefined } })
+    if (!row) throw new ApiError('COMMAND_STATE_CONFLICT', 'Command changed while it was being acknowledged; retry', 409)
     await tx.deviceOsAuditEvent.create({ data: { managedDeviceId: device.id, action: 'DEVICE_COMMAND_ACKNOWLEDGED', entityType: 'DeviceOsCommand', entityId: command.id, after: { commandType: command.commandType, packageName: command.packageName, status: input.status } as any, requestId: request.id } })
     return row
   })
@@ -1401,7 +1416,17 @@ app.post('/api/admin/deviceos/devices/:managedDeviceId/commands', async (request
   if (!application) throw new ApiError('APPLICATION_NOT_REGISTERED', 'The package is not a registered managed application', 422)
   if (input.commandType === 'UNINSTALL_APP' && (application.critical || !application.remoteUninstallAllowed || input.packageName === device.agentPackageName || input.packageName === 'com.ooro.screenplayer')) throw new ApiError('UNINSTALL_NOT_ALLOWED', 'Only explicitly allowlisted noncritical applications may be remotely uninstalled', 422)
   const command = await prisma.$transaction(async (tx) => {
-    const created = await tx.deviceOsCommand.create({ data: { managedDeviceId, commandType: input.commandType, packageName: input.packageName, payload: input.payload as any, expiresAt: new Date(Date.now() + 10 * 60 * 1000) } })
+    // Asking again while the same command is still open returns that command: a double click or a
+    // retried request must not run the action twice.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`deviceos-command:${managedDeviceId}`}))`
+    const open = await tx.deviceOsCommand.findMany({ where: { managedDeviceId, commandType: input.commandType, packageName: input.packageName, status: { in: DEVICEOS_OPEN_STATES }, expiresAt: { gt: new Date() } } })
+    const same = open.find((row) => {
+      const payload = { ...(row.payload as Record<string, unknown> | null) }
+      delete payload.result
+      return sameIdempotentCommand({ commandType: row.commandType, payload }, { commandType: input.commandType, payload: input.payload ?? {} })
+    })
+    if (same) return same
+    const created = await tx.deviceOsCommand.create({ data: { managedDeviceId, commandType: input.commandType, packageName: input.packageName, payload: input.payload as any, expiresAt: new Date(Date.now() + DEVICEOS_COMMAND_TTL_MS) } })
     await tx.deviceOsAuditEvent.create({ data: { managedDeviceId, actorId: auth.userId, actorRole: auth.role, action: 'DEVICE_COMMAND_QUEUED', entityType: 'DeviceOsCommand', entityId: created.id, after: { commandType: input.commandType, packageName: input.packageName } as any, requestId: request.id } })
     return created
   })
@@ -1411,6 +1436,7 @@ app.post('/api/admin/deviceos/devices/:managedDeviceId/commands', async (request
 app.get('/api/admin/deviceos/devices/:managedDeviceId/commands', async (request, reply) => {
   await requireRoles(request, adminRoles)
   const { managedDeviceId } = request.params as { managedDeviceId: string }
+  await expireDeviceOsCommands(managedDeviceId, new Date())
   return ok(request, asDeviceOsJson(await prisma.deviceOsCommand.findMany({ where: { managedDeviceId }, orderBy: { createdAt: 'desc' }, take: 100 })), reply)
 })
 
@@ -1688,6 +1714,8 @@ app.get('/api/admin/displays/:displayId/manifest-debug', async (request, reply) 
 app.get('/api/device/commands', async (request, reply) => {
   const display = await authenticateDisplay(request)
   const now = new Date()
+  // Most polls find nothing: answer those with one indexed read, so screens can poll often.
+  if (!await prisma.displayCommand.findFirst({ where: { displayId: display.id, status: { in: ['QUEUED', 'DELIVERED'] } }, select: { id: true } })) return ok(request, [], reply)
   await prisma.displayCommand.updateMany({
     where: { displayId: display.id, status: { in: ['QUEUED', 'DELIVERED'] }, expiresAt: { lte: now } },
     data: { status: 'EXPIRED', failedAt: now, error: 'Command expired before acknowledgement' },

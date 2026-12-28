@@ -65,14 +65,57 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
       return res.json().data.map((item: { id: string }) => item.id)
     }
     assert.deepEqual(await pollCommands(deviceTwoHeaders), [])
+    assert.ok(Date.parse(queued.json().data.expiresAt) - Date.now() > 3 * 15 * 60_000, 'expiry must allow several 15-minute polls')
+    // Issuing the same open command again must not run the action twice.
+    assert.equal((await enqueue(adminHeaders)).json().data.id, commandId)
     assert.deepEqual(await pollCommands(deviceOneHeaders), [commandId])
-    assert.deepEqual(await pollCommands(deviceOneHeaders), [])
-    const acknowledge = (headers: typeof deviceOneHeaders) => app.inject({
-      method: 'POST', url: `/api/deviceos/commands/${commandId}/ack`, headers, payload: { status: 'SUCCEEDED' },
+    const firstDelivery = await prisma.deviceOsCommand.findUniqueOrThrow({ where: { id: commandId } })
+    assert.equal(firstDelivery.status, 'DELIVERED')
+    assert.equal(firstDelivery.acknowledgedAt, null)
+    // The response may have been lost, so it is offered again until the device answers.
+    assert.deepEqual(await pollCommands(deviceOneHeaders), [commandId])
+    assert.deepEqual((await prisma.deviceOsCommand.findUniqueOrThrow({ where: { id: commandId } })).deliveredAt, firstDelivery.deliveredAt)
+    const acknowledge = (headers: typeof deviceOneHeaders, status = 'SUCCEEDED', id: string = commandId) => app.inject({
+      method: 'POST', url: `/api/deviceos/commands/${id}/ack`, headers, payload: { status },
     })
+    const row = (id: string) => prisma.deviceOsCommand.findUniqueOrThrow({ where: { id } })
     assert.equal((await acknowledge(deviceTwoHeaders)).statusCode, 404)
+    assert.equal((await acknowledge(deviceOneHeaders, 'PROCESSING')).statusCode, 200)
+    assert.equal((await acknowledge(deviceOneHeaders, 'RECEIVED')).json().data.status, 'PROCESSING')
+    assert.deepEqual(await pollCommands(deviceOneHeaders), [commandId])
+    assert.equal((await row(commandId)).status, 'PROCESSING')
     assert.equal((await acknowledge(deviceOneHeaders)).statusCode, 200)
-    assert.equal((await prisma.deviceOsCommand.findUniqueOrThrow({ where: { id: commandId } })).status, 'SUCCEEDED')
+    const succeeded = await row(commandId)
+    assert.equal(succeeded.status, 'SUCCEEDED')
+    assert.deepEqual(await pollCommands(deviceOneHeaders), [])
+    // A repeated or stale acknowledgement is accepted and changes nothing: an error would block the agent's queue.
+    for (const status of ['SUCCEEDED', 'FAILED', 'RECEIVED']) {
+      const late = await acknowledge(deviceOneHeaders, status)
+      assert.equal(late.statusCode, 200, late.body)
+      assert.equal(late.json().data.status, 'SUCCEEDED')
+    }
+    assert.deepEqual((await row(commandId)).acknowledgedAt, succeeded.acknowledgedAt)
+
+    const past = new Date(Date.now() - 1_000)
+    const never = (await enqueue(adminHeaders)).json().data.id as string
+    assert.notEqual(never, commandId)
+    await prisma.deviceOsCommand.update({ where: { id: never }, data: { expiresAt: past } })
+    // An administrator sees the expiry even when the device never polls.
+    const listed = await app.inject({ method: 'GET', url: commandPath, headers: adminHeaders })
+    assert.equal(listed.json().data.find((item: { id: string }) => item.id === never).status, 'FAILED')
+    assert.equal((await row(never)).errorCode, 'EXPIRED')
+    assert.deepEqual(await pollCommands(deviceOneHeaders), [])
+
+    const silent = (await enqueue(adminHeaders)).json().data.id as string
+    assert.deepEqual(await pollCommands(deviceOneHeaders), [silent])
+    await prisma.deviceOsCommand.update({ where: { id: silent }, data: { expiresAt: past } })
+    assert.deepEqual(await pollCommands(deviceOneHeaders), [])
+    assert.equal((await row(silent)).status, 'FAILED')
+    assert.equal((await row(silent)).errorCode, 'EXPIRED_UNACKNOWLEDGED')
+    // The device's own result, arriving late, is the truth.
+    assert.equal((await acknowledge(deviceOneHeaders, 'SUCCEEDED', silent)).statusCode, 200)
+    const recovered = await row(silent)
+    assert.deepEqual([recovered.status, recovered.errorCode, recovered.failedAt], ['SUCCEEDED', null, null])
 
     const release = await prisma.applicationRelease.create({ data: { applicationId: registeredApplicationId, packageName: 'com.ooro.integration', versionCode: 1, versionName: '1.0.0', minSdk: 26, targetSdk: 35, sha256: 'ab'.repeat(32), certificateSha256: 'cd'.repeat(32), storageKey: `deviceos-test-${randomUUID()}.apk`, sizeBytes: 4, approvalStatus: 'APPROVED' } })
     const campaign = await prisma.deploymentCampaign.create({ data: { name: 'DeviceOS integration campaign', applicationId: registeredApplicationId, releaseId: release.id, state: 'ACTIVE', targetingMode: 'DEVICES', cohortSeed: randomUUID(), createdBy: admin.id } })
@@ -205,5 +248,31 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
     await prisma.display.deleteMany({ where: { id: { in: [displayOne.id, displayTwo.id] } } })
     await prisma.managedApplication.deleteMany({ where: { packageName: 'com.ooro.integration' } })
     await prisma.user.deleteMany({ where: { id: { in: [admin.id, regularAdmin.id, support.id] } } })
+  }
+})
+
+test('Screen Player commands whose response was lost are offered again until acknowledged', { skip: !enabled }, async () => {
+  const token = randomUUID()
+  const display = await prisma.display.create({ data: { deviceId: `lost-${randomUUID()}`, name: 'Lost response', state: 'READY', deviceTokenHash: hashSecret(token), pairingStatus: 'PAIRED' } })
+  const headers = { authorization: `Bearer ${token}` }
+  const poll = async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/device/commands', headers })
+    assert.equal(res.statusCode, 200, res.body)
+    return res.json().data.map((item: { id: string }) => item.id)
+  }
+  try {
+    assert.deepEqual(await poll(), [])
+    const { id } = await prisma.displayCommand.create({ data: { displayId: display.id, commandType: 'SYNC_MANIFEST' } })
+    assert.deepEqual(await poll(), [id])
+    assert.deepEqual(await poll(), [])
+    // Longer than one 90-second player cycle must never pass before it is offered again.
+    await prisma.displayCommand.update({ where: { id }, data: { deliveredAt: new Date(Date.now() - 90_000) } })
+    assert.deepEqual(await poll(), [id])
+    const ack = await app.inject({ method: 'POST', url: `/api/device/commands/${id}/ack`, headers, payload: { status: 'SUCCEEDED' } })
+    assert.equal(ack.statusCode, 200, ack.body)
+    await prisma.displayCommand.update({ where: { id }, data: { deliveredAt: new Date(Date.now() - 90_000) } })
+    assert.deepEqual(await poll(), [])
+  } finally {
+    await prisma.display.delete({ where: { id: display.id } })
   }
 })

@@ -18,7 +18,8 @@ export function sameDisplayCommandRequest(existing: DisplayCommandRequest, reque
 }
 
 export const DISPLAY_COMMAND_TTL_MS = 24 * 60 * 60_000
-export const DISPLAY_COMMAND_DELIVERY_LEASE_MS = 5 * 60_000
+// A command whose response was lost is offered again after this. Players ignore ids they already hold.
+export const DISPLAY_COMMAND_DELIVERY_LEASE_MS = 60_000
 
 export const displayCommandTypes = ['SYNC_MANIFEST', 'REFRESH_MANIFEST', 'RESTART_PLAYER', 'HEALTH_CHECK', 'UNPAIR'] as const
 export type DisplayCommandType = typeof displayCommandTypes[number]
