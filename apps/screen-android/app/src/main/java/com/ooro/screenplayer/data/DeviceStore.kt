@@ -96,7 +96,7 @@ private fun sqliteFailureCode(error: Throwable): Int? = when (error) {
     else -> Regex("\\b(?:SQLite error|code)\\s*[:=]?\\s*(\\d{1,3})\\b", RegexOption.IGNORE_CASE).find(error.message.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..255 }
 }
 
-private class CredentialCipher : CredentialCipherPort {
+internal class CredentialCipher : CredentialCipherPort {
     private val alias = "ooro-device-token"
     private val key get() = (KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(alias, null) ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").apply { init(android.security.keystore.KeyGenParameterSpec.Builder(alias, android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT).setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE).build()) }.generateKey())
     override fun encrypt(value: String): String = runCatching { encryptWithKey(value) }.getOrElse { error ->

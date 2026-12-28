@@ -602,6 +602,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             }
             recordManifestSync(context)
             active=quotaHydrated
+            incoming.technicianAccess?.let { technician.provision(it) }
             if (incoming.layoutDelivery?.let { org.json.JSONObject(it).optString("assignmentId") } == renderedLayoutAssignmentId && renderedLayoutAssignmentId != null) {
                 acknowledgeRenderedLayout(quotaHydrated)
             }
@@ -853,21 +854,43 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     fun reportMapHealth(rendered: Boolean, error: String? = null) { _mapTilesRendered.value = rendered; _mapTileError.value = error }
     private fun reportPlayback(item: ManifestItem, state: String, positionMs: Long? = null) { viewModelScope.launch { if (hasValidatedInternet()) store.credentials()?.let { credentials -> runCatching { api.heartbeat(credentials, if (state == "PLAYING") PlayerStatus.PLAYING else if (state == "FAILED") PlayerStatus.ERROR else PlayerStatus.READY, db.manifestDao().active()?.version ?: 0, withDeviceHealth(HeartbeatTelemetry(location.current(), item.campaignId, item.creativeId, item.assetId, state, session?.startedAt, positionMs, item.durationSeconds * 1000L))) } } } }
     suspend fun localFile(item: ManifestItem): String? = assets.ensure(item)?.absolutePath
-    private val _staffChallenge = MutableStateFlow<(() -> Unit)?>(null)
-    val staffChallenge: StateFlow<(() -> Unit)?> = _staffChallenge
-    private fun requireStaff(action: () -> Unit) {
-        if (BuildConfig.REPAIR_ACCESS_CODE.isBlank()) action() else _staffChallenge.value = action
+    private val technician = com.ooro.screenplayer.technician.TechnicianStore(context)
+    private val _staffChallenge = MutableStateFlow<String?>(null)
+    /** Non-null while the code dialog is open; the text explains the last refusal. */
+    val staffChallenge: StateFlow<String?> = _staffChallenge
+    private var technicianSessionJob: Job? = null
+    fun showAdmin() {
+        if (BuildConfig.TECHNICIAN_UNGATED) { openAdmin(); return }
+        _staffChallenge.value = if (technicianGrant() == null) "Technician access is not set up for this screen. Contact OORO support." else ""
     }
-    fun submitStaffCode(code: String): Boolean {
-        if (!isRepairAccessCode(code)) return false
-        val action = _staffChallenge.value
-        _staffChallenge.value = null
-        action?.invoke()
-        return true
+    private fun technicianGrant() = BuildConfig.TECHNICIAN_TEST_SECRET.takeIf { it.isNotBlank() }
+        ?.let { com.ooro.screenplayer.technician.TechnicianGrant(it.toByteArray(), emptyList()) } ?: technician.grant()
+    fun submitStaffCode(code: String) {
+        val trusted = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount())
+            ?: BuildConfig.TECHNICIAN_TEST_SECRET.takeIf { it.isNotBlank() }?.let { Instant.now() }
+        val (result, state) = com.ooro.screenplayer.technician.verifyTechnician(code, technicianGrant(), technician.state(), trusted?.epochSecond, SystemClock.elapsedRealtime(), currentBootCount() ?: 0)
+        technician.save(state)
+        technician.audit("ACCESS_${result.name}")
+        when (result) {
+            com.ooro.screenplayer.technician.TechnicianResult.GRANTED -> { _staffChallenge.value = null; openAdmin(); expireTechnicianSession() }
+            com.ooro.screenplayer.technician.TechnicianResult.LOCKED -> _staffChallenge.value = "Too many attempts. Wait before trying again."
+            com.ooro.screenplayer.technician.TechnicianResult.REFUSED -> _staffChallenge.value = "That code was not accepted."
+            com.ooro.screenplayer.technician.TechnicianResult.NOT_CONFIGURED -> _staffChallenge.value = "Technician access is not set up for this screen. Contact OORO support."
+        }
     }
     fun cancelStaffCode() { _staffChallenge.value = null }
-    fun requestRepair() = requireStaff { beginRepair() }
-    fun showAdmin() = requireStaff { openAdmin() }
+    private fun expireTechnicianSession() {
+        val opened = SystemClock.elapsedRealtime()
+        technicianSessionJob?.cancel()
+        technicianSessionJob = viewModelScope.launch {
+            while (_state.value is ScreenState.Admin) {
+                if (com.ooro.screenplayer.technician.technicianSessionExpired(opened, SystemClock.elapsedRealtime())) {
+                    technician.audit("SESSION_EXPIRED"); closeAdmin(); break
+                }
+                delay(5_000)
+            }
+        }
+    }
     private fun openAdmin() {
         _state.value = ScreenState.Admin(active)
         // Entering technician mode should not start an unrequested network probe.
@@ -889,6 +912,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         }
     }
     fun closeAdmin() {
+        technicianSessionJob?.cancel()
         val credentials = store.credentials()
         _state.value = when {
             active != null -> ScreenState.Player(active!!)
@@ -917,7 +941,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 val localAuthorizationRevoked = cleanup is AuthorizationRevocationAttempt.Cleared || cleanup is AuthorizationRevocationAttempt.NotPending
                 store.clear()
                 clearInMemoryAuthorizationAfterUnpair()
-                _state.value = ScreenState.Setup(if (localAuthorizationRevoked) "Unpair acknowledged · pair this device again before playback." else "OORO acknowledged unpair · local authorization cleanup was incomplete. Pair again while online to refresh safely.", true)
+                technician.clear(); _state.value = ScreenState.Setup(if (localAuthorizationRevoked) "Unpair acknowledged · pair this device again before playback." else "OORO acknowledged unpair · local authorization cleanup was incomplete. Pair again while online to refresh safely.", true)
                 if (cleanup is AuthorizationRevocationAttempt.Pending) _diagnostic.value = cleanup.diagnostic
             }.onFailure { error ->
                 _state.value = ScreenState.Setup("Unpair acknowledgement is unavailable · local credentials are retained. Reconnect and check pairing status before retrying.", true)

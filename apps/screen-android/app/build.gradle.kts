@@ -14,9 +14,8 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.15" }
-    val configuredRepairAccessCode = (project.findProperty("repairAccessCode")?.toString()
-        ?: System.getenv("OORO_REPAIR_ACCESS_CODE"))?.trim().orEmpty()
-    val debugRepairAccessCode = configuredRepairAccessCode
+    // Debug builds only: a bench technician secret. Production access comes from the server per device.
+    val technicianTestSecret = project.findProperty("technicianTestSecret")?.toString().orEmpty()
     val releaseApiUrl = (project.findProperty("deviceApiBaseUrl")?.toString() ?: System.getenv("OORO_DEVICE_API_URL"))?.trim()?.trimEnd('/').orEmpty()
     val mapStyleUrl = (project.findProperty("mapStyleUrl")?.toString() ?: System.getenv("OORO_MAP_STYLE_URL"))?.trim().orEmpty()
     val signingStore = System.getenv("OORO_ANDROID_SIGNING_STORE_FILE")?.trim().orEmpty()
@@ -58,7 +57,7 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
             buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
             buildConfigField("boolean", "USE_MOCK_BACKEND", useMockBackend.toString())
             buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "true")
-            buildConfigField("String", "REPAIR_ACCESS_CODE", "\"$debugRepairAccessCode\"")
+            buildConfigField("String", "TECHNICIAN_TEST_SECRET", "\"$technicianTestSecret\""); buildConfigField("boolean", "TECHNICIAN_UNGATED", technicianTestSecret.isBlank().toString())
             buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\"")
             buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15")
             buildConfigField("String", "MAP_STYLE_URL", "\"${mapStyleUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
@@ -67,7 +66,7 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
                 ?: "90").toIntOrNull()?.coerceIn(5, 300) ?: 90
             buildConfigField("int", "SYNC_INTERVAL_SECONDS", syncIntervalSeconds.toString())
         }
-        release { if (signingStore.isNotBlank()) signingConfig = signingConfigs.getByName("ooroRelease"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")); manifestPlaceholders["allowCleartext"] = false; buildConfigField("String", "API_BASE_URL", "\"$releaseApiUrl\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "false"); buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "false"); buildConfigField("String", "REPAIR_ACCESS_CODE", "\"$configuredRepairAccessCode\""); buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\""); buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15"); buildConfigField("int", "SYNC_INTERVAL_SECONDS", "90"); buildConfigField("String", "MAP_STYLE_URL", "\"${mapStyleUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"") }
+        release { if (signingStore.isNotBlank()) signingConfig = signingConfigs.getByName("ooroRelease"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")); manifestPlaceholders["allowCleartext"] = false; buildConfigField("String", "API_BASE_URL", "\"$releaseApiUrl\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "false"); buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "false"); buildConfigField("String", "TECHNICIAN_TEST_SECRET", "\"\""); buildConfigField("boolean", "TECHNICIAN_UNGATED", "false"); buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\""); buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15"); buildConfigField("int", "SYNC_INTERVAL_SECONDS", "90"); buildConfigField("String", "MAP_STYLE_URL", "\"${mapStyleUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"") }
 
         create("staging") {
             initWith(getByName("release"))

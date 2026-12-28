@@ -249,7 +249,6 @@ internal fun backendEnvironment(): String = when {
     BuildConfig.API_BASE_URL.startsWith("https://") -> "PRODUCTION"
     else -> "UNKNOWN"
 }
-internal fun isRepairAccessCode(value: String, configuredCode: String = BuildConfig.REPAIR_ACCESS_CODE): Boolean = value.filter(Char::isDigit) == configuredCode && configuredCode.isNotBlank()
 internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): String = when {
     !granted -> "Not granted · live location features unavailable"
     fixAvailable -> "Available"
@@ -259,18 +258,20 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     colorScheme = darkColorScheme(primary = Yellow, onPrimary = Color(0xFF111316), background = Color(0xFF080A0D), onBackground = Color.White, surface = Panel, onSurface = Color.White, surfaceVariant = PanelRaised, onSurfaceVariant = Muted),
     content = content
 )
-@Composable private fun TechnicianCodeDialog(vm: ScreenViewModel) {
+@Composable private fun TechnicianCodeDialog(vm: ScreenViewModel, message: String) {
     var code by remember { mutableStateOf("") }
-    var wrong by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = vm::cancelStaffCode,
         title = { Text("OORO technician access") },
-        text = { OutlinedTextField(code, { code = it.take(32); wrong = false }, label = { Text("OORO code") }, singleLine = true, isError = wrong) },
-        confirmButton = { TextButton(onClick = { if (!vm.submitStaffCode(code)) wrong = true }) { Text("Continue") } },
+        text = { Column {
+            OutlinedTextField(code, { code = it.take(40) }, label = { Text("Technician or recovery code") }, singleLine = true)
+            if (message.isNotEmpty()) Text(message, Modifier.padding(top = 8.dp))
+        } },
+        confirmButton = { TextButton(onClick = { vm.submitStaffCode(code); code = "" }) { Text("Continue") } },
         dismissButton = { TextButton(onClick = vm::cancelStaffCode) { Text("Cancel") } }
     )
 }
-@Composable private fun Root(vm: ScreenViewModel, locationGranted: Boolean, locationMessage: String?, locationState: OptionalLocationState, onRequestLocation: () -> Unit, onOpenAppSettings: () -> Unit, presentationPreference: PresentationPreference, onPresentationPreferenceChanged: (PresentationPreference) -> Unit) { val staffChallenge by vm.staffChallenge.collectAsState(); if (staffChallenge != null) TechnicianCodeDialog(vm); SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.ROOT_COMPOSITION) }; val state by vm.state.collectAsState(); var taps by remember { mutableIntStateOf(0) }; var lastTap by remember { mutableLongStateOf(0L) }; var staffView by rememberSaveable { mutableStateOf(false) }; LaunchedEffect(state) { if (state is ScreenState.Admin) staffView = true else if (state is ScreenState.Player) staffView = false }; if (!staffView && (state is ScreenState.AuthRecovery || (state as? ScreenState.Setup)?.repair == true)) { StaffGate { staffView = true }; return }; Box(Modifier.fillMaxSize()) { when (state) { ScreenState.Preparing -> NeutralOoro(Modifier.fillMaxSize()); is ScreenState.Setup -> { val setup = state as ScreenState.Setup; Setup(vm, setup.message, setup.repair, locationGranted, locationMessage) }; is ScreenState.AuthRecovery -> AuthRecovery(vm, state as ScreenState.AuthRecovery, presentationPreference); is ScreenState.Player -> Player(vm, (state as ScreenState.Player).manifest, presentationPreference = presentationPreference); is ScreenState.Admin -> Admin(vm, (state as ScreenState.Admin).manifest, locationGranted, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged) }; Box(Modifier.size(96.dp).align(Alignment.TopStart).pointerInput(Unit) { detectTapGestures { val now = System.currentTimeMillis(); taps = if (now - lastTap < 2_500) taps + 1 else 1; lastTap = now; if (taps >= 7) { taps = 0; vm.showAdmin() } } }) } }
+@Composable private fun Root(vm: ScreenViewModel, locationGranted: Boolean, locationMessage: String?, locationState: OptionalLocationState, onRequestLocation: () -> Unit, onOpenAppSettings: () -> Unit, presentationPreference: PresentationPreference, onPresentationPreferenceChanged: (PresentationPreference) -> Unit) { val staffChallenge by vm.staffChallenge.collectAsState(); staffChallenge?.let { TechnicianCodeDialog(vm, it) }; SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.ROOT_COMPOSITION) }; val state by vm.state.collectAsState(); var taps by remember { mutableIntStateOf(0) }; var lastTap by remember { mutableLongStateOf(0L) }; var staffView by rememberSaveable { mutableStateOf(false) }; LaunchedEffect(state) { if (state is ScreenState.Admin) staffView = true else if (state is ScreenState.Player) staffView = false }; if (!staffView && (state is ScreenState.AuthRecovery || (state as? ScreenState.Setup)?.repair == true)) { StaffGate { staffView = true }; return }; Box(Modifier.fillMaxSize()) { when (state) { ScreenState.Preparing -> NeutralOoro(Modifier.fillMaxSize()); is ScreenState.Setup -> { val setup = state as ScreenState.Setup; Setup(vm, setup.message, setup.repair, locationGranted, locationMessage) }; is ScreenState.AuthRecovery -> AuthRecovery(vm, state as ScreenState.AuthRecovery, presentationPreference); is ScreenState.Player -> Player(vm, (state as ScreenState.Player).manifest, presentationPreference = presentationPreference); is ScreenState.Admin -> Admin(vm, (state as ScreenState.Admin).manifest, locationGranted, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged) }; Box(Modifier.size(96.dp).align(Alignment.TopStart).pointerInput(Unit) { detectTapGestures { val now = System.currentTimeMillis(); taps = if (now - lastTap < 2_500) taps + 1 else 1; lastTap = now; if (taps >= 7) { taps = 0; vm.showAdmin() } } }) } }
 @Composable private fun Message(text: String) { Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { Text("OORO\n$text", color = Color.White, fontSize = 28.sp) } }
 @Composable private fun Setup(vm: ScreenViewModel, message: String?, repair: Boolean = false, locationGranted: Boolean, locationMessage: String?) {
     var code by remember { mutableStateOf("") }
@@ -357,7 +358,7 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
             }
         }
     }
-    if (confirmRepair) AlertDialog(onDismissRequest = { confirmRepair = false }, title = { Text("Repair this device?") }, text = { Text("Use this if Reconnect does not work. This keeps the existing screen identity and history, and may require a new pairing code.") }, confirmButton = { TextButton(onClick = { confirmRepair = false; vm.requestRepair() }) { Text("Continue Repair") } }, dismissButton = { TextButton(onClick = { confirmRepair = false }) { Text("Cancel") } })
+    if (confirmRepair) AlertDialog(onDismissRequest = { confirmRepair = false }, title = { Text("Repair this device?") }, text = { Text("Use this if Reconnect does not work. This keeps the existing screen identity and history, and may require a new pairing code.") }, confirmButton = { TextButton(onClick = { confirmRepair = false; vm.beginRepair() }) { Text("Continue Repair") } }, dismissButton = { TextButton(onClick = { confirmRepair = false }) { Text("Cancel") } })
 }
 
 @Composable internal fun Player(vm: ScreenViewModel?, manifest: DeviceManifest, preview: PlayerPreviewConfig? = null, presentationPreference: PresentationPreference = PresentationPreference.AUTO_FROM_MANIFEST) {
@@ -1053,8 +1054,6 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
 ) {
     var section by remember { mutableStateOf(TechnicianSection.OVERVIEW) }
     var repairCodeDialog by remember { mutableStateOf(false) }
-    var repairCode by remember { mutableStateOf("") }
-    var repairCodeError by remember { mutableStateOf<String?>(null) }
     val subscriptions = technicianStateSubscriptions(section)
     val diagnosticsFlow = remember(vm, subscriptions.diagnostics) {
         if (subscriptions.diagnostics) vm.diagnostics else flowOf(DiagnosticsState())
@@ -1128,7 +1127,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                         }
                     }
                     Column(Modifier.weight(1f).fillMaxHeight()) {
-                        TechnicianSectionBody(section, vm, manifest, d, currentCreative, apiOk, network, location, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged, mapTilesRendered, mapTileError, storage, agentInstalled) { repairCode = ""; repairCodeError = null; repairCodeDialog = true }
+                        TechnicianSectionBody(section, vm, manifest, d, currentCreative, apiOk, network, location, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged, mapTilesRendered, mapTileError, storage, agentInstalled) { repairCodeDialog = true }
                     }
                 }
             } else {
@@ -1138,15 +1137,15 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Box(Modifier.weight(1f).fillMaxWidth()) { TechnicianSectionBody(section, vm, manifest, d, currentCreative, apiOk, network, location, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged, mapTilesRendered, mapTileError, storage, agentInstalled) { repairCode = ""; repairCodeError = null; repairCodeDialog = true } }
+                Box(Modifier.weight(1f).fillMaxWidth()) { TechnicianSectionBody(section, vm, manifest, d, currentCreative, apiOk, network, location, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged, mapTilesRendered, mapTileError, storage, agentInstalled) { repairCodeDialog = true } }
             }
         }
     }
     if (repairCodeDialog) AlertDialog(
         onDismissRequest = { repairCodeDialog = false },
         title = { Text("Repair screen") },
-        text = { Column { Text("Enter the OORO technician code to continue repair."); Spacer(Modifier.height(12.dp)); OutlinedTextField(repairCode, { repairCode = it.take(32); repairCodeError = null }, label = { Text("OORO code") }, singleLine = true, isError = repairCodeError != null); repairCodeError?.let { Text(it, color = Color(0xFFFF6B6B), fontSize = 12.sp) } } },
-        confirmButton = { TextButton(onClick = { if (isRepairAccessCode(repairCode)) { repairCodeDialog = false; vm.beginRepair() } else repairCodeError = "Incorrect OORO technician code." }) { Text("Continue") } },
+        text = { Text("Playback stops until this screen is paired again with a new OORO pairing code.") },
+        confirmButton = { TextButton(onClick = { repairCodeDialog = false; vm.beginRepair() }) { Text("Continue") } },
         dismissButton = { TextButton(onClick = { repairCodeDialog = false }) { Text("Cancel") } }
     )
 }

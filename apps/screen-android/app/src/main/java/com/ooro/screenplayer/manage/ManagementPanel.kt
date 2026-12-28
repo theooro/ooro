@@ -61,6 +61,8 @@ private suspend fun readStatus(context: Context): ManagementStatus = withContext
             }
         }) { Text("Enrol device management") }
         message?.let { Text(it, color = Color.White) }
+        val access = remember(refresh) { com.ooro.screenplayer.technician.TechnicianStore(context).recentAudit() }
+        if (access.isNotEmpty()) Text("Technician access log:\n" + access.joinToString("\n"), color = Color(0xFF9AA4AE))
         // Android's own approval screen, opened only from here so passengers never see it.
         val approval = context.getSharedPreferences("install_approval", Context.MODE_PRIVATE).getString("uri", null)
         if (approval != null) Button(onClick = {
