@@ -109,7 +109,7 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 | Emergency assistance | Not implemented | No SOS or direct emergency call |
 | Road-rage and accident assistance | Not implemented | |
 | Breakdown and screen repair | Partially implemented | General support categories only |
-| Support tickets | Partially implemented | Creation only; no status tracking |
+| Support tickets | Partially implemented | Creation only; failed submissions retain the draft; no status tracking endpoint |
 
 ## Other open gaps
 

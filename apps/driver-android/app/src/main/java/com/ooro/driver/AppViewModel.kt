@@ -28,7 +28,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 
 enum class AppMode { LOGIN, OTP, ONBOARDING, FLEET_INQUIRY, DASHBOARD }
 enum class OnboardingStep { DRIVER_TYPE, PROFILE, KYC, VEHICLE, DISPLAY_OWNERSHIP, PAIR_DISPLAY, CONSENT, PERMISSIONS, PAYMENT, TERMS, APPLICATION_STATUS, COMPLETE }
-data class DashboardState(val todayMinor: Long = 0, val verifiedRides: Int = 0, val advertisingSeconds: Long = 0, val display: DisplayBinding? = null, val activeRide: RideCandidate? = null, val dutySession: DutySessionSummary? = null, val activation: ActivationEligibility? = null, val snapshot: DriverDashboardSnapshot? = null, val onboarding: OnboardingStatusSnapshot? = null, val loading: Boolean = false, val error: String? = null, val uploadProgress: Int? = null, val uploadError: String? = null, val supportSubmitting: Boolean = false)
+data class DashboardState(val todayMinor: Long = 0, val verifiedRides: Int = 0, val advertisingSeconds: Long = 0, val display: DisplayBinding? = null, val activeRide: RideCandidate? = null, val dutySession: DutySessionSummary? = null, val activation: ActivationEligibility? = null, val snapshot: DriverDashboardSnapshot? = null, val onboarding: OnboardingStatusSnapshot? = null, val loading: Boolean = false, val error: String? = null, val uploadProgress: Int? = null, val uploadError: String? = null, val supportSubmitting: Boolean = false, val supportSubmission: SupportSubmission? = null)
 
 class DriverAppViewModel(private val database: DriverDatabase, private val sessionStore: SecureSessionStore, private val api: DriverApi, private val context: Context) : ViewModel() {
     private val _mode = MutableStateFlow(if (sessionStore.get() == null) AppMode.LOGIN else AppMode.DASHBOARD); val mode: StateFlow<AppMode> = _mode
@@ -116,7 +116,22 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
     fun cancelDocumentUpload() { uploadJob?.cancel(); uploadJob = null; _dashboard.value = _dashboard.value.copy(uploadProgress = null, uploadError = "Upload cancelled"); _message.value = "Upload cancelled" }
     fun retryDocumentUpload(resolver: ContentResolver, uri: Uri, documentType: String, contentType: String) = uploadDocument(resolver, uri, documentType, contentType)
     fun retryDocumentUpload(resolver: ContentResolver, uri: Uri, documentType: String, contentType: String, rotationDegrees: Int, cropSquare: Boolean) = uploadDocument(resolver, uri, documentType, contentType, rotationDegrees, cropSquare)
-    fun submitSupportTicket(category: String, description: String) { viewModelScope.launch { _dashboard.value = _dashboard.value.copy(supportSubmitting = true); runCatching { api.createSupportTicket(category, description) }.onSuccess { _dashboard.value = _dashboard.value.copy(supportSubmitting = false); _message.value = "Support request submitted" }.onFailure { _dashboard.value = _dashboard.value.copy(supportSubmitting = false); _message.value = it.message ?: "Support request could not be submitted" } } }
+    fun submitSupportTicket(category: String, description: String) {
+        if (_dashboard.value.supportSubmitting) return
+        _dashboard.value = _dashboard.value.copy(supportSubmitting = true)
+        viewModelScope.launch {
+            runCatching { api.createSupportTicket(category, description) }.onSuccess { id ->
+                _dashboard.value = _dashboard.value.copy(supportSubmitting = false, supportSubmission = SupportSubmission(id, description))
+                _message.value = "Support request submitted"
+            }.onFailure {
+                _dashboard.value = _dashboard.value.copy(supportSubmitting = false)
+                _message.value = it.message ?: "Support request could not be submitted"
+            }
+        }
+    }
+    fun consumeSupportSubmission(id: String) {
+        if (_dashboard.value.supportSubmission?.id == id) _dashboard.value = _dashboard.value.copy(supportSubmission = null)
+    }
     private val _consent = MutableStateFlow<com.ooro.driver.network.ConsentView?>(null); val consent: StateFlow<com.ooro.driver.network.ConsentView?> = _consent
     private val _showConsent = MutableStateFlow(false); val showConsent: StateFlow<Boolean> = _showConsent
     private val consentPrefs get() = context.getSharedPreferences("driver_consent", Context.MODE_PRIVATE)

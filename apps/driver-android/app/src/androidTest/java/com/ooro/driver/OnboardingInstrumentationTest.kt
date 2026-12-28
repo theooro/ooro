@@ -1,5 +1,7 @@
 package com.ooro.driver
 
+import androidx.compose.ui.test.assertCountEquals
+
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.ui.test.assertIsDisplayed
@@ -120,6 +122,7 @@ class OnboardingInstrumentationTest {
         composeRule.onNode(hasText("Company-Owned Display").and(hasClickAction())).performClick()
         waitForText("Connect an OORO display")
         composeRule.onNode(hasText("Continue without pairing").and(hasClickAction())).performClick()
+        reviewConsentAndContinue()
         waitForText("Connect your ride tools.")
         val toggles = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState))
         // Only acknowledge the first checkbox. Leave provider-specific switches untouched.
@@ -158,6 +161,7 @@ class OnboardingInstrumentationTest {
         composeRule.onNode(hasText("My Own OORO Display").and(hasClickAction())).performClick()
         waitForText("Connect an OORO display")
         composeRule.onNode(hasText("Continue without pairing").and(hasClickAction())).performClick()
+        reviewConsentAndContinue()
         waitForText("Connect your ride tools.")
         val toggles = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState))
         // Only acknowledge the first checkbox. Leave provider-specific switches untouched.
@@ -177,6 +181,17 @@ class OnboardingInstrumentationTest {
         waitForText("Driver profile")
         composeRule.onNode(hasText("Log out").and(hasClickAction())).performClick()
         waitForText("Drive with confidence.")
+    }
+
+    private fun reviewConsentAndContinue() {
+        waitForText("Your consent")
+        composeRule.onNodeWithText("DRAFT wording. Not yet approved by legal review.").assertIsDisplayed()
+        composeRule.onNodeWithText("Location while on duty").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Processing your data").performScrollTo().assertIsDisplayed()
+        // Synthetic accounts start with both consents given. Do not skip the review
+        // or grant anything on behalf of the driver to make the journey pass.
+        composeRule.onAllNodesWithText("I agree").assertCountEquals(0)
+        composeRule.onNode(hasText("Continue").and(hasClickAction())).performScrollTo().assertIsEnabled().performClick()
     }
 
     private fun enterPhoneAndRequestOtp() {
