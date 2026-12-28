@@ -20,7 +20,18 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PairResponse'
+                type: object
+                required:
+                - data
+                - error
+                - requestId
+                properties:
+                  data:
+                    $ref: '#/components/schemas/PairResponse'
+                  error:
+                    nullable: true
+                  requestId:
+                    type: string
   /api/device/manifest:
     get:
       summary: Get the authenticated screen manifest with optional Screen OS widgets
@@ -45,26 +56,65 @@ paths:
     post:
       summary: Report device health
       responses:
-        '204':
-          description: Accepted
+        '200':
+          description: Heartbeat accepted
+      security:
+      - DeviceBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              properties:
+                widthPx:
+                  type: integer
+                  minimum: 1
+                  maximum: 16384
+                heightPx:
+                  type: integer
+                  minimum: 1
+                  maximum: 16384
+                densityDpi:
+                  type: integer
+                  minimum: 1
+                  maximum: 2000
+                orientation:
+                  type: string
+                  enum:
+                  - LANDSCAPE
+                  - PORTRAIT
+                  - landscape
+                  - portrait
+                temperature:
+                  type: number
   /api/device/proof-of-play:
     post:
       summary: Upload idempotent proof-of-play events
       responses:
-        '204':
-          description: Accepted
+        '200':
+          description: Proof identities acknowledged individually
+      security:
+      - DeviceBearer: []
   /api/device/errors:
     post:
-      summary: Upload bounded diagnostic events
+      summary: Reserved diagnostic route; not implemented by the current API or used
+        by unified rc.6
       responses:
-        '204':
-          description: Accepted
+        '404':
+          description: Reserved route is unavailable; report current health through
+            the heartbeat contract
+      security:
+      - DeviceBearer: []
   /api/device/unpair:
     post:
       summary: Revoke the device session
       responses:
-        '204':
-          description: Unpaired
+        '200':
+          description: Device session revoked
+      security:
+      - DeviceBearer: []
   /api/deviceos/enroll:
     post:
       summary: Enroll management with a legacy one-time DeviceOS code, active screen
@@ -101,6 +151,9 @@ paths:
           description: Invalid screen bearer credential
         '403':
           description: Screen enrollment is not allowed
+      security:
+      - {}
+      - DeviceBearer: []
   /api/device/technician-audit:
     post:
       summary: Reconcile idempotent technician access evidence (later-client integration)
@@ -109,6 +162,35 @@ paths:
       responses:
         '200':
           description: Evidence accepted or already recorded
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - eventId
+              - outcome
+              - occurredAt
+              properties:
+                eventId:
+                  type: string
+                  format: uuid
+                outcome:
+                  type: string
+                  enum:
+                  - GRANTED
+                  - REFUSED
+                  - LOCKED
+                occurredAt:
+                  type: string
+                  format: date-time
+                usedRecoveryEntry:
+                  type: string
+                  maxLength: 160
+                  description: The salted recovery entry consumed by the device, never
+                    the raw recovery code
   /api/v1/passenger:
     post:
       summary: Consume a short-lived passenger token once
