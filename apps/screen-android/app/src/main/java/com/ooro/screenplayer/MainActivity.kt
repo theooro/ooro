@@ -66,6 +66,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -487,11 +488,11 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
             }
             Column(Modifier.weight((100 - adWidth).toFloat()).fillMaxHeight().clipToBounds()) {
                 Box(Modifier.weight(sidebarSplit.toFloat()).fillMaxWidth().clipToBounds().then(if (preview == null) Modifier else Modifier.semantics { contentDescription = "OoroV3Region:qr-offer" }.onSizeChanged { Log.i("OoroRenderTest", "region=qr-offer boundsPx=${it.width}x${it.height}") })) { OfferPanel(displayedOffer, Modifier.fillMaxSize()) }
-                Box(Modifier.weight((100 - sidebarSplit).toFloat()).fillMaxWidth().clipToBounds().then(if (preview == null) Modifier else Modifier.semantics { contentDescription = "OoroV3Region:navigation" }.onSizeChanged { Log.i("OoroRenderTest", "region=navigation boundsPx=${it.width}x${it.height}") })) { NavigationPanel(vm, preview, Modifier.fillMaxSize()) }
+                Box(Modifier.weight((100 - sidebarSplit).toFloat()).fillMaxWidth().clipToBounds().then(if (preview == null) Modifier else Modifier.semantics { contentDescription = "OoroV3Region:navigation" }.onSizeChanged { Log.i("OoroRenderTest", "region=navigation boundsPx=${it.width}x${it.height}") })) { SideSlot(vm, manifest, preview, Modifier.fillMaxSize()) }
             }
         } else if (manifest.layout == DisplayLayout.SPLIT_50_25_25) Row(Modifier.fillMaxSize().clipToBounds()) {
             Box(Modifier.weight(2f).fillMaxHeight().clipToBounds().testTag("split-main")) { PrimaryAdRegion(vm, Modifier.fillMaxSize(), item, playbackOffset, preview, emptyPlaybackMessage) }
-            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().testTag("split-navigation")) { NavigationPanel(vm, preview, Modifier.fillMaxSize()) }
+            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().testTag("split-navigation")) { SideSlot(vm, manifest, preview, Modifier.fillMaxSize()) }
             // This is a tall quarter-width column, not the legacy short horizontal offer strip.
             Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().testTag("split-offer")) { OfferPanel(displayedOffer, Modifier.fillMaxSize()) }
         } else PrimaryAdRegion(vm, Modifier.fillMaxSize().clipToBounds(), item, playbackOffset, preview, emptyPlaybackMessage)
@@ -841,6 +842,23 @@ private fun captureLastVideoFrame(view: PlayerView?, fitMode: FitMode): Pair<and
 private fun FitMode.toContentScale() = when (creativeScaleBehavior(this)) { CreativeScaleBehavior.CROP -> ContentScale.Crop; CreativeScaleBehavior.CONTAIN -> ContentScale.Fit }
 private fun FitMode.toResizeMode() = when (creativeScaleBehavior(this)) { CreativeScaleBehavior.CROP -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM; CreativeScaleBehavior.CONTAIN -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT }
 private fun creativeDuration(item: ManifestItem) = item.durationSeconds * 1000L
+
+/** The map stays composed underneath; widget cards take turns on top of it. */
+@Composable private fun SideSlot(vm: ScreenViewModel?, manifest: DeviceManifest, preview: PlayerPreviewConfig?, modifier: Modifier) {
+    val cards = remember(manifest.widgets) { com.ooro.screenplayer.widgets.parseWidgets(manifest.widgets) }
+    Box(modifier) {
+        NavigationPanel(vm, preview, Modifier.fillMaxSize())
+        if (vm != null && preview == null && cards.isNotEmpty()) WidgetRotation(vm, manifest.timezone, cards, Modifier.fillMaxSize())
+    }
+}
+
+@Composable private fun WidgetRotation(vm: ScreenViewModel, timezone: String, cards: List<com.ooro.screenplayer.widgets.WidgetCard>, modifier: Modifier) {
+    var seconds by remember { mutableLongStateOf(0L) }
+    var now by remember { mutableStateOf(vm.trustedNow()) }
+    LaunchedEffect(cards) { while (true) { delay(5_000); seconds += 5; now = vm.trustedNow() } }
+    val card = com.ooro.screenplayer.widgets.widgetAt(com.ooro.screenplayer.widgets.visibleWidgets(cards, now, timezone), seconds) ?: return
+    com.ooro.screenplayer.widgets.WidgetCardView(card, now, timezone, modifier)
+}
 
 @Composable private fun NavigationPanel(vm: ScreenViewModel?, preview: PlayerPreviewConfig?, modifier: Modifier) {
     val navigationFlow = remember(vm, preview?.navigation) {

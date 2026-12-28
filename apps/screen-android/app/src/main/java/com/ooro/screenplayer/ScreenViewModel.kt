@@ -859,6 +859,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     /** Non-null while the code dialog is open; the text explains the last refusal. */
     val staffChallenge: StateFlow<String?> = _staffChallenge
     private var technicianSessionJob: Job? = null
+    /** Authenticated server time, or null when it cannot be established. */
+    fun trustedNow(): Instant? = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount())
     fun showAdmin() {
         if (BuildConfig.TECHNICIAN_UNGATED) { openAdmin(); return }
         _staffChallenge.value = if (technicianGrant() == null) "Technician access is not set up for this screen. Contact OORO support." else ""
