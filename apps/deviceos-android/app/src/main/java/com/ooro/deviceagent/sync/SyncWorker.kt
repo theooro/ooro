@@ -33,6 +33,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val credentials = store.credentials() ?: return@withContext Result.success()
         runCatching {
+            pollCommands(applicationContext, credentials, api)
             val targets = api.state(credentials)
             val inventory = inventoryJson(applicationContext)
             api.heartbeat(credentials, inventory, capabilities(applicationContext))

@@ -275,7 +275,7 @@ pnpm --filter @ooro/api admin:password-setup # optional ADMIN_PASSWORD_SETUP_EMA
 
 Release builds of Screen Player and the DeviceOS agent require `OORO_ANDROID_SIGNING_STORE_FILE`, `_KEY_ALIAS`, `_STORE_PASSWORD` and `_KEY_PASSWORD`. Use the exact signer already on fleet devices; do not create a new keystore. Check with `apksigner verify --print-certs`. A signer mismatch blocks the update. The approved production signer has not been confirmed.
 
-Never run `connectedDebugAndroidTest` with physical boards attached; use `apps/screen-android/scripts/connected-test-safe.py` against one disposable emulator. Device Owner is provisioned on a factory-reset test board with `adb shell dpm set-device-owner com.ooro.screenplayer/.kiosk.OoroDeviceAdminReceiver`.
+Never run `connectedDebugAndroidTest` with physical boards attached; use `apps/screen-android/scripts/connected-test-safe.py` against one disposable emulator. For DeviceOS-managed kiosk and silent APK updates, a separately authorized factory-fresh test board must have the DeviceOS agent as its single Device Owner (`com.ooro.deviceagent/.kiosk.DeviceOsAdminReceiver`), with Screen Player allowlisted by that controller. Player-only Device Owner provisioning (`com.ooro.screenplayer/.kiosk.OoroDeviceAdminReceiver`) is an alternative kiosk mode but does not grant the separate agent silent-install eligibility. Never reset an enrolled board or change ownership without separate authorization.
 
 ## H616 acceptance checklist
 
@@ -386,3 +386,15 @@ The migrations stay. Database triggers then protect the money, with nothing to s
 The earlier web app marks a campaign paid on one person's word, without writing the ledger. Avoid recording advertiser payments while it runs; enter any that were, and have a second person confirm them. Keep proof pruning off, since earlier releases cannot read the rolled-up totals.
 
 After deploying this release again, run `scripts/rollback-reconcile.mts <time the earlier release started>`, check the report, then repeat with `--apply`. It rejects plays no screen was authorized for, pays held or unpaid completed rides and ended duty sessions from approved plans, and lists unfinished rides and payments missing from the ledger. A driver can finish a stranded ride in this release once consent is given.
+
+### DeviceOS command receipts
+
+The Android agent polls the authenticated DeviceOS command endpoint before deployment
+work. It journals the returned batch in private preferences, scoped to the enrolled
+device, and persists results before acknowledgement. Retries resend the result;
+interrupted actions are reported failed rather than repeated. Remote task restart
+requires Device Owner and a launchable non-system target. Remote uninstall remains
+unsupported by the agent; it never falls back to a root shell. The server's current
+one-shot delivery and ten-minute expiry require integration review against Android's
+fifteen-minute periodic-work cadence; client receipts cannot recover a response lost
+before persistence.
