@@ -94,6 +94,7 @@ import com.ooro.screenplayer.player.usesSidebar80
 import com.ooro.screenplayer.player.usesSponsoredLayout
 import com.ooro.screenplayer.player.shouldRenderNewsTicker
 import com.ooro.screenplayer.player.threeZoneQrSupported
+import com.ooro.screenplayer.player.ImageProofEffect
 import com.ooro.screenplayer.player.ThreeZoneResolutionNotice
 import com.ooro.screenplayer.player.PresentationPreference
 import com.ooro.screenplayer.player.PresentationPreferenceStore
@@ -689,20 +690,19 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
                         lastReadyImage = imageBitmap to fitMode
                     }
                 }
-                LaunchedEffect(item.id, playbackKey, path, widthPx, heightPx) {
-                    val loaded = snapshotFlow { bitmapState.value to doneState.value }.first { it.first != null || it.second }
-                    if (preview == null) {
-                        if (loaded.first == null) {
-                            // An undecodable cached file was never rendered. Exclude it from
-                            // this process's verified set and do not create a playback proof.
-                            vm?.markAssetUnavailable(item.id)
-                        } else if (recordProof) {
-                            vm?.creativeStarted(item)
-                            kotlinx.coroutines.delay(item.durationSeconds * 1000L)
-                            vm?.creativeFinished(item, item.durationSeconds * 1000L, true)
-                        }
-                    }
-                }
+                if (preview == null) ImageProofEffect(
+                    itemId = item.id, playbackKey = playbackKey, restartKey = decodeKey,
+                    durationMs = item.durationSeconds * 1000L,
+                    awaitRenderable = {
+                        val loaded = snapshotFlow { bitmapState.value to doneState.value }.first { it.first != null || it.second }
+                        // An undecodable cached file was never rendered. Exclude it from this
+                        // process's verified set and do not create a playback proof.
+                        if (loaded.first == null) vm?.markAssetUnavailable(item.id)
+                        loaded.first != null && recordProof
+                    },
+                    onStarted = { vm?.creativeStarted(item) },
+                    onFinished = { shownMs, success, reason -> vm?.creativeFinished(item, shownMs, success, reason) },
+                )
                 if (imageBitmap != null) Image(
                     imageBitmap, "OORO creative", Modifier.fillMaxSize().clipToBounds().then(
                         if (preview == null) Modifier else Modifier.onSizeChanged { bounds ->
@@ -772,7 +772,7 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
                 creative.play(path!!)
                 if (lifecycleState != Lifecycle.State.RESUMED) creative.player.pause()
                 onDispose {
-                    if (preview == null && recordProof && creative.player.isPlaying) vm?.creativeFinished(item, creative.player.currentPosition, false, "INTERRUPTED")
+                    if (preview == null && recordProof) vm?.creativeFinished(item, creative.player.currentPosition, false, "INTERRUPTED")
                     creative.close()
                     Log.i("OoroScreen", "media player released creativeId=${item.creativeId} itemId=${item.id} key=$playbackKey")
                 }
