@@ -24,6 +24,7 @@ const playLengths = [10, 15, 20, 30, 45] as const;
 const fileKey = (file: File) => `${file.name}:${file.size}:${file.lastModified}`;
 export function AdminCampaignEditor({ campaignId }: { campaignId?: string }) {
   const [savedId, setSavedId] = useState<string | undefined>(campaignId);
+  const [refused, setRefused] = useState<Array<{ id: string; name: string; reason: string }>>([]);
   const [storageReady, setStorageReady] = useState<boolean | null>(null);
   const [missingStorageConfig, setMissingStorageConfig] = useState<string[]>([]);
   const [libraryLoading, setLibraryLoading] = useState(true);
@@ -100,7 +101,7 @@ export function AdminCampaignEditor({ campaignId }: { campaignId?: string }) {
   async function patch(id: string, data: Record<string, unknown>) {
     const response = await fetch(`/api/admin/campaigns/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
     const body = await response.json().catch(() => null);
-    if (!response.ok) throw new Error(body?.error?.message || "Campaign update was rejected");
+    if (!response.ok) { setRefused(body?.error?.rejected ?? []); throw new Error(body?.error?.message || "Campaign update was rejected"); }
     return body?.data;
   }
   async function submit() {
@@ -110,7 +111,7 @@ export function AdminCampaignEditor({ campaignId }: { campaignId?: string }) {
     if (creatives.length && storageReady === false) { setError("Creative uploads are unavailable. The draft is safe; contact an administrator to restore storage."); return; }
     if (creatives.some(file => pendingSettings[fileKey(file)]?.deliverySlot === "SPONSORED" && !file.type.startsWith("image/")) || librarySelection.some(id => librarySlots[id] === "SPONSORED" && libraryCreatives.find(item => item.id === id)?.type.toUpperCase() !== "IMAGE")) { setError("Sponsored placement accepts image creatives only."); return; }
     if (creatives.some(file => file.size > 100 * 1024 * 1024)) { setError("Creative must be no larger than 100 MB."); return; }
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setRefused([]);
     try {
       let id = savedId;
       const offer = { brandName, offerTitle, offerSubtitle, offerValue, ctaType: "WEBSITE", ctaLabel, ctaUrl };

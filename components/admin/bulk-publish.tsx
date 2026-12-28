@@ -37,6 +37,7 @@ export function BulkPublish({ campaignId, search, screenType, onFinished }: { ca
       : confirming ? <p>Add {scope}? Screens registered later are not added. <button type="button" onClick={() => void send("POST")} className="font-medium underline">Add them</button> <button type="button" onClick={() => setConfirming(false)} className="underline">Cancel</button></p>
       : <button type="button" onClick={() => setConfirming(true)} className="underline">Add all matching screens (any number)</button>}
     {job && !running && <p role="status" className="mt-1 text-neutral-500">Last bulk publish: {job.status.toLowerCase()}, {job.processed - job.rejected} added of {job.total}{job.refused.map(item => `, ${item.screens} refused (${item.reason})`).join("")}.{job.error ? ` ${job.error}` : ""}</p>}
+    {job && !running && job.rejected > 0 && <a href={`${url}/refused`} download className="mt-1 inline-block underline">Download refused screens and what to do (CSV)</a>}
     {error && <p role="alert" className="mt-1 text-red-700">{error}</p>}
     <p className="mt-1 text-xs text-neutral-500">Unsaved edits on this page are kept; only unsaved screen choices are replaced when publishing finishes.</p>
   </div>;
