@@ -20,4 +20,12 @@ class ReconnectPolicyTest {
         assertTrue(busyRetryDelayMillis(3, Random(1)) in 3_000 until 5_000)
         assertTrue(busyRetryDelayMillis(9_999, Random(1)) in 60_000 until 62_000)
     }
+
+    @Test fun commandsArePolledOftenWithJitterAndBackOffWhileFailing() {
+        val random = Random(3)
+        assertTrue(List(1_000) { commandPollDelayMillis(0, random) }.all { it in 15_000 until 18_000 })
+        assertTrue(commandPollDelayMillis(1, random) in 30_000 until 33_000)
+        assertTrue(commandPollDelayMillis(2, random) in 60_000 until 63_000)
+        assertTrue(commandPollDelayMillis(50, random) in 90_000 until 93_000)
+    }
 }

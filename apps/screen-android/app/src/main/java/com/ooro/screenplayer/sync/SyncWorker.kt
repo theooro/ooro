@@ -35,6 +35,7 @@ import com.ooro.screenplayer.MAX_PROOF_BATCHES_PER_RUN
 import com.ooro.screenplayer.busyRetryDelayMillis
 import com.ooro.screenplayer.proofBatchPauseMillis
 import com.ooro.screenplayer.api.DeviceApiException
+import com.ooro.screenplayer.manage.ManagementSync
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -107,9 +108,20 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         const val SCHEDULED_HEARTBEAT = "scheduledHeartbeat"
         private val workerMutex = Mutex()
         internal const val MAX_STALE_PROOF_BATCHES_PER_RUN = 5
+
+        /** Runs the scheduled work now, for example after enrollment or an installer result. */
+        fun enqueueNow(context: Context) {
+            WorkManager.getInstance(context).enqueueUniqueWork("ooro-manage-now", ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<SyncWorker>().setInputData(androidx.work.workDataOf(SCHEDULED_HEARTBEAT to true)).build())
+        }
     }
 
-    override suspend fun doWork(): Result = workerMutex.withLock { doWorkLocked() }
+    override suspend fun doWork(): Result {
+        val result = workerMutex.withLock { doWorkLocked() }
+        // Outside the proof lock: an application download must never hold up play history.
+        if (inputData.getBoolean(SCHEDULED_HEARTBEAT, false)) ManagementSync(applicationContext).full()
+        return result
+    }
 
     private suspend fun doWorkLocked(): Result {
         com.ooro.screenplayer.RuntimeDiagnostics.increment(com.ooro.screenplayer.RuntimeDiagnostics.Counter.WORKER_RUN)

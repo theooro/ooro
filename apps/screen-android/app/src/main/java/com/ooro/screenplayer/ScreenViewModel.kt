@@ -203,12 +203,31 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                         if (error is DeviceApiException && error.kind.requiresRepair()) showRecovery(error)
                         else { keepCachedPlayback(); scheduleReconnect() }
                     }
-                    if (hasValidatedInternet()) runCatching { CommandProcessor(context, api, store).poll() }
                     delay(BuildConfig.SYNC_INTERVAL_SECONDS * 1_000L)
                 } else {
                     _pairedScreenId.first { it != null }
                     delay(1000)
                 }
+            }
+        }
+        // Commands have their own short cycle: the heartbeat above is too slow to carry a pause.
+        viewModelScope.launch {
+            cachedStartupReady.await()
+            var failures = 0
+            while (true) {
+                delay(commandPollDelayMillis(failures))
+                if (repairMode || store.credentials() == null || !hasValidatedInternet()) continue
+                failures = runCatching { CommandProcessor(context, api, store).poll() }
+                    .fold({ 0 }, { (failures + 1).coerceAtMost(8) })
+            }
+        }
+        // Device management has its own loop and error boundary; it never delays playback or commands.
+        viewModelScope.launch {
+            cachedStartupReady.await()
+            val management = com.ooro.screenplayer.manage.ManagementSync(context)
+            while (true) {
+                delay(com.ooro.screenplayer.manage.MANAGEMENT_COMMAND_INTERVAL_MILLIS)
+                if (management.enrolled && hasValidatedInternet()) management.commands()
             }
         }
         // Keep playback local and uninterrupted. Check the server for a newer
@@ -558,7 +577,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             val cachedMainIds = required.mapNotNull { item -> assets.ensure(item)?.let { item.id } }.toSet()
             val sponsorCached = incoming.sponsoredItem?.let { item -> runCatching { assets.ensure(item) }.getOrNull() != null } == true
             val cachedIds = cachedMainIds + if (sponsorCached) setOfNotNull(incoming.sponsoredItem?.id) else emptySet()
-            if (!canCommitDownloadedManifest(required.size, cachedMainIds.size)) error("required assets are unavailable")
+            if (!canCommitDownloadedManifest(required.size, cachedMainIds.size, revokesContent(active?.items.orEmpty().map { it.id }, incoming.items.map { it.id }))) error("required assets are unavailable")
             if (offlineAuthorizationRemainingMillis(authorization, c.screenId, SystemClock.elapsedRealtime(), currentBootCount()) <= 0L) error("manifest authorization expired while assets were prepared")
             failureStage = "ACTIVATE_MANIFEST"
             attempt = attempt.copy(failureStage = failureStage)
@@ -629,7 +648,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             if (error is DeviceApiException && error.kind.requiresRepair()) showRecovery(error) else { keepCachedPlayback(c); trustedTimeFailureMessage?.let { _diagnostic.value = it }; scheduleReconnect() }
             Log.w("OoroManifestSync", "manifest unavailable clientRequestId=$clientRequestId requestId=${attempt.requestId ?: "unavailable"} status=${attempt.httpStatus ?: "unknown"} contentType=${attempt.contentType ?: "unavailable"} failureClass=${attempt.failureClass} serverInstanceId=${attempt.serverInstanceId ?: "unavailable"}")
         }
-        if (_state.value !is ScreenState.AuthRecovery) _state.value = ScreenState.Player(active ?: fallback(c))
+        _state.value = stateAfterSync(_state.value, repairMode, active ?: fallback(c))
         runCatching {
             Log.w("OoroScreen", "heartbeat sending displayId=${c.screenId} tokenPresent=true paired=true")
             val current = session
@@ -651,7 +670,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             else -> trustedTimeFailureMessage ?: trustedTimeUnavailableDiagnostic()
         }
         _cachedPlaybackAllowed.value = timeAuthorized
-        if (_state.value !is ScreenState.AuthRecovery && credentials != null) _state.value = ScreenState.Player(active ?: fallback(credentials))
+        if (credentials != null) _state.value = stateAfterSync(_state.value, repairMode, active ?: fallback(credentials))
     }
     private fun trustedTimeUnavailableDiagnostic(): String = trustedTimeUnavailableMessage(
         activeAuthorization,
@@ -786,6 +805,10 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             } finally { startingItems.remove(item.id) }
         }
     }
+    /** A video that never started has no session to close; skip it instead of holding the playlist. */
+    fun videoFailed(item: ManifestItem, positionMs: Long, reason: String?) {
+        if (session?.itemId == item.id) creativeFinished(item, positionMs, false, reason) else markAssetUnavailable(item.id)
+    }
     fun creativePosition(item: ManifestItem, positionMs: Long) { if (session?.itemId == item.id) playbackPositionMs = positionMs.coerceAtLeast(0) }
     private suspend fun persistPlayback(event: ProofOfPlay) {
         com.ooro.screenplayer.sync.recordProofThenSchedule(
@@ -816,7 +839,22 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     fun reportMapHealth(rendered: Boolean, error: String? = null) { _mapTilesRendered.value = rendered; _mapTileError.value = error }
     private fun reportPlayback(item: ManifestItem, state: String, positionMs: Long? = null) { viewModelScope.launch { if (hasValidatedInternet()) store.credentials()?.let { credentials -> runCatching { api.heartbeat(credentials, if (state == "PLAYING") PlayerStatus.PLAYING else if (state == "FAILED") PlayerStatus.ERROR else PlayerStatus.READY, db.manifestDao().active()?.version ?: 0, withDeviceHealth(HeartbeatTelemetry(location.current(), item.campaignId, item.creativeId, item.assetId, state, session?.startedAt, positionMs, item.durationSeconds * 1000L))) } } } }
     suspend fun localFile(item: ManifestItem): String? = assets.ensure(item)?.absolutePath
-    fun showAdmin() {
+    private val _staffChallenge = MutableStateFlow<(() -> Unit)?>(null)
+    val staffChallenge: StateFlow<(() -> Unit)?> = _staffChallenge
+    private fun requireStaff(action: () -> Unit) {
+        if (BuildConfig.REPAIR_ACCESS_CODE.isBlank()) action() else _staffChallenge.value = action
+    }
+    fun submitStaffCode(code: String): Boolean {
+        if (!isRepairAccessCode(code)) return false
+        val action = _staffChallenge.value
+        _staffChallenge.value = null
+        action?.invoke()
+        return true
+    }
+    fun cancelStaffCode() { _staffChallenge.value = null }
+    fun requestRepair() = requireStaff { beginRepair() }
+    fun showAdmin() = requireStaff { openAdmin() }
+    private fun openAdmin() {
         _state.value = ScreenState.Admin(active)
         // Entering technician mode should not start an unrequested network probe.
         // Populate local cache/proof counts first; the visible Refresh action performs

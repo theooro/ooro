@@ -262,7 +262,9 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
         val required = manifest.items.filter { it.url.isNotBlank() }
         val cached = required.mapNotNull { assets.ensure(it) }
         manifest.sponsoredItem?.let { sponsor -> runCatching { assets.ensure(sponsor) } }
-        check(com.ooro.screenplayer.canCommitDownloadedManifest(required.size, cached.size)) { "required assets are unavailable" }
+        com.ooro.screenplayer.validateLiveLayout(manifest)
+        val activeIds = previousEntity?.let { runCatching { com.ooro.screenplayer.api.ManifestCodec.parse(it.json).items.map { item -> item.id } }.getOrNull() }.orEmpty()
+        check(com.ooro.screenplayer.canCommitDownloadedManifest(required.size, cached.size, com.ooro.screenplayer.revokesContent(activeIds, manifest.items.map { it.id }))) { "required assets are unavailable" }
         check(com.ooro.screenplayer.offlineAuthorizationRemainingMillis(authorization, credentials.screenId, SystemClock.elapsedRealtime(), runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrNull()) > 0L) { "manifest authorization expired while assets were prepared" }
         db.withTransaction {
             (manifest.items + listOfNotNull(manifest.sponsoredItem)).mapNotNull { it.deliveryQuota }.distinctBy { it.id }.forEach { quota ->

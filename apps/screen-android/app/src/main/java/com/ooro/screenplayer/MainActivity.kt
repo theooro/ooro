@@ -259,7 +259,18 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     colorScheme = darkColorScheme(primary = Yellow, onPrimary = Color(0xFF111316), background = Color(0xFF080A0D), onBackground = Color.White, surface = Panel, onSurface = Color.White, surfaceVariant = PanelRaised, onSurfaceVariant = Muted),
     content = content
 )
-@Composable private fun Root(vm: ScreenViewModel, locationGranted: Boolean, locationMessage: String?, locationState: OptionalLocationState, onRequestLocation: () -> Unit, onOpenAppSettings: () -> Unit, presentationPreference: PresentationPreference, onPresentationPreferenceChanged: (PresentationPreference) -> Unit) { SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.ROOT_COMPOSITION) }; val state by vm.state.collectAsState(); var taps by remember { mutableIntStateOf(0) }; var lastTap by remember { mutableLongStateOf(0L) }; var staffView by rememberSaveable { mutableStateOf(false) }; LaunchedEffect(state) { if (state is ScreenState.Admin) staffView = true else if (state is ScreenState.Player) staffView = false }; if (!staffView && (state is ScreenState.AuthRecovery || (state as? ScreenState.Setup)?.repair == true)) { StaffGate { staffView = true }; return }; Box(Modifier.fillMaxSize()) { when (state) { ScreenState.Preparing -> NeutralOoro(Modifier.fillMaxSize()); is ScreenState.Setup -> { val setup = state as ScreenState.Setup; Setup(vm, setup.message, setup.repair, locationGranted, locationMessage) }; is ScreenState.AuthRecovery -> AuthRecovery(vm, state as ScreenState.AuthRecovery, presentationPreference); is ScreenState.Player -> Player(vm, (state as ScreenState.Player).manifest, presentationPreference = presentationPreference); is ScreenState.Admin -> Admin(vm, (state as ScreenState.Admin).manifest, locationGranted, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged) }; Box(Modifier.size(96.dp).align(Alignment.TopStart).pointerInput(Unit) { detectTapGestures { val now = System.currentTimeMillis(); taps = if (now - lastTap < 2_500) taps + 1 else 1; lastTap = now; if (taps >= 7) { taps = 0; vm.showAdmin() } } }) } }
+@Composable private fun TechnicianCodeDialog(vm: ScreenViewModel) {
+    var code by remember { mutableStateOf("") }
+    var wrong by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = vm::cancelStaffCode,
+        title = { Text("OORO technician access") },
+        text = { OutlinedTextField(code, { code = it.take(32); wrong = false }, label = { Text("OORO code") }, singleLine = true, isError = wrong) },
+        confirmButton = { TextButton(onClick = { if (!vm.submitStaffCode(code)) wrong = true }) { Text("Continue") } },
+        dismissButton = { TextButton(onClick = vm::cancelStaffCode) { Text("Cancel") } }
+    )
+}
+@Composable private fun Root(vm: ScreenViewModel, locationGranted: Boolean, locationMessage: String?, locationState: OptionalLocationState, onRequestLocation: () -> Unit, onOpenAppSettings: () -> Unit, presentationPreference: PresentationPreference, onPresentationPreferenceChanged: (PresentationPreference) -> Unit) { val staffChallenge by vm.staffChallenge.collectAsState(); if (staffChallenge != null) TechnicianCodeDialog(vm); SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.ROOT_COMPOSITION) }; val state by vm.state.collectAsState(); var taps by remember { mutableIntStateOf(0) }; var lastTap by remember { mutableLongStateOf(0L) }; var staffView by rememberSaveable { mutableStateOf(false) }; LaunchedEffect(state) { if (state is ScreenState.Admin) staffView = true else if (state is ScreenState.Player) staffView = false }; if (!staffView && (state is ScreenState.AuthRecovery || (state as? ScreenState.Setup)?.repair == true)) { StaffGate { staffView = true }; return }; Box(Modifier.fillMaxSize()) { when (state) { ScreenState.Preparing -> NeutralOoro(Modifier.fillMaxSize()); is ScreenState.Setup -> { val setup = state as ScreenState.Setup; Setup(vm, setup.message, setup.repair, locationGranted, locationMessage) }; is ScreenState.AuthRecovery -> AuthRecovery(vm, state as ScreenState.AuthRecovery, presentationPreference); is ScreenState.Player -> Player(vm, (state as ScreenState.Player).manifest, presentationPreference = presentationPreference); is ScreenState.Admin -> Admin(vm, (state as ScreenState.Admin).manifest, locationGranted, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged) }; Box(Modifier.size(96.dp).align(Alignment.TopStart).pointerInput(Unit) { detectTapGestures { val now = System.currentTimeMillis(); taps = if (now - lastTap < 2_500) taps + 1 else 1; lastTap = now; if (taps >= 7) { taps = 0; vm.showAdmin() } } }) } }
 @Composable private fun Message(text: String) { Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { Text("OORO\n$text", color = Color.White, fontSize = 28.sp) } }
 @Composable private fun Setup(vm: ScreenViewModel, message: String?, repair: Boolean = false, locationGranted: Boolean, locationMessage: String?) {
     var code by remember { mutableStateOf("") }
@@ -346,7 +357,7 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
             }
         }
     }
-    if (confirmRepair) AlertDialog(onDismissRequest = { confirmRepair = false }, title = { Text("Repair this device?") }, text = { Text("Use this if Reconnect does not work. This keeps the existing screen identity and history, and may require a new pairing code.") }, confirmButton = { TextButton(onClick = { confirmRepair = false; vm.beginRepair() }) { Text("Continue Repair") } }, dismissButton = { TextButton(onClick = { confirmRepair = false }) { Text("Cancel") } })
+    if (confirmRepair) AlertDialog(onDismissRequest = { confirmRepair = false }, title = { Text("Repair this device?") }, text = { Text("Use this if Reconnect does not work. This keeps the existing screen identity and history, and may require a new pairing code.") }, confirmButton = { TextButton(onClick = { confirmRepair = false; vm.requestRepair() }) { Text("Continue Repair") } }, dismissButton = { TextButton(onClick = { confirmRepair = false }) { Text("Cancel") } })
 }
 
 @Composable internal fun Player(vm: ScreenViewModel?, manifest: DeviceManifest, preview: PlayerPreviewConfig? = null, presentationPreference: PresentationPreference = PresentationPreference.AUTO_FROM_MANIFEST) {
@@ -377,7 +388,7 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
         vm?.currentItem(manifest, playbackOffset, verifiedAssetIds, allowCachedOffline = cachedPlaybackAllowed, now = scheduleClock)
     }
     val sponsorCandidate = manifest.sponsoredItem?.takeIf { it.id in verifiedAssetIds && it.type == CreativeType.IMAGE }
-    val sponsoredItem = remember(sponsorCandidate, verifiedAssetIds, manifest.layoutContractVersion, authorizationValid) { if (preview != null || authorizationValid) eligibleSponsoredItem(manifest, scheduleClock, verifiedAssetIds) else null }
+    val sponsoredItem = remember(sponsorCandidate, verifiedAssetIds, manifest.layoutContractVersion, authorizationValid, scheduleClock) { if (preview != null || authorizationValid) eligibleSponsoredItem(manifest, scheduleClock, verifiedAssetIds) else null }
     // The local setting affects presentation geometry only. Accepted manifest state and
     // explicit per-display quota authorize cached delivery; timestamps are audit metadata.
     val geometryVersion = if (manifest.layoutDelivery != null) 3 else geometryContractVersion(manifest.layoutContractVersion, manifest.layout, presentationPreference)
@@ -739,10 +750,10 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
                             if (recordProof) vm?.creativeFinished(item, ms, true)
                         }
                     },
-                    onFailed = { e ->
+                    onFailed = { e, playedMs ->
                         if (preview == null) {
                             captureLastVideoFrame(playerViewRef[0], fitMode)?.let { lastReadyImage = it }
-                            if (recordProof) vm?.creativeFinished(item, creativeDuration(item), false, e.message)
+                            if (recordProof) vm?.videoFailed(item, playedMs, e.message)
                         }
                     },
                     onPosition = { position -> if (preview == null && recordProof) vm?.creativePosition(item, position) },
@@ -1011,7 +1022,8 @@ internal enum class TechnicianSection(val title: String, val subtitle: String) {
     OVERVIEW("Overview", "Device at a glance"),
     PLAYBACK("Playback", "Media and authorization"),
     PRESENTATION("Presentation", "Local screen geometry"),
-    SETTINGS("Settings", "Permissions, device & repair")
+    SETTINGS("Settings", "Permissions, device & repair"),
+    MANAGEMENT("Management", "Enrollment, commands and updates")
 }
 
 internal data class TechnicianStateSubscriptions(
@@ -1025,6 +1037,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
     TechnicianSection.PLAYBACK -> TechnicianStateSubscriptions(diagnostics = true, playback = true, mapHealth = false)
     TechnicianSection.PRESENTATION -> TechnicianStateSubscriptions(diagnostics = false, playback = false, mapHealth = false)
     TechnicianSection.SETTINGS -> TechnicianStateSubscriptions(diagnostics = true, playback = false, mapHealth = true)
+    TechnicianSection.MANAGEMENT -> TechnicianStateSubscriptions(diagnostics = false, playback = false, mapHealth = false)
 }
 
 @Composable private fun Admin(
@@ -1143,6 +1156,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
         TechnicianSection.PLAYBACK -> "02"
         TechnicianSection.PRESENTATION -> "03"
         TechnicianSection.SETTINGS -> "04"
+        TechnicianSection.MANAGEMENT -> "05"
     }
     Surface(onClick = onClick, color = if (selected) Color(0xFF211F14) else Color(0xFF11161C), shape = RoundedCornerShape(13.dp), border = BorderStroke(1.dp, if (selected) Color(0xFF5A4C0A) else Color(0xFF1D252D)), modifier = modifier.heightIn(min = if (compact) 50.dp else 62.dp).semantics { contentDescription = "${section.title} section" }) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1300,6 +1314,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                     Text("An approved sponsored item is shown only when authorized by the manifest. Otherwise, the player uses a neutral placeholder. Split layout keeps its existing geometry.", color = Color(0xFF9AA4AE), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 }
             }
+            TechnicianSection.MANAGEMENT -> com.ooro.screenplayer.manage.ManagementPanel()
             TechnicianSection.SETTINGS -> {
                 TechnicianCard {
                     Text("OPTIONAL LOCATION ACCESS", color = Yellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)

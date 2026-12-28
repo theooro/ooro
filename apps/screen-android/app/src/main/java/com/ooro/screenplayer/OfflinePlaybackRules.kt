@@ -152,8 +152,19 @@ internal fun manifestRefreshDelayMillis(
 }
 
 /** Never publish a playlist until every URL-bearing item has a verified local asset. */
-internal fun canCommitDownloadedManifest(requiredCount: Int, verifiedCount: Int): Boolean =
-    requiredCount >= 0 && requiredCount == verifiedCount
+internal fun canCommitDownloadedManifest(requiredCount: Int, verifiedCount: Int, revokesActiveContent: Boolean = false): Boolean =
+    requiredCount >= 0 && (requiredCount == verifiedCount || revokesActiveContent)
+
+/** A pause or revoke must not wait for an unrelated download; unverified items are never played. */
+internal fun revokesContent(activeItemIds: List<String>, incomingItemIds: List<String>): Boolean =
+    !incomingItemIds.toSet().containsAll(activeItemIds)
+
+/** A background sync may refresh what staff are looking at, never replace it with passenger playback. */
+internal fun stateAfterSync(current: ScreenState, repairMode: Boolean, manifest: DeviceManifest): ScreenState = when {
+    current is ScreenState.AuthRecovery || repairMode -> current
+    current is ScreenState.Admin -> ScreenState.Admin(manifest)
+    else -> ScreenState.Player(manifest)
+}
 
 /** The authenticated manifest request is authoritative; /api/health is diagnostic only. */
 internal suspend fun fetchAuthenticatedManifest(api: DeviceApi, credentials: DeviceCredentials, correlationId: String? = null): DeviceManifest =
