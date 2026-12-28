@@ -7,7 +7,7 @@ const path = "/press";
 const title = "OORO press and brand kit";
 const description = "Verified company facts, founder roles, logo downloads and official profiles for journalists writing about OORO.";
 export const metadata = seoMetadata(path, "Press and brand kit", description);
-const answer = "OORO is a Bengaluru company building passenger-facing digital advertising screens inside autos and cabs, led by founder and CEO Varneeth Varma Nandimandalam with co-founders Siri Girish and Jay Chandrudu Thammadi. Bengaluru is the launch market. OORO is unrelated to the travel brand at ooro.in or OORO OS televisions.";
+const answer = "OORO is a Bengaluru company building passenger-facing digital advertising screens inside auto-rickshaws, with cab screens upcoming, led by founder and CEO Varneeth Varma Nandimandalam with co-founders Siri Girish and Jay Chandrudu Thammadi. Bengaluru is the launch market. OORO is unrelated to the travel brand at ooro.in or OORO OS televisions.";
 const facts = [
   ["Company", "OORO"],
   ["Base", "Bengaluru, Karnataka, India"],

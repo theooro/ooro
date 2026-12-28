@@ -1,6 +1,6 @@
 const columns = ["What to compare", "OORO mobility DOOH", "Static hoardings", "Bus shelters", "Meta / Google ads"];
 const rows = [
-  ["Where it is seen", "Inside eligible autos and cabs", "A fixed roadside site", "A fixed waiting area", "In apps, feeds and search"],
+  ["Where it is seen", "Inside eligible auto-rickshaws", "A fixed roadside site", "A fixed waiting area", "In apps, feeds and search"],
   ["Buying unit", "Auto or screen per day", "Site per month", "Panel or shelter per period", "Auction: impression or click"],
   ["Location control", "Area preference, no fixed route", "Exact site", "Exact stop", "Platform geo-targeting"],
   ["Creative changes", "New file, after review", "Reprint and remount", "Reprint, unless digital", "New upload, after review"],

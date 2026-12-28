@@ -7,17 +7,17 @@ import { pageMetadata, breadcrumbJsonLd } from "@/lib/seo";
 export const metadata: Metadata = pageMetadata(
   "digital-advertising-bengaluru",
   "DOOH Advertising in Bengaluru",
-  "Plan digital out-of-home (DOOH) advertising in Bengaluru on passenger screens in autos and cabs: creative review, inventory checks and playback reporting."
+  "Plan digital out-of-home (DOOH) advertising in Bengaluru on passenger screens in auto-rickshaws: creative review, inventory checks and playback reporting."
 );
 
 const questions = [
   {
     question: "What does DOOH mean?",
-    answer: "DOOH means digital out-of-home advertising: digital screens used in physical places outside the home. OORO's Bengaluru format is mobile DOOH on passenger-facing screens inside eligible autos and cabs."
+    answer: "DOOH means digital out-of-home advertising: digital screens used in physical places outside the home. OORO's Bengaluru format is mobile DOOH on passenger-facing screens inside eligible auto-rickshaws."
   },
   {
     question: "Does OORO offer digital billboards?",
-    answer: "No. This OORO service is passenger-facing digital screens inside eligible autos and cabs. It is not fixed billboard inventory or an online search or social campaign."
+    answer: "No. This OORO service is passenger-facing digital screens inside eligible auto-rickshaws. It is not fixed billboard inventory or an online search or social campaign."
   },
   {
     question: "Does OORO run Google Ads or social media campaigns?",
@@ -42,7 +42,7 @@ export default function Page() {
   return <PublicPage
     eyebrow="Bengaluru / Digital out-of-home"
     title="DOOH advertising in Bengaluru, on the move."
-    description="OORO offers mobile digital out-of-home (DOOH) advertising on passenger-facing screens inside eligible autos and cabs in Bengaluru. Inventory, dates and commercial terms are checked for each request."
+    description="OORO offers mobile digital out-of-home (DOOH) advertising on passenger-facing screens inside eligible auto-rickshaws in Bengaluru. Inventory, dates and commercial terms are checked for each request."
     primaryAction={{ href: "/advertise", label: "Plan DOOH advertising in Bengaluru" }} secondaryAction={{ href: "/coverage", label: "Check service coverage" }}
     >
     <article className="container-ooro max-w-5xl py-14 sm:py-20 text-[#182019]">
@@ -64,16 +64,16 @@ export default function Page() {
       <section className="mt-10 border-y border-black/15 bg-white px-5 py-6 sm:px-8" aria-label="Direct answer about OORO DOOH">
         <p className="text-xs font-semibold uppercase tracking-[.15em] text-[#596944]">Direct answer</p>
         <h2 className="mt-3 text-2xl font-semibold tracking-tight">What is DOOH advertising in Bengaluru?</h2>
-        <p className="mt-4 max-w-4xl text-base leading-8 text-neutral-700">Digital out-of-home (DOOH) is advertising shown on digital screens in physical environments. OORO&apos;s Bengaluru format is mobile DOOH: a passenger-facing screen inside an eligible auto or cab. OORO confirms inventory and terms before booking; the service does not guarantee a particular route or audience.</p>
+        <p className="mt-4 max-w-4xl text-base leading-8 text-neutral-700">Digital out-of-home (DOOH) is advertising shown on digital screens in physical environments. OORO&apos;s Bengaluru format is mobile DOOH: a passenger-facing screen inside an eligible auto-rickshaw. OORO confirms inventory and terms before booking; the service does not guarantee a particular route or audience.</p>
       </section>
 
       <section className="mt-10 border-t border-black/15 pt-8">
         <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">Digital outdoor advertising in Bangalore: fixed or mobile?</h2>
-        <p className="mt-5 max-w-3xl text-base leading-8 text-neutral-700">People use “digital outdoor advertising in Bangalore” for different placements, from fixed venue screens to displays in moving vehicles. OORO is the mobile format: a passenger-facing screen inside an eligible auto or cab. Bengaluru and Bangalore are commonly used names for the same city; neither name implies that a particular neighborhood or route is guaranteed.</p>
+        <p className="mt-5 max-w-3xl text-base leading-8 text-neutral-700">People use “digital outdoor advertising in Bangalore” for different placements, from fixed venue screens to displays in moving vehicles. OORO is the mobile format: a passenger-facing screen inside an eligible auto-rickshaw. Bengaluru and Bangalore are commonly used names for the same city; neither name implies that a particular neighborhood or route is guaranteed.</p>
       </section>
 
       <section className="mt-12 grid gap-4 border-y border-black/15 py-7 sm:grid-cols-3" aria-label="OORO format at a glance">
-        <div><h2 className="font-semibold">The placement</h2><p className="mt-2 text-sm leading-6 text-neutral-700">A digital message on a passenger-facing screen inside an eligible auto or cab.</p></div>
+        <div><h2 className="font-semibold">The placement</h2><p className="mt-2 text-sm leading-6 text-neutral-700">A digital message on a passenger-facing screen inside an eligible auto-rickshaw.</p></div>
         <div><h2 className="font-semibold">What gets confirmed</h2><p className="mt-2 text-sm leading-6 text-neutral-700">Eligible screens, dates and commercial terms are reviewed before booking.</p></div>
         <div><h2 className="font-semibold">What playback means</h2><p className="mt-2 text-sm leading-6 text-neutral-700">A playback record, where supported, does not establish unique viewers or sales.</p></div>
       </section>
@@ -85,9 +85,9 @@ export default function Page() {
           <tr className="border-b border-black/10"><th scope="row" className="p-3 font-semibold">Search advertising</th><td className="p-3">People are looking for your product or service now</td><td className="p-3">Clicks, queries, conversions and spend</td></tr>
           <tr className="border-b border-black/10"><th scope="row" className="p-3 font-semibold">Social media advertising</th><td className="p-3">You want to communicate an offer or build awareness in a feed</td><td className="p-3">Delivery metrics, clicks and measured outcomes</td></tr>
           <tr className="border-b border-black/10"><th scope="row" className="p-3 font-semibold">Fixed outdoor screens</th><td className="p-3">A fixed site or known viewing context suits the message</td><td className="p-3">Placement, schedule and playback records</td></tr>
-          <tr className="border-b border-black/10"><th scope="row" className="p-3 font-semibold">OORO mobile DOOH</th><td className="p-3">You want a brand message inside a passenger&apos;s auto or cab journey</td><td className="p-3">Approved inventory and proof-of-play where supported</td></tr>
+          <tr className="border-b border-black/10"><th scope="row" className="p-3 font-semibold">OORO mobile DOOH</th><td className="p-3">You want a brand message inside a passenger&apos;s auto-rickshaw journey</td><td className="p-3">Approved inventory and proof-of-play where supported</td></tr>
         </tbody></table></div>
-        <p className="mt-4 text-sm leading-6 text-neutral-600">OORO offers mobile DOOH inside eligible autos and cabs. This comparison is educational; OORO does not sell Google Ads, Meta Ads or fixed billboards.</p>
+        <p className="mt-4 text-sm leading-6 text-neutral-600">OORO offers mobile DOOH inside eligible auto-rickshaws. This comparison is educational; OORO does not sell Google Ads, Meta Ads or fixed billboards.</p>
       </section>
 
       <section className="mt-12 border-t border-black/15 pt-8">
@@ -137,7 +137,7 @@ export default function Page() {
         <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">Planning a Bengaluru campaign?</h2>
         <p className="mt-4 max-w-3xl leading-8 text-neutral-700">Tell us your business, audience, preferred areas, dates and budget. OORO will review the request and confirm eligible inventory and the applicable terms before any campaign is booked.</p>
         <div className="mt-7"><PublicCta href="/advertise">Plan DOOH advertising in Bengaluru</PublicCta></div>
-        <p className="mt-5 text-sm text-neutral-700">You can also explore <Link className="underline underline-offset-4" href="/auto-rickshaw-advertising-bangalore">advertising inside auto-rickshaws</Link>, <Link className="underline underline-offset-4" href="/cab-advertising-bengaluru">cab advertising in Bengaluru</Link>, or <Link className="underline underline-offset-4" href="/contact">contact the OORO team</Link>.</p>
+        <p className="mt-5 text-sm text-neutral-700">You can also explore <Link className="underline underline-offset-4" href="/auto-rickshaw-advertising-bangalore">advertising inside auto-rickshaws</Link>, <Link className="underline underline-offset-4" href="/cab-advertising-bengaluru">upcoming cab screen advertising</Link>, or <Link className="underline underline-offset-4" href="/contact">contact the OORO team</Link>.</p>
       </section>
     </article>
     <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(crumbs) }} />

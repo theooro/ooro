@@ -24,7 +24,7 @@ export function organizationGraph() {
       url: siteUrl,
       logo: `${siteUrl}/ooro-mark-3d.png`,
       description:
-        "Mobility AdTech developing passenger-facing digital advertising screens inside autos and cabs, starting in Bengaluru.",
+        "Mobility AdTech developing passenger-facing digital advertising screens inside auto-rickshaws, starting in Bengaluru. Cab screens are upcoming.",
       address: {
         "@type": "PostalAddress",
         addressLocality: "Bengaluru",

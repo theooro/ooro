@@ -10,7 +10,7 @@ import { SeoPage } from "./SeoPage";
 import { OoroLocalLinkGraph } from "./OoroLocalLinkGraph";
 export function locationCopy(city: City, locality?: Locality) {
   const place = locality ? `${locality.name}, ${city.name}` : city.name;
-  return { title: locality ? `Ads in ${place}` : `OOH & DOOH advertising in ${city.name}`, description: `Plan passenger-facing auto and cab screen advertising ${city.status === "ACTIVE_PILOT" ? "requests" : "for future availability"} in ${place}. ${city.status === "ACTIVE_PILOT" ? "Inventory checked per request; preferred areas are not guaranteed routes." : "Expansion waitlist; no inventory or launch date confirmed."}` };
+  return { title: locality ? `Ads in ${place}` : `OOH & DOOH advertising in ${city.name}`, description: `Plan passenger-facing auto-rickshaw screen advertising ${city.status === "ACTIVE_PILOT" ? "requests" : "for future availability"} in ${place}. ${city.status === "ACTIVE_PILOT" ? "Inventory checked per request; preferred areas are not guaranteed routes." : "Expansion waitlist; no inventory or launch date confirmed."}` };
 }
 export function locationFaqs(city: City, locality?: Locality): readonly Faq[] {
   const place = locality?.name ?? city.name;
@@ -26,8 +26,8 @@ export function locationFaqs(city: City, locality?: Locality): readonly Faq[] {
 export function locationAnswer(city: City, locality?: Locality): string {
   const place = locality ? `${locality.name}, ${city.name}` : city.name;
   return city.status === "ACTIVE_PILOT"
-    ? `OORO plans advertising on passenger screens inside autos and cabs for ${place}. Standard pricing is ₹59 per auto per day, about ₹2.46 per modelled passenger session, with a 30-day minimum. Screens, dates and terms are confirmed per request; a preferred area does not fix a route.`
-    : `${place} is on OORO's expansion waitlist for passenger screens inside autos and cabs. No screens, routes or launch date are confirmed there today. You can register a preferred area, dates and budget so the team can assess demand; an enquiry is not a booking or a reservation.`;
+    ? `OORO plans advertising on passenger screens inside auto-rickshaws for ${place}. Standard pricing is ₹59 per auto per day, about ₹2.46 per modelled passenger session, with a 30-day minimum. Screens, dates and terms are confirmed per request; a preferred area does not fix a route.`
+    : `${place} is on OORO's expansion waitlist for passenger screens inside auto-rickshaws. No screens, routes or launch date are confirmed there today. You can register a preferred area, dates and budget so the team can assess demand; an enquiry is not a booking or a reservation.`;
 }
 export function LocationPage({ city, locality }: { city: City; locality?: Locality }) {
   const copy = locationCopy(city, locality); const path = locality ? localityPath(locality) : cityPath(city);

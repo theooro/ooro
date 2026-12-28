@@ -12,11 +12,11 @@ export default function OutdoorAdvertisingPage() {
   return <ServiceLanding
     eyebrow="Bengaluru / Outdoor formats"
     title="Outdoor advertising options in Bengaluru, compared by placement."
-    intro="Digital outdoor advertising in Bengaluru can mean fixed venue screens, roadside displays or screens inside vehicles. The placement changes the viewing context, permissions, creative needs and delivery evidence. OORO offers passenger-facing digital screens inside eligible autos and cabs; it does not sell fixed billboards."
+    intro="Digital outdoor advertising in Bengaluru can mean fixed venue screens, roadside displays or screens inside vehicles. The placement changes the viewing context, permissions, creative needs and delivery evidence. OORO offers passenger-facing digital screens inside eligible auto-rickshaws; it does not sell fixed billboards."
     sections={[
       {
         title: "Fixed DOOH and mobile DOOH are different placements",
-        body: "Digital out-of-home (DOOH) uses digital screens in physical settings. A screen attached to a fixed venue stays in one location; a screen inside an auto or cab is a mobile placement viewed by passengers. Neither description by itself promises a specific audience or campaign result.\n\nWhen you request a quote, identify the screen or vehicle format, creative requirements and who confirms the placement. OORO’s mobile format is described on the [Bengaluru DOOH page](/digital-advertising-bengaluru) and [cab advertising page](/cab-advertising-bengaluru).",
+        body: "Digital out-of-home (DOOH) uses digital screens in physical settings. A screen attached to a fixed venue stays in one location; a screen inside an auto-rickshaw is a mobile placement viewed by passengers. Neither description by itself promises a specific audience or campaign result.\n\nWhen you request a quote, identify the screen or vehicle format, creative requirements and who confirms the placement. OORO’s mobile format is described on the [Bengaluru DOOH page](/digital-advertising-bengaluru) and [upcoming cab screen page](/cab-advertising-bengaluru).",
       },
       {
         title: "Compare the full cost, not just a headline rate",
@@ -33,7 +33,7 @@ export default function OutdoorAdvertisingPage() {
     ]}
     faqs={[
       { question: "What does digital outdoor advertising mean?", answer: "It generally refers to digital screens used in physical environments outside the home. The exact product could be a fixed screen or a mobile in-vehicle display, so confirm the placement." },
-      { question: "Does OORO rent billboards in Bengaluru?", answer: "No. OORO’s listed format is passenger-facing digital screens inside eligible autos and cabs, subject to inventory and terms confirmed per request." },
+      { question: "Does OORO rent billboards in Bengaluru?", answer: "No. OORO’s listed format is passenger-facing digital screens inside eligible auto-rickshaws, subject to inventory and terms confirmed per request." },
       { question: "Are auto-screen and billboard audience numbers comparable?", answer: "Only when the source, definition, time period and measurement method match. A device playback record and an estimated audience opportunity are different measures." },
     ]}
   />;
