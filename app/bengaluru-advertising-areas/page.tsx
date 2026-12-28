@@ -66,7 +66,7 @@ export default function BengaluruAdvertisingAreasPage() {
       </section>
 
       <PublicSection title="Creative marketing and screen advertising are different services">
-        <p>Businesses looking for creative marketing in Bengaluru may be comparing brand strategy, social media management, design production or advertising placements. OORO&apos;s current offering is passenger-facing digital advertising on eligible screens inside autos and cabs. This site provides screen-ad planning guidance, but does not claim to be a full-service creative or digital marketing agency. A campaign request should clearly separate media cost from any artwork or production service.</p>
+        <p>Businesses looking for creative marketing in Bengaluru may be comparing brand strategy, social media management, design production or advertising placements. OORO&apos;s current offering is passenger-facing digital advertising on eligible screens inside auto-rickshaws. This site provides screen-ad planning guidance, but does not claim to be a full-service creative or digital marketing agency. A campaign request should clearly separate media cost from any artwork or production service.</p>
         <p className="mt-5">For help preparing one clear screen message, read the <Link className="underline underline-offset-4" href="/guides/creative-marketing-bengaluru-screen-ad-guide">Bengaluru screen-ad creative guide</Link>. For media scope, see <Link className="underline underline-offset-4" href="/digital-advertising-bengaluru">DOOH advertising in Bengaluru</Link> and <Link className="underline underline-offset-4" href="/auto-advertising-cost-bengaluru">campaign pricing and planning</Link>.</p>
       </PublicSection>
 
@@ -78,7 +78,7 @@ export default function BengaluruAdvertisingAreasPage() {
 
       <ContentFaq title="Bengaluru advertising area questions" items={[
         { question: "Can OORO guarantee advertising in Koramangala or HSR Layout?", answer: "No. You can request preferred areas, but OORO must confirm eligible inventory and campaign terms. The area list is not a coverage map or route promise." },
-        { question: "Does OORO offer creative marketing services in Bengaluru?", answer: "OORO's listed product is passenger-facing digital advertising on screens inside eligible autos and cabs. This page and its creative guide are planning resources, not an offer of full-service agency or design services." },
+        { question: "Does OORO offer creative marketing services in Bengaluru?", answer: "OORO's listed product is passenger-facing digital advertising on screens inside eligible auto-rickshaws. This page and its creative guide are planning resources, not an offer of full-service agency or design services." },
         { question: "Which neighborhoods can I include in a campaign brief?", answer: "You can describe any relevant Bengaluru service area. The examples on this page are non-exhaustive; the requested area does not prove that OORO currently has eligible screens there." },
         { question: "What should I verify before I pay for advertising?", answer: "Ask for written confirmation of eligible screens, dates, campaign approval, funding and terms, plus a clear description of what delivery evidence will be available." },
       ]} />

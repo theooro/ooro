@@ -150,3 +150,22 @@ test("enriched hubs and localities replace tables with their own content", async
   await page.goto("/ads-in/bengaluru/bellandur");
   await expect(page.getByRole("heading", { name: "An illustrative brief" })).toBeVisible();
 });
+
+// Only auto-rickshaw screens operate. Cab screens may be mentioned as upcoming, never as part of the offer.
+const cabClaim = /auto(-rickshaw)?s?\s*(and|&amp;|&|\+|or)\s*(app-based\s+)?cabs?\b|\bin-auto,\s*in-cab\b|\bcabs?\s+and\s+(eligible\s+)?auto/gi;
+
+test("no public page presents cab screens as operating", async ({ request }) => {
+  test.setTimeout(300_000);
+  const paths = [...new Set([...indexablePaths(), "/llms.txt", "/llms-full.txt", "/formats/in-cab-screen-advertising", "/partners/drivers/bengaluru"])];
+  const claims: string[] = [];
+  for (const path of paths) {
+    const body = await (await request.get(path)).text();
+    for (const match of body.matchAll(cabClaim)) claims.push(`${path}: ${body.slice(Math.max(0, match.index - 40), match.index + match[0].length).replace(/\s+/g, " ")}`);
+  }
+  expect([...new Set(claims)].slice(0, 40)).toEqual([]);
+  for (const path of ["/cab-advertising-bengaluru", "/formats/in-cab-screen-advertising"]) {
+    const html = await (await request.get(path)).text();
+    expect(html.match(/<title>([^<]*)<\/title>/)?.[1], path).toMatch(/upcoming/i);
+    expect(html, path).toContain("not yet operating");
+  }
+});

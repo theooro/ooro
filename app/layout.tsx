@@ -11,7 +11,7 @@ const siteDescription = "OORO is an advertising technology company building a di
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   icons: { icon: [{ url: "/favicon.ico" }, { url: "/favicon-32.png", sizes: "32x32", type: "image/png" }], shortcut: "/favicon.ico", apple: "/apple-touch-icon.png" },
-  title: { default: "OORO | Digital advertising in autos and cabs in Bengaluru", template: "%s | OORO" },
+  title: { default: "OORO | Digital advertising in auto-rickshaws in Bengaluru", template: "%s | OORO" },
   description: siteDescription,
   publisher: "OORO",
   openGraph: { title: "OORO | Smart mobility advertising in India", description: siteDescription, type: "website", url: "/", siteName, locale: "en_IN", images: [{ url: "/ooro-social-preview.png", width: 1200, height: 630, alt: "OORO advertising that moves through Bengaluru" }] },

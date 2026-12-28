@@ -233,7 +233,7 @@ test("touch swipes starting on the map and journey keep vertical browser scroll"
 
 test("homepage metadata, canonical, robots and linked structured data describe the actual offering", async ({ page, request }) => {
   await page.goto("/");
-  await expect(page).toHaveTitle("Auto & Cab Screen Advertising in Bengaluru | OORO");
+  await expect(page).toHaveTitle("Auto-Rickshaw Screen Advertising in Bengaluru | OORO");
   await expect(page.locator("h1")).toHaveCount(1);
   await expect(page.locator('meta[name="description"]')).toHaveAttribute("content", /^Your next customer could be in the next auto\./);
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", /^https:\/\/theooro\.com\/?$/);
