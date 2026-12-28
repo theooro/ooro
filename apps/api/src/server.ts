@@ -1,3 +1,5 @@
+import { registerScreenOs, technicianManifestAccess } from './screen-os.js'
+import { screenUpdateAllowed } from './domain/screen-os.js'
 import { playTotals } from './domain/proof-totals.js'
 import { byDisplay, latestHeartbeatIds, latestVerifiedProofIds, recentCommandIds } from './domain/latest-per-display.js'
 import { registerLiveLayoutRoutes, liveLayoutEnabled, recordIssuedLayout } from './live-layout.js'
@@ -46,7 +48,7 @@ import { sealPayoutValue, validPayoutValue } from './domain/payout-data.js'
 import { cutoffBefore, maxPlaybackAgeDays, playbackRefusal } from './domain/playback-authorization.js'
 import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand } from './domain/display-command.js'
 import { DEVICEOS_COMMAND_TTL_MS, DEVICEOS_OPEN_STATES, deviceOsAckApplies } from './domain/deviceos-command.js'
-import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay } from './domain/proof-policy.js'
+import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay, proofPlaybackCompleted } from './domain/proof-policy.js'
 import { completeMfaChallenge, mfaFreshMillis, resetAdminMfa, startMfaChallenge, stepUpMfa, unlockEnrollment } from './domain/admin-mfa.js'
 import { canAdmin, adminRoles, isAdminRole, requiresMfa, deviceOsDeploymentRoles, deviceOsReleaseRoles, deviceOsWriteRoles } from './domain/admin-auth.js'
 import { asDeviceOsJson } from './domain/deviceos-http.js'
@@ -785,7 +787,7 @@ app.post('/api/admin/users/:id/mfa-reset', async (request, reply) => {
 // Screen control, device releases, layout publication, credentials, driver
 // identity and payout decisions, and administrator accounts need a second-factor
 // check from the last ten minutes. admin-mfa.integration.test.ts classifies every write.
-const sensitiveRoute = /^\/api\/(admin\/(finance|earnings|payout-methods|payouts|users|hiring\/hr-access|displays|deviceos|drivers|documents|network|v1\/(brightness|access|radius|location-grants)|partners(?!\/(submissions|webhooks))|layout-studio\/:layoutId\/(assign|publish|rollback|archive))(\/|$)|displays\/(pairing-code$|:displayId\/recovery-code\/))/
+const sensitiveRoute = /^\/api\/(admin\/(finance|earnings|payout-methods|payouts|users|hiring\/hr-access|displays|widget-sources|deviceos|drivers|documents|network|v1\/(brightness|access|radius|location-grants)|partners(?!\/(submissions|webhooks))|layout-studio\/:layoutId\/(assign|publish|rollback|archive))(\/|$)|displays\/(pairing-code$|:displayId\/recovery-code\/))/
 app.addHook('preHandler', async (request) => {
   const url = request.routeOptions.url ?? ''
   const deletesApplicant = request.method === 'DELETE' && url === '/api/hr/applications/:id'
@@ -1145,7 +1147,7 @@ app.post('/api/device/pairing-failed', async (request, reply) => {
 
 app.post('/api/deviceos/enroll', async (request, reply) => {
   const input = bodyOf(request, z.object({
-    pairingCode: z.string().trim().min(6).max(32),
+    pairingCode: z.string().trim().min(6).max(32).optional(),
     agentVersionName: z.string().trim().max(80).optional(),
     agentVersionCode: z.coerce.bigint().nonnegative().optional(),
     androidVersion: z.string().trim().max(80).optional(),
@@ -1154,24 +1156,38 @@ app.post('/api/deviceos/enroll', async (request, reply) => {
     capabilities: z.record(z.string(), z.unknown()).optional(),
   }))
   const now = new Date()
-  const pairing = await prisma.displayPairingCode.findFirst({ where: { codeHash: hashSecret(input.pairingCode.toUpperCase()), purpose: 'DEVICEOS', consumedAt: null, revokedAt: null, expiresAt: { gt: now } }, select: { id: true, displayId: true } })
+  const unifiedDisplay = request.headers.authorization ? await authenticateDisplay(request) : null
+  if (unifiedDisplay && ['DISABLED', 'BLOCKED', 'UNPAIRED', 'DELETED'].includes(unifiedDisplay.state)) throw forbidden('This screen cannot enroll device management')
+  const releaseAttempt = unifiedDisplay ? null : await reservePairingAttempt(visitorIp(request), `deviceos:${hashSecret(input.pairingCode ?? '')}`)
+  const pairing = input.pairingCode ? await prisma.displayPairingCode.findFirst({ where: { codeHash: hashSecret(input.pairingCode!.toUpperCase()), purpose: 'DEVICEOS', consumedAt: null, revokedAt: null, expiresAt: { gt: now } }, select: { id: true, displayId: true } }) : null
+  const recovery = !pairing && input.pairingCode ? await prisma.displayRecoveryCode.findFirst({ where: { codeHash: hashSecret(input.pairingCode.toUpperCase()), revokedAt: null }, select: { displayId: true } }) : null
+  const displayId = unifiedDisplay?.id ?? pairing?.displayId ?? recovery?.displayId
+  if (unifiedDisplay && (pairing || recovery) && displayId !== (pairing?.displayId ?? recovery?.displayId)) throw forbidden('Enrollment code belongs to another screen')
 
-  if (!pairing) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or expired', 400)
+  if (!displayId) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or expired', 400)
   const token = randomSecret()
   const credentialId = randomUUID()
   const managedDevice = await prisma.$transaction(async (tx) => {
+    const [current] = await tx.$queryRaw<Array<{ deviceTokenHash: string | null; state: string }>>`SELECT "deviceTokenHash", state FROM "Display" WHERE id = ${displayId}::uuid FOR UPDATE`
+    if (!current || ['DISABLED', 'BLOCKED', 'DELETED'].includes(current.state) || !pairing && current.state === 'UNPAIRED') throw forbidden('This screen cannot enroll device management')
+    if (unifiedDisplay && current.deviceTokenHash !== unifiedDisplay.deviceTokenHash) throw unauthorized('Screen credential changed during enrollment')
+    if (recovery && !await tx.displayRecoveryCode.findFirst({ where: { displayId, codeHash: hashSecret(input.pairingCode!.toUpperCase()), revokedAt: null } })) throw new ApiError('INVALID_PAIRING_CODE', 'Recovery code was revoked', 400)
+    if (pairing) {
     const consumed = await tx.displayPairingCode.updateMany({ where: { id: pairing.id, purpose: 'DEVICEOS', consumedAt: null, revokedAt: null, expiresAt: { gt: now } }, data: { consumedAt: now } })
     if (consumed.count !== 1) throw new ApiError('PAIRING_CODE_ALREADY_USED', 'Pairing code is no longer available', 409)
+    }
     const device = await tx.managedDevice.upsert({
-      where: { displayId: pairing.displayId },
-      create: { displayId: pairing.displayId, enrollmentStatus: 'ENROLLED', agentVersionName: input.agentVersionName, agentVersionCode: input.agentVersionCode, androidVersion: input.androidVersion, manufacturer: input.manufacturer, model: input.model, capabilities: input.capabilities as any, lastSeenAt: now },
-      update: { enrollmentStatus: 'ENROLLED', revokedAt: null, agentVersionName: input.agentVersionName, agentVersionCode: input.agentVersionCode, androidVersion: input.androidVersion, manufacturer: input.manufacturer, model: input.model, capabilities: input.capabilities as any, lastSeenAt: now, rowVersion: { increment: 1 } },
+      where: { displayId: displayId },
+      create: { displayId: displayId, ...(unifiedDisplay || recovery ? { agentPackageName: 'com.ooro.screenplayer' } : {}), enrollmentStatus: 'ENROLLED', agentVersionName: input.agentVersionName, agentVersionCode: input.agentVersionCode, androidVersion: input.androidVersion, manufacturer: input.manufacturer, model: input.model, capabilities: input.capabilities as any, lastSeenAt: now },
+      update: { ...(unifiedDisplay || recovery ? { agentPackageName: 'com.ooro.screenplayer' } : {}), enrollmentStatus: 'ENROLLED', revokedAt: null, agentVersionName: input.agentVersionName, agentVersionCode: input.agentVersionCode, androidVersion: input.androidVersion, manufacturer: input.manufacturer, model: input.model, capabilities: input.capabilities as any, lastSeenAt: now, rowVersion: { increment: 1 } },
     })
+    await tx.deviceOsCommand.updateMany({ where: { managedDeviceId: device.id, status: { in: [...DEVICEOS_OPEN_STATES, 'PENDING_USER_ACTION'] } }, data: { status: 'CANCELLED', errorCode: 'DEVICE_REENROLLED', errorMessage: 'Superseded by device enrollment' } })
     await tx.deviceCredential.updateMany({ where: { managedDeviceId: device.id, revokedAt: null }, data: { revokedAt: now } })
     await tx.deviceCredential.create({ data: { managedDeviceId: device.id, credentialId, tokenHash: hashSecret(token) } })
     await tx.deviceOsAuditEvent.create({ data: { managedDeviceId: device.id, action: 'DEVICE_ENROLLED', entityType: 'ManagedDevice', entityId: device.id, after: { displayId: device.displayId, agentVersionName: input.agentVersionName, agentVersionCode: input.agentVersionCode?.toString() } as any, requestId: request.id } })
     return device
   })
+  if (releaseAttempt) await releaseAttempt()
   return ok(request, { managedDeviceId: managedDevice.id, displayId: managedDevice.displayId, credentialId, deviceToken: token, enrollmentStatus: managedDevice.enrollmentStatus }, reply)
 })
 
@@ -1179,7 +1195,8 @@ app.get('/api/deviceos/state', async (request, reply) => {
   const device = await authenticateDeviceOs(request)
   const installerVerified = isInstallerCapabilityVerified(device.capabilities, { agentVersionCode: device.agentVersionCode, manufacturer: device.manufacturer, model: device.model })
   const targets = installerVerified ? await prisma.deploymentTarget.findMany({ where: { managedDeviceId: device.id, campaign: { application: { allowed: true } }, state: { in: ['PENDING', 'ASSIGNED', 'DOWNLOADING', 'DOWNLOADED', 'VERIFIED', 'INSTALLING', 'PENDING_USER_ACTION', 'INSTALLED', 'HEALTH_CHECK', 'FAILED', 'RETRY_WAIT'] } }, include: { campaign: { include: { application: { select: { id: true, packageName: true, displayName: true } }, release: { select: { id: true, packageName: true, versionCode: true, versionName: true, minSdk: true, targetSdk: true, sha256: true, certificateSha256: true, sizeBytes: true } } } } }, orderBy: { createdAt: 'asc' }, take: 20 }) : []
-  const deviceTargets = targets.map((target) => ({
+  const updateControls = await prisma.screenOsConfiguration.findUnique({ where: { displayId: device.displayId } })
+  const deviceTargets = targets.filter(target => ['INSTALLED', 'HEALTH_CHECK'].includes(target.state) || !updateControls?.updatesPaused && (target.campaign.release.packageName !== 'com.ooro.screenplayer' || screenUpdateAllowed(updateControls, new Date()))).map((target) => ({
     id: target.id,
     state: target.state,
     attemptCount: target.attemptCount,
@@ -1188,8 +1205,8 @@ app.get('/api/deviceos/state', async (request, reply) => {
       id: target.campaign.id,
       name: target.campaign.name,
       state: target.campaign.state,
-      maintenanceWindowStart: target.campaign.maintenanceWindowStart,
-      maintenanceWindowEnd: target.campaign.maintenanceWindowEnd,
+      maintenanceWindowStart: target.campaign.release.packageName === 'com.ooro.screenplayer' && updateControls?.maintenanceWindowStart ? new Date(Math.max(updateControls.maintenanceWindowStart.getTime(), target.campaign.maintenanceWindowStart?.getTime() ?? 0)) : target.campaign.maintenanceWindowStart,
+      maintenanceWindowEnd: target.campaign.release.packageName === 'com.ooro.screenplayer' && updateControls?.maintenanceWindowEnd ? new Date(Math.min(updateControls.maintenanceWindowEnd.getTime(), target.campaign.maintenanceWindowEnd?.getTime() ?? Infinity)) : target.campaign.maintenanceWindowEnd,
       application: target.campaign.application,
       release: target.campaign.release,
     },
@@ -1530,6 +1547,8 @@ app.get('/api/deviceos/releases/:releaseId/download', async (request, reply) => 
   const { releaseId } = request.params as { releaseId: string }
   const target = await prisma.deploymentTarget.findFirst({ where: { managedDeviceId: device.id, campaign: { releaseId, state: { in: ['ACTIVE', 'PAUSED'] }, application: { allowed: true } }, state: { in: ['ASSIGNED', 'DOWNLOADING', 'RETRY_WAIT'] } }, include: { campaign: { include: { release: true } } } })
   if (!target || target.campaign.release.approvalStatus !== 'APPROVED') throw forbidden('Release is not assigned to this device')
+  const updateControls = await prisma.screenOsConfiguration.findUnique({ where: { displayId: device.displayId } })
+  if (updateControls?.updatesPaused || (target.campaign.release.packageName === 'com.ooro.screenplayer' && !screenUpdateAllowed(updateControls, new Date()))) throw new ApiError('DEVICE_UPDATES_DEFERRED', 'Device updates are paused or outside its maintenance window', 409)
   if (target.campaign.release.packageName === 'com.ooro.screenplayer' && !isWithinMaintenanceWindow(new Date(), target.campaign.maintenanceWindowStart, target.campaign.maintenanceWindowEnd)) throw new ApiError('MAINTENANCE_WINDOW_CLOSED', 'Screen Player updates are outside the approved maintenance window', 409)
   const content = await deviceOsStorage().get(target.campaign.release.storageKey).catch(() => null)
   if (!content) throw notFound('APK release not found')
@@ -1541,6 +1560,8 @@ app.get('/api/deviceos/releases/:releaseId/download-url', async (request, reply)
   const { releaseId } = request.params as { releaseId: string }
   const target = await prisma.deploymentTarget.findFirst({ where: { managedDeviceId: device.id, campaign: { releaseId, state: 'ACTIVE', application: { allowed: true } }, state: { in: ['ASSIGNED', 'DOWNLOADING', 'RETRY_WAIT'] } }, include: { campaign: { include: { release: true } } } })
   if (!target || target.campaign.release.approvalStatus !== 'APPROVED') throw forbidden('Release is not assigned to this device')
+  const updateControls = await prisma.screenOsConfiguration.findUnique({ where: { displayId: device.displayId } })
+  if (updateControls?.updatesPaused || (target.campaign.release.packageName === 'com.ooro.screenplayer' && !screenUpdateAllowed(updateControls, new Date()))) throw new ApiError('DEVICE_UPDATES_DEFERRED', 'Device updates are paused or outside its maintenance window', 409)
   if (target.campaign.release.packageName === 'com.ooro.screenplayer' && !isWithinMaintenanceWindow(new Date(), target.campaign.maintenanceWindowStart, target.campaign.maintenanceWindowEnd)) throw new ApiError('MAINTENANCE_WINDOW_CLOSED', 'Screen Player updates are outside the approved maintenance window', 409)
   const url = await deviceOsStorage().signedDownloadUrl(target.campaign.release.storageKey, 300)
   assertHttpsDownloadUrl(url)
@@ -1669,7 +1690,7 @@ app.post('/api/admin/deviceos/deployments/:campaignId/resume', async (request, r
 app.post('/api/device/heartbeat', async (request, reply) => {
   const display = await authenticateDisplay(request)
   const coordinate = (value: number | undefined, min: number, max: number) => value === undefined ? undefined : Number.isFinite(value) && value >= min && value <= max ? value : undefined
-  const input = bodyOf(request, z.object({ timestamp: z.coerce.date().optional(), appVersion: z.string().optional(), deviceVersion: z.string().optional(), androidVersion: z.string().optional(), manufacturer: z.string().optional(), model: z.string().optional(), storageFree: z.coerce.bigint().optional(), storageTotal: z.coerce.bigint().optional(), networkType: z.string().optional(), networkConnected: z.boolean().optional(), supportsLiveLayout: z.boolean().optional(), supportsSponsoredSlot: z.boolean().optional(), supportsDeliveryQuota: z.boolean().optional(), manifestVersion: z.number().int().optional(), activeLayout: z.enum(['FULLSCREEN_AD', 'FOUR_ZONE', 'AD_NAV_OFFER', 'SPLIT_50_25_25', 'THREE_ZONE_AD_SPONSOR_QR_V1', 'FULLSCREEN_SERVICE', 'SPECIAL_CAMPAIGN']).optional(), layoutContractVersion: z.number().int().positive().max(100).optional(), currentCampaignId: z.string().optional(), currentCreativeId: z.string().optional(), currentAssetId: z.string().optional(), playbackState: z.enum(['IDLE', 'LOADING', 'PLAYING', 'PAUSED', 'FAILED', 'READY', 'DEGRADED', 'OFFLINE_PLAYBACK']).optional(), screenState: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackPositionMs: z.number().finite().int().nonnegative().optional(), expectedDurationMs: z.number().finite().int().nonnegative().optional(), latitude: z.number().finite().optional(), longitude: z.number().finite().optional(), accuracyMeters: z.number().finite().nonnegative().optional(), speedMps: z.number().finite().nonnegative().optional(), headingDegrees: z.number().finite().optional(), locationOccurredAt: z.coerce.date().optional(), batteryLevel: z.number().int().min(0).max(100).optional(), chargingState: z.string().optional(), temperature: z.number().finite().optional() }))
+  const input = bodyOf(request, z.object({ timestamp: z.coerce.date().optional(), appVersion: z.string().optional(), deviceVersion: z.string().optional(), androidVersion: z.string().optional(), manufacturer: z.string().optional(), model: z.string().optional(), storageFree: z.coerce.bigint().optional(), storageTotal: z.coerce.bigint().optional(), networkType: z.string().optional(), networkConnected: z.boolean().optional(), supportsLiveLayout: z.boolean().optional(), supportsSponsoredSlot: z.boolean().optional(), supportsDeliveryQuota: z.boolean().optional(), manifestVersion: z.number().int().optional(), activeLayout: z.enum(['FULLSCREEN_AD', 'FOUR_ZONE', 'AD_NAV_OFFER', 'SPLIT_50_25_25', 'THREE_ZONE_AD_SPONSOR_QR_V1', 'FULLSCREEN_SERVICE', 'SPECIAL_CAMPAIGN']).optional(), layoutContractVersion: z.number().int().positive().max(100).optional(), currentCampaignId: z.string().optional(), currentCreativeId: z.string().optional(), currentAssetId: z.string().optional(), playbackState: z.enum(['IDLE', 'LOADING', 'PLAYING', 'PAUSED', 'FAILED', 'READY', 'DEGRADED', 'OFFLINE_PLAYBACK']).optional(), screenState: z.string().optional(), playbackStartedAt: z.coerce.date().optional(), playbackPositionMs: z.number().finite().int().nonnegative().optional(), expectedDurationMs: z.number().finite().int().nonnegative().optional(), latitude: z.number().finite().optional(), longitude: z.number().finite().optional(), accuracyMeters: z.number().finite().nonnegative().optional(), speedMps: z.number().finite().nonnegative().optional(), headingDegrees: z.number().finite().optional(), locationOccurredAt: z.coerce.date().optional(), batteryLevel: z.number().int().min(0).max(100).optional(), chargingState: z.string().optional(), temperature: z.number().finite().optional(), widthPx: z.number().int().min(1).max(16384).optional(), heightPx: z.number().int().min(1).max(16384).optional(), densityDpi: z.number().int().min(1).max(2000).optional(), orientation: z.enum(['LANDSCAPE', 'PORTRAIT', 'landscape', 'portrait']).optional() }))
   const latitude = coordinate(input.latitude, -90, 90); const longitude = coordinate(input.longitude, -180, 180)
   const locationCandidate = { latitude, longitude, accuracyMeters: input.accuracyMeters, occurredAt: input.locationOccurredAt ?? input.timestamp ?? new Date() }
   const hasLocation = latitude !== undefined && longitude !== undefined && validDisplayLocation(locationCandidate)
@@ -1707,7 +1728,7 @@ app.get('/api/device/manifest', async (request, reply) => {
   if (manifest.layoutDelivery) await recordIssuedLayout(display.id, manifest.layoutDelivery.assignmentId, manifest.version)
   reply.header('x-server-instance-id', serverInstanceId).header('cache-control', 'private, no-store')
   request.log.info({ requestId: request.id, displayId: display.id, serverInstanceId, authenticatedServerTime: authenticatedServerTime.toISOString(), generatedAt: manifest.generatedAt, reasons, itemCount: manifest.items.length, hasSponsoredItem: Boolean(manifest.sponsoredItem), hasCustomLayout: Boolean(manifest.layoutStudioContract) }, 'display manifest evaluated')
-  return ok(request, { ...radiusManifest(display.tags, manifest), version: manifest.version, manifestId: manifest.manifestId, screenId: display.id, generatedAt: manifest.generatedAt, authenticatedServerTime: authenticatedServerTime.toISOString(), serverInstanceId, validUntil: manifest.expiresAt, deliveryReasons: reasons, layoutVersion: manifest.layoutVersion, sponsorSlot: manifest.sponsorSlot, timezone: 'Asia/Kolkata', layout: manifest.layout, ...(manifest.layoutDelivery ? { layoutDelivery: manifest.layoutDelivery } : {}), ...(manifest.layoutStudioContract ? { layoutStudioContract: manifest.layoutStudioContract } : {}), news: manifest.news, items: manifest.items, ...(manifest.sponsoredItem ? { sponsoredItem: manifest.sponsoredItem } : {}), sponsoredSlotDiagnostic: manifest.sponsoredSlotDiagnostic }, reply)
+  return ok(request, { ...radiusManifest(display.tags, manifest), version: manifest.version, manifestId: manifest.manifestId, screenId: display.id, generatedAt: manifest.generatedAt, authenticatedServerTime: authenticatedServerTime.toISOString(), serverInstanceId, validUntil: manifest.expiresAt, deliveryReasons: reasons, layoutVersion: manifest.layoutVersion, sponsorSlot: manifest.sponsorSlot, timezone: 'Asia/Kolkata', layout: manifest.layout, ...(manifest.layoutDelivery ? { layoutDelivery: manifest.layoutDelivery } : {}), ...(manifest.layoutStudioContract ? { layoutStudioContract: manifest.layoutStudioContract } : {}), news: manifest.news, items: manifest.items, ...(manifest.sponsoredItem ? { sponsoredItem: manifest.sponsoredItem } : {}), sponsoredSlotDiagnostic: manifest.sponsoredSlotDiagnostic, widgets: manifest.widgets ?? [], technicianAccess: await technicianManifestAccess(display.id) }, reply)
 })
 
 app.get('/api/admin/displays/:displayId/manifest-debug', async (request, reply) => { await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS']); const { displayId } = request.params as { displayId: string }; const { manifest, reasons } = await buildDisplayManifest(displayId); return ok(request, { displayId, reasons, selected: manifest.items, manifestVersion: manifest.version }, reply) })
@@ -1893,7 +1914,7 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     const ended = e.playbackEndedAt ?? e.endedAt
     const actual = e.actualDuration ?? (ended ? Math.max(0, Math.round((ended.getTime() - started.getTime()) / 1000)) : undefined)
     const expected = e.expectedDuration ?? actual ?? 1
-    const succeeded = e.playbackCompleted ?? e.success ?? false
+    const succeeded = proofPlaybackCompleted(e.playbackCompleted, e.success, e.failureReason)
     const assetId = e.assetId
     const slot = e.slot ?? 'MAIN'
     let misplaced = false
@@ -2463,7 +2484,7 @@ app.get('/api/admin/displays/:displayId/sponsor-slot', async (request, reply) =>
   const { displayId } = request.params as { displayId: string }
   const display = await prisma.display.findUnique({ where: { id: displayId }, select: { id: true, sponsorSlotAuthorization: { select: { campaignId: true, creativeId: true, contractVersion: true, slotId: true } } } })
   if (!display) throw notFound('Display not found')
-  const { manifest } = await buildDisplayManifest(displayId, new Date(), { createTrackingLinks: false })
+  const { manifest } = await buildDisplayManifest(displayId, new Date(), { createTrackingLinks: false, includeWithdrawnSponsorCandidates: true })
   const eligibleItems = [...manifest.items, ...(manifest.sponsoredItem ? [manifest.sponsoredItem] : [])]
   const creativeIds = [...new Set(eligibleItems.map(item => item.creativeId))]
   const rows = creativeIds.length ? await prisma.creative.findMany({ where: { id: { in: creativeIds }, status: 'APPROVED', type: { in: ['IMAGE', 'VIDEO'] }, asset: { active: true, url: { startsWith: 'https://' }, checksum: { not: null } } }, select: { id: true, name: true, type: true, status: true, campaignId: true, campaign: { select: { name: true } }, asset: { select: { id: true, url: true, checksum: true, active: true } } } }) : []
@@ -2474,18 +2495,22 @@ app.put('/api/admin/displays/:displayId/sponsor-slot', async (request, reply) =>
   const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN'])
   const { displayId } = request.params as { displayId: string }
   const input = bodyOf(request, z.object({ campaignId: z.string().uuid().nullable(), creativeId: z.string().uuid().nullable() }).refine(value => value.campaignId === null ? value.creativeId === null : value.creativeId !== null))
-  const display = await prisma.display.findUnique({ where: { id: displayId }, select: { id: true } })
-  if (!display) throw notFound('Display not found')
-  const existing = await prisma.displaySponsorSlotAuthorization.findUnique({ where: { displayId } })
-  let row = existing
   if (input.campaignId && input.creativeId) {
-    const { manifest } = await buildDisplayManifest(displayId, new Date(), { createTrackingLinks: false })
+    const { manifest } = await buildDisplayManifest(displayId, new Date(), { createTrackingLinks: false, includeWithdrawnSponsorCandidates: true })
     const eligible = manifest.layoutVersion === 3 && [...manifest.items, ...(manifest.sponsoredItem ? [manifest.sponsoredItem] : [])].some(item => item.campaignId === input.campaignId && item.creativeId === input.creativeId && item.type.toUpperCase() === 'IMAGE' && item.url.startsWith('https://') && /^[a-f0-9]{64}$/i.test(item.checksum ?? ''))
     if (!eligible) throw new ApiError('SPONSOR_CREATIVE_NOT_ELIGIBLE', 'Sponsor images must be approved, assigned and verifiable for this display', 422)
-    row = await prisma.displaySponsorSlotAuthorization.upsert({ where: { displayId }, update: { campaignId: input.campaignId, creativeId: input.creativeId, contractVersion: 1, slotId: 'V3_SPONSOR' }, create: { displayId, campaignId: input.campaignId, creativeId: input.creativeId, contractVersion: 1, slotId: 'V3_SPONSOR' } })
-  } else if (existing) row = null
-  if (!input.campaignId && existing) await prisma.displaySponsorSlotAuthorization.delete({ where: { displayId } })
-  await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: row ? 'V3_SPONSOR_SLOT_AUTHORIZED' : 'V3_SPONSOR_SLOT_REVOKED', entityType: 'DisplaySponsorSlotAuthorization', entityId: row?.id ?? existing?.id ?? displayId, after: { displayId, campaignId: input.campaignId, creativeId: input.creativeId } as any, requestId: request.id } })
+  }
+  const row = await prisma.$transaction(async tx => {
+    const screens = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Display" WHERE id = ${displayId}::uuid FOR UPDATE`
+    if (!screens.length) throw notFound('Display not found')
+    const existing = await tx.displaySponsorSlotAuthorization.findUnique({ where: { displayId } })
+    const row = input.campaignId && input.creativeId ? await tx.displaySponsorSlotAuthorization.upsert({ where: { displayId }, update: { campaignId: input.campaignId, creativeId: input.creativeId, contractVersion: 1, slotId: 'V3_SPONSOR' }, create: { displayId, campaignId: input.campaignId, creativeId: input.creativeId, contractVersion: 1, slotId: 'V3_SPONSOR' } }) : null
+    if (!row && existing) await tx.displaySponsorSlotAuthorization.delete({ where: { displayId } })
+    await tx.screenOsConfiguration.upsert({ where: { displayId }, create: { displayId, sponsorWithdrawn: !row, revision: 1 }, update: { sponsorWithdrawn: !row, revision: { increment: 1 } } })
+    await tx.displayCommand.create({ data: { displayId, commandType: 'SYNC_MANIFEST', payload: { reason: row ? 'SPONSOR_AUTHORIZED' : 'SPONSOR_WITHDRAWN' }, expiresAt: null } })
+    await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: row ? 'V3_SPONSOR_SLOT_AUTHORIZED' : 'V3_SPONSOR_SLOT_REVOKED', entityType: 'DisplaySponsorSlotAuthorization', entityId: row?.id ?? existing?.id ?? displayId, after: { displayId, campaignId: input.campaignId, creativeId: input.creativeId }, requestId: request.id } })
+    return row
+  })
   return ok(request, row ? { displayId, campaignId: row.campaignId, creativeId: row.creativeId, contractVersion: row.contractVersion, slotId: row.slotId } : { displayId, authorized: false }, reply)
 })
 app.get('/api/admin/displays/:displayId/commands', async (request, reply) => {
@@ -2542,6 +2567,7 @@ app.post('/api/admin/displays/:displayId/commands/:commandId/cancel', async (req
 })
 
 
+registerScreenOs(app)
 registerOperations(app)
 registerAdminManagement(app)
 registerAssetRoutes(app)

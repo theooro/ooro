@@ -24,3 +24,12 @@ test('proof retries cannot move a canonical proof between displays', () => {
   assert.equal(proofIdentityBelongsToDisplay('display-a', 'display-a'), true)
   assert.equal(proofIdentityBelongsToDisplay('display-a', 'display-b'), false)
 })
+
+test('power and process loss remain incomplete even when completion flags conflict', async () => {
+  const { proofPlaybackCompleted } = await import('./proof-policy.js')
+  for (const reason of ['UNKNOWN_POWER_LOSS', 'UNKNOWN_PROCESS_DEATH']) {
+    assert.equal(proofPlaybackCompleted(true, true, reason), false)
+    assert.equal(canonicalProofStatus(proofPlaybackCompleted(true, true, reason), 10, 10), 'FAILED')
+  }
+  assert.equal(proofPlaybackCompleted(undefined, true, undefined), true)
+})

@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
   title: OORO Device API
-  version: 0.1.0
+  version: 0.2.0
 servers:
-  - url: https://api.example.invalid
+- url: https://api.example.invalid
 paths:
   /api/device/pair:
     post:
@@ -12,40 +12,255 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/PairRequest' }
+            schema:
+              $ref: '#/components/schemas/PairRequest'
       responses:
         '200':
           description: Paired
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/PairResponse' }
+              schema:
+                $ref: '#/components/schemas/PairResponse'
   /api/device/manifest:
-    get: { summary: Get the assigned screen manifest, responses: { '200': { description: Manifest } } }
+    get:
+      summary: Get the authenticated screen manifest with optional Screen OS widgets
+        and technician provisioning
+      security:
+      - DeviceBearer: []
+      responses:
+        '200':
+          description: Fresh manifest; empty technician secret withdraws access
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ScreenOsManifestFields'
+                  error:
+                    nullable: true
+                  requestId:
+                    type: string
   /api/device/heartbeat:
-    post: { summary: Report device health, responses: { '204': { description: Accepted } } }
+    post:
+      summary: Report device health
+      responses:
+        '204':
+          description: Accepted
   /api/device/proof-of-play:
-    post: { summary: Upload idempotent proof-of-play events, responses: { '204': { description: Accepted } } }
+    post:
+      summary: Upload idempotent proof-of-play events
+      responses:
+        '204':
+          description: Accepted
   /api/device/errors:
-    post: { summary: Upload bounded diagnostic events, responses: { '204': { description: Accepted } } }
+    post:
+      summary: Upload bounded diagnostic events
+      responses:
+        '204':
+          description: Accepted
   /api/device/unpair:
-    post: { summary: Revoke the device session, responses: { '204': { description: Unpaired } } }
+    post:
+      summary: Revoke the device session
+      responses:
+        '204':
+          description: Unpaired
+  /api/deviceos/enroll:
+    post:
+      summary: Enroll management with a legacy one-time DeviceOS code, active screen
+        recovery code, or Screen Player bearer token
+      description: The optional bearer token belongs to the paired screen. A supplied
+        code must identify the same screen. Enrollment rotates management credentials
+        and closes unfinished commands. Existing clients may continue sending only
+        pairingCode.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pairingCode:
+                  type: string
+                  minLength: 6
+                  maxLength: 32
+                agentVersionName:
+                  type: string
+                agentVersionCode:
+                  type: integer
+                  minimum: 0
+                capabilities:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '200':
+          description: Separate display-bound management credential issued
+        '400':
+          description: Invalid or revoked enrollment code
+        '401':
+          description: Invalid screen bearer credential
+        '403':
+          description: Screen enrollment is not allowed
+  /api/device/technician-audit:
+    post:
+      summary: Reconcile idempotent technician access evidence (later-client integration)
+      security:
+      - DeviceBearer: []
+      responses:
+        '200':
+          description: Evidence accepted or already recorded
+  /api/v1/passenger:
+    post:
+      summary: Consume a short-lived passenger token once
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - token
+              properties:
+                token:
+                  type: string
+                  minLength: 64
+                  maxLength: 64
+                description:
+                  type: string
+                  maxLength: 1000
+                contact:
+                  type: string
+                  maxLength: 150
+      responses:
+        '200':
+          description: Passenger request opened
+        '404':
+          description: Token expired or consumed
+        '422':
+          description: Description and contact required for lost-item/support reports
 components:
   schemas:
     PairRequest:
       type: object
-      required: [pairingCode, deviceId, manufacturer, model, androidVersion, appVersion]
+      required:
+      - pairingCode
+      - deviceId
+      - manufacturer
+      - model
+      - androidVersion
+      - appVersion
       properties:
-        pairingCode: { type: string, example: 7K4P2D }
-        deviceId: { type: string }
-        manufacturer: { type: string }
-        model: { type: string }
-        androidVersion: { type: string }
-        appVersion: { type: string }
+        pairingCode:
+          type: string
+          example: 7K4P2D
+        deviceId:
+          type: string
+        manufacturer:
+          type: string
+        model:
+          type: string
+        androidVersion:
+          type: string
+        appVersion:
+          type: string
     PairResponse:
       type: object
-      required: [deviceToken, screenId, workspaceId, deviceName]
+      required:
+      - deviceToken
+      - screenId
+      - workspaceId
+      - deviceName
       properties:
-        deviceToken: { type: string, format: password }
-        screenId: { type: string }
-        workspaceId: { type: string }
-        deviceName: { type: string }
+        deviceToken:
+          type: string
+          format: password
+        screenId:
+          type: string
+        workspaceId:
+          type: string
+        deviceName:
+          type: string
+    ScreenOsManifestFields:
+      type: object
+      additionalProperties: true
+      properties:
+        widgets:
+          type: array
+          maxItems: 12
+          items:
+            $ref: '#/components/schemas/ScreenWidget'
+        technicianAccess:
+          type: object
+          required:
+          - secret
+          properties:
+            secret:
+              type: string
+              description: Base64 screen-specific secret, or empty to withdraw. Authenticated
+                device channel only.
+              format: password
+            recovery:
+              type: array
+              items:
+                type: string
+              description: salt:base64 SHA256(salt + uppercase recovery code) entries
+    ScreenWidget:
+      type: object
+      required:
+      - id
+      - type
+      - title
+      - lines
+      description: All types except CLOCK and ANNOUNCEMENT require updatedAt and validUntil.
+        Expiry is capped to source maximum age. Optional daily windows use manifest
+        timezone. Only authorized snapshots are published.
+      properties:
+        id:
+          type: string
+          maxLength: 80
+        type:
+          type: string
+          enum:
+          - CLOCK
+          - WEATHER
+          - NEARBY
+          - REWARDS
+          - POLL
+          - CRICKET
+          - MUSIC
+          - DRIVER_INFO
+          - ANNOUNCEMENT
+          - LOST_ITEM
+          - SUPPORT
+          - BRIGHTNESS
+        title:
+          type: string
+          maxLength: 60
+        lines:
+          type: array
+          maxItems: 4
+          items:
+            type: string
+            maxLength: 90
+        qrUrl:
+          type: string
+          format: uri
+        sponsorLabel:
+          type: string
+          maxLength: 40
+        updatedAt:
+          type: string
+          format: date-time
+        validUntil:
+          type: string
+          format: date-time
+        showFrom:
+          type: string
+          pattern: ^([01]\d|2[0-3]):[0-5]\d$
+        showUntil:
+          type: string
+          pattern: ^([01]\d|2[0-3]):[0-5]\d$
+  securitySchemes:
+    DeviceBearer:
+      type: http
+      scheme: bearer

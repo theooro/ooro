@@ -475,6 +475,10 @@ model Display {
   layoutAssignments         LayoutAssignment[]
 
   @@index([vehicleId, state])
+  screenOsConfiguration ScreenOsConfiguration?
+
+  passengerActions PassengerAction[]
+
 }
 
 model Campaign {
@@ -953,6 +957,10 @@ model DisplayHeartbeat {
   currentCreativeId  String?
   playbackState      String?
   screenState        String?
+  widthPx            Int?
+  heightPx           Int?
+  densityDpi         Int?
+  orientation        String?
   temperature        Float?
   latitude           Float?
   longitude          Float?
@@ -2251,10 +2259,12 @@ model RadiusPermit {
 }
 
 model PassengerAction {
-  shift DriverShift @relation(fields: [shiftId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  shift DriverShift? @relation(fields: [shiftId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  display Display? @relation(fields: [displayId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  displayId String? @db.Uuid
   id String @id @default(uuid()) @db.Uuid
   tokenHash String @unique
-  shiftId String @db.Uuid
+  shiftId String? @db.Uuid
   action String
   createdAt DateTime @default(now())
   expiresAt DateTime
@@ -2580,4 +2590,33 @@ model RefundRequest {
   decidedAt   DateTime?
 
   @@index([status, createdAt])
+}
+
+// Cached, source-approved widget snapshots; the manifest never calls a provider.
+model ScreenOsConfiguration {
+  displayId String @id @db.Uuid
+  widgets Json @default("[]")
+  technicianSecretCiphertext String?
+  technicianRecovery String[] @default([])
+  technicianUserIds String[] @default([])
+  revision Int @default(0)
+  sponsorWithdrawn Boolean @default(false)
+  updatesPaused Boolean @default(false)
+  maintenanceWindowStart DateTime?
+  maintenanceWindowEnd DateTime?
+  updatedAt DateTime @updatedAt
+  display Display @relation(fields: [displayId], references: [id], onDelete: Cascade)
+}
+
+model WidgetSource {
+  id String @id @default(uuid()) @db.Uuid
+  name String
+  sourceUrl String
+  permittedTypes String[]
+  approvalEvidence String
+  maxAgeSeconds Int @default(900)
+  approvedBy String @db.Uuid
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }

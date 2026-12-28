@@ -120,3 +120,10 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 | Passenger widgets: polls, scores, music, nearby listings | Per widget | Not confirmed | Needs a widget inventory audit |
 
 Pairing method, launch languages, field permissions, eligibility approval, billing events, location thresholds, emergency response model and data retention still need product decisions.
+
+## Unified Screen OS backend — PARTIALLY IMPLEMENTED
+
+- **Baseline:** private unified APK 0.3.5-rc.6, commit `c36af2e`; release signing, thermal and physical acceptance gates remain open.
+- **Implemented:** backward-compatible unified management enrollment, per-screen technician provisioning and audited authorization, source-approved snapshot delivery and freshness, twelve-type Web/Admin configuration, passenger support pages, resolution checks, explicit sponsor withdrawal, per-device OTA pause/windows, and interrupted-proof health reporting. Existing command journaling, acknowledgements, release approval, health gates, campaign authorization windows and proof reconciliation are retained.
+- **Provider boundary:** no live provider is configured or implied. Content needs source approval and valid timestamps; provider polling and reward/poll transactional rules need separately approved integrations. Source failure never triggers a provider request on the ad manifest path.
+- **Verification boundary:** protocol capability is not physical certification. rc.6 does not automatically consume bearer-based management enrollment or upload technician audits. Live staging connectivity, Coolify/Traefik/PostgreSQL/R2 configuration, live APK sync, physical QR scanning, signed OTA and final acceptance must be verified before field release. Production deployment remains prohibited before physical acceptance.

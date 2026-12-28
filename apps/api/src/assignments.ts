@@ -1,3 +1,4 @@
+import { passengerWebUrl } from './domain/passenger-links.js'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Prisma, DriverShift } from '@prisma/client'
 import { z } from 'zod'
@@ -147,20 +148,16 @@ export function registerAssignments(app: FastifyInstance) {
       .parse(r.body)
     const token = randomSecret()
     const expiresAt = new Date(
-      Date.now() + (action === 'DIM_REQUEST' ? 120000 : 86400000),
+      Date.now() + (action === 'DIM_REQUEST' ? 120000 : 600000),
     )
     await prisma.$transaction(
       async (tx) => {
-        const s = await validShift(
-          tx,
-          await tx.driverShift.findFirst({
-            where: { displayId: screen.id, endedAt: null },
-          }),
-        )
+        const s = await tx.driverShift.findFirst({ where: { displayId: screen.id, endedAt: null } })
+        if (action === 'DIM_REQUEST') await validShift(tx, s)
         if (
           (await tx.passengerAction.count({
             where: {
-              shiftId: s.id,
+              displayId: screen.id,
               createdAt: { gt: new Date(Date.now() - 60000) },
             },
           })) >= 10
@@ -168,7 +165,8 @@ export function registerAssignments(app: FastifyInstance) {
           throw new ApiError('RATE_LIMIT', 'Too many requests', 429)
         await tx.passengerAction.create({
           data: {
-            shiftId: s.id,
+            displayId: screen.id,
+            shiftId: s?.id,
             tokenHash: hashSecret(token),
             action,
             expiresAt,
@@ -177,7 +175,7 @@ export function registerAssignments(app: FastifyInstance) {
       },
       { isolationLevel: 'Serializable' },
     )
-    return response(r, { token, action, expiresAt })
+    return response(r, { token, action, expiresAt, url: passengerWebUrl(token, action) })
   })
   app.post('/api/v1/passenger', async (r) => {
     const p = z
@@ -243,6 +241,7 @@ export function registerAssignments(app: FastifyInstance) {
           createdAt: true,
           submittedAt: true,
           shift: true,
+          displayId: true,
         },
       }),
     )

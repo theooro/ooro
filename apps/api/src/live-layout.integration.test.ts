@@ -15,6 +15,7 @@ test('published layout assignment, scoped acknowledgement, group targeting and r
   const restricted = (await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })).accessToken
   const token = randomUUID()
   const screen = await db.display.create({ data: { deviceId: randomUUID(), name: 'Layout acceptance', tags: ['cap:live-layout-v1'], state: 'READY', pairingStatus: 'PAIRED', deviceTokenHash: hashSecret(token), supportsDeliveryQuota: true, supportsSponsoredSlot: true, appVersion: '0.3.5-rc.2', lastHeartbeatAt: new Date() } })
+  await db.managedDevice.create({ data: { displayId: screen.id, enrollmentStatus: 'ENROLLED', capabilities: { display: { widthPx: 1280, heightPx: 720, densityDpi: 160 } }, lastSeenAt: new Date() } })
   async function call(url: string, payload?: object, bearer = auth, expected = 200) {
     const r = await app.inject({ url, method: payload ? 'POST' : 'GET', payload, headers: { authorization: 'Bearer '+bearer } })
     assert.equal(r.statusCode, expected, r.body)
@@ -36,7 +37,7 @@ test('published layout assignment, scoped acknowledgement, group targeting and r
     const listed = await call(`/api/admin/layout-studio/screens?search=${encodeURIComponent(screen.name)}&skip=0`)
     assert.deepEqual(listed.screens.find((s: {id:string}) => s.id === screen.id).unmet, [])
     const old = await db.display.create({ data: { deviceId: randomUUID(), name: 'Old player', state: 'READY', pairingStatus: 'PAIRED', appVersion: '0.3.4' } })
-    assert.deepEqual((await call('/api/admin/layout-studio/screens?search=Old%20player')).screens.find((s: {id:string}) => s.id === old.id).unmet.map((u: {code:string}) => u.code), ['PLAYER_VERSION', 'LIVE_LAYOUT_CAPABILITY', 'SPONSORED_SLOT', 'DELIVERY_QUOTA'])
+    assert.deepEqual((await call('/api/admin/layout-studio/screens?search=Old%20player')).screens.find((s: {id:string}) => s.id === old.id).unmet.map((u: {code:string}) => u.code), ['PLAYER_VERSION', 'LIVE_LAYOUT_CAPABILITY', 'SPONSORED_SLOT', 'DELIVERY_QUOTA', 'SCREEN_RESOLUTION'])
     await call(assign, { revisionId: revision.id, displayIds: [screen.id, old.id] }, auth, 409)
     assert.equal((await call('/api/admin/layout-studio')).layouts.find((l: {id:string}) => l.id === created.id)._count.assignments, 0)
     const vehicle = await db.vehicle.create({ data: { type: 'AUTO', status: 'ACTIVE', registrationNumber: randomUUID(), manufacturer: 'Test', model: 'Test', driver: { create: { onboardingStatus: 'APPROVED', user: { create: { accountStatus: 'ACTIVE' } } } } } })

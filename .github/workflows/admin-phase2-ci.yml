@@ -34,6 +34,7 @@ jobs:
       NEXT_PUBLIC_API_URL: http://localhost:3001
       OORO_ADMIN_AUTH_INTEGRATION_TESTS: "true"
       OORO_LAYOUT_STUDIO_INTEGRATION_TESTS: "true"
+      OORO_SCREEN_OS_INTEGRATION_TESTS: "true"
       OORO_DEVICEOS_INTEGRATION_TESTS: "true"
       OORO_DEVICEOS_ALLOW_DISPOSABLE_TCP_DB: "true"
       OORO_DISPLAY_SPONSOR_INTEGRATION_TESTS: "true"
@@ -92,6 +93,8 @@ jobs:
           pnpm --filter @ooro/api exec node --test --import tsx ../../lib/admin/layout-studio-model.test.ts
           pnpm exec playwright install --with-deps chromium
           pnpm exec playwright test --config playwright.layout-studio.config.ts
+      - name: Screen OS configuration and passenger browser contracts
+        run: pnpm exec playwright test --config playwright.screen-os.config.ts
       - name: Production builds
         run: pnpm build
       - name: Homepage, vehicle studio and SEO production browser checks

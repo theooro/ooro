@@ -11,3 +11,9 @@ export function canonicalProofStatus(completed: boolean, actualDuration: number 
 export function proofIdentityBelongsToDisplay(existingDisplayId: string | null | undefined, authenticatedDisplayId: string) {
   return !existingDisplayId || existingDisplayId === authenticatedDisplayId
 }
+
+/** Interrupted attempts remain evidence, never completed or billable plays. */
+export function proofPlaybackCompleted(completed: boolean | undefined, success: boolean | undefined, failureReason: string | undefined) {
+  if (failureReason === 'UNKNOWN_POWER_LOSS' || failureReason === 'UNKNOWN_PROCESS_DEATH') return false
+  return completed ?? success ?? false
+}

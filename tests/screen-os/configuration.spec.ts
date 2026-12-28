@@ -1,0 +1,52 @@
+import { expect, test } from '@playwright/test';
+const sourceId = '22222222-2222-4222-8222-222222222222';
+const config = { revision: 4, widgets: [], deliveredWidgets: [], technicianEnabled: true, technicianUserIds: [], recoveryCodesRemaining: 5, updatesPaused: false, maintenanceWindowStart: null, maintenanceWindowEnd: null, reportedCapabilities: { display: { widthPx: 1280, heightPx: 720 } }, capabilitiesReportedAt: null };
+test('all twelve widget types can be configured; publication uses approved sources and rejects undated weather', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/api/admin/widget-sources', route => route.fulfill({ json: { data: [{ id: sourceId, name: 'Approved test editorial source', revokedAt: null, sourceUrl: 'https://example.com', permittedTypes: ['ANNOUNCEMENT', 'WEATHER'] }] } }));
+  await page.route('**/screen-os', route => route.fulfill({ json: { data: config } }));
+  let published: unknown;
+  await page.route('**/screen-os/widgets', route => { published = route.request().postDataJSON(); return route.fulfill({ json: { data: { saved: true } } }); });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add card', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Type', exact: true }).locator('option')).toHaveCount(12);
+  await page.getByRole('combobox', { name: 'Approved source', exact: true }).selectOption(sourceId);
+  await page.getByLabel('Title', { exact: true }).fill('Authorized editorial announcement');
+  await page.getByRole('button', { name: 'Publish widgets' }).click();
+  await expect(page.getByRole('status')).toContainText('Saved');
+  expect(published).toMatchObject({ revision: 4, widgets: [{ type: 'ANNOUNCEMENT', sourceId, title: 'Authorized editorial announcement' }] });
+  await page.getByRole('button', { name: 'Add card', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Type', exact: true }).selectOption('WEATHER');
+  await page.getByRole('combobox', { name: 'Approved source', exact: true }).selectOption(sourceId);
+  await page.getByLabel('Title', { exact: true }).fill('Source weather observation');
+  await page.getByRole('button', { name: 'Publish widgets' }).click();
+  await expect(page.getByRole('status')).toContainText('requires updatedAt and validUntil');
+  expect(errors).toEqual([]);
+});
+test('technician code is explicitly revealed, and backend failures are shown', async ({ page }) => {
+  await page.route('**/api/admin/widget-sources', route => route.fulfill({ json: { data: [] } }));
+  await page.route('**/screen-os', route => route.fulfill({ json: { data: config } }));
+  await page.route('**/screen-os/technician/code', route => route.fulfill({ status: 403, json: { error: { message: 'You are not authorized for this screen' } } }));
+  await page.goto('/');
+  await page.getByText('Technician access', { exact: true }).click();
+  await page.getByRole('button', { name: 'View current code (audited)' }).click();
+  await expect(page.getByRole('status')).toContainText('not authorized for this screen');
+});
+test('passenger token stays out of request URLs and is consumed through the public form', async ({ page }) => {
+  const token = 'a'.repeat(64);
+  let submitted: unknown;
+  await page.route('**/api/passenger', route => { submitted = route.request().postDataJSON(); return route.fulfill({ json: { data: { status: 'OPEN' } } }); });
+  await page.goto(`/passenger#token=${token}&action=LOST_ITEM`);
+  await page.getByLabel('Description', { exact: true }).fill('Disposable test bag');
+  await page.getByLabel('Your contact information', { exact: true }).fill('synthetic contact');
+  expect(page.url()).not.toContain(token);
+  await page.getByRole('button', { name: 'Send request' }).click();
+  await expect(page.getByRole('status')).toContainText('request has been received');
+  expect(submitted).toEqual({ token, description: 'Disposable test bag', contact: 'synthetic contact' });
+});
+test('passenger page with no current token cannot submit', async ({ page }) => {
+  await page.goto('/passenger');
+  await expect(page.getByText('Scan a current QR code')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send request' })).toHaveCount(0);
+});

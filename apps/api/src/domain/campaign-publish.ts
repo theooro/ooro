@@ -1,3 +1,4 @@
+import { requiresOfferQrResolution, screenCapabilityProfile } from './screen-capabilities.js'
 import { Prisma } from '@prisma/client'
 import { canBecome } from './campaign-status.js'
 
@@ -39,8 +40,16 @@ const grant = { offlinePlaysAuthorized: null, unlimitedOfflineAuthorized: true }
 export async function applyCampaignScreens(tx: Prisma.TransactionClient, request: PublishRequest) {
   const { campaignId, activating, live } = request
   await tx.$queryRaw`SELECT 1 FROM "Campaign" WHERE id = ${campaignId}::uuid FOR UPDATE`
-  const campaign = await tx.campaign.findUniqueOrThrow({ where: { id: campaignId }, select: { updatedAt: true, status: true } })
+  const campaign = await tx.campaign.findUniqueOrThrow({ where: { id: campaignId }, select: { updatedAt: true, status: true, metadata: true } })
   if (request.expectedUpdatedAt && campaign.updatedAt.getTime() !== request.expectedUpdatedAt.getTime()) throw new CampaignPublishError('CAMPAIGN_CHANGED', 'Someone else saved this campaign. Reload it and apply your change again.')
+
+  const metadata = campaign.metadata && typeof campaign.metadata === 'object' && !Array.isArray(campaign.metadata) ? campaign.metadata as Record<string, unknown> : {}
+  if (live && requiresOfferQrResolution(metadata.presentationLayout)) {
+    const targetIds = request.screenIds ?? [...(await tx.displayCampaignAssignment.findMany({ where: { campaignId, active: true }, select: { displayId: true } })).map(row => row.displayId).filter(id => !request.removeScreenIds?.includes(id)), ...(request.addScreenIds ?? [])]
+    const targets = await tx.display.findMany({ where: { id: { in: targetIds } }, select: { id: true, name: true, deviceOsDevice: { select: { capabilities: true, lastSeenAt: true } } } })
+    const rejected = targets.flatMap(target => { const profile = screenCapabilityProfile(target.deviceOsDevice?.capabilities, target.deviceOsDevice?.lastSeenAt); return profile.offerQr ? [] : [{ id: target.id, name: target.name, reason: profile.offerQrReason! }] })
+    if (rejected.length) throw new CampaignPublishError('DISPLAY_NOT_ELIGIBLE', 'Offer QR layouts require fresh screen-reported landscape resolution of at least 1280x720.', rejected)
+  }
 
   // Rechecked under the row lock: the status may have moved since the caller read it.
   if (request.status && !canBecome(campaign.status, request.status)) throw new CampaignPublishError('CAMPAIGN_CHANGED', 'This campaign changed since you opened it. Reload it and apply your change again.')
@@ -99,7 +108,7 @@ async function applyToCurrentScreens(tx: Prisma.TransactionClient, request: Publ
     await tx.displayCampaignAssignment.updateMany({ where, data: { ...grant, offlineQuotaRevision: { increment: 1 } } })
   }
   const notified = activating || request.contentChanged
-    ? await tx.$executeRaw`INSERT INTO "DisplayCommand" (id, "displayId", "commandType", payload, "createdAt") SELECT gen_random_uuid(), "displayId", 'SYNC_MANIFEST', jsonb_build_object('campaignId', ${campaignId}::text, 'status', ${request.status ?? currentStatus}::text), now() FROM "DisplayCampaignAssignment" WHERE "campaignId" = ${campaignId}::uuid AND active`
+    ? await tx.$executeRaw`INSERT INTO "DisplayCommand" (id, "displayId", "commandType", payload, "createdAt") SELECT gen_random_uuid(), "displayId", 'SYNC_MANIFEST', jsonb_build_object('campaignId', ${campaignId}::text, 'status', ${request.status ?? currentStatus}::text), (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') FROM "DisplayCampaignAssignment" WHERE "campaignId" = ${campaignId}::uuid AND active`
     : 0
   await tx.campaign.update({ where: { id: campaignId }, data: { updatedAt: new Date() } })
   return { screens, added: 0, removed: 0, notified }
