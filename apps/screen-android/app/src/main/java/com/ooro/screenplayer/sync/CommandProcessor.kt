@@ -74,13 +74,17 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
                 process(command, credentials)
                 if (store.credentials() == null) return
             }
-            receipts.forDevice(credentials.deviceId).forEach { receipt ->
-                when (receiptRecovery(receipt.phase, commandIsExpired(receipt.expiresAt, Instant.now()))) {
-                    ReceiptRecovery.RETRY_ACK -> receipt.result?.let { acknowledge(credentials, receipt, it) }
-                    ReceiptRecovery.FAIL_INTERRUPTED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_INTERRUPTED", "Previous execution was interrupted; action was not repeated"))
-                    ReceiptRecovery.FAIL_EXPIRED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_EXPIRED", "Command expired before execution or player resume"))
-                    ReceiptRecovery.WAIT_FOR_RESUME, ReceiptRecovery.NONE -> Unit
-                    ReceiptRecovery.REPLAY_NOT_STARTED -> process(com.ooro.screenplayer.api.DeviceCommand(receipt.commandId, receipt.commandType, null, receipt.expiresAt), credentials)
+            // Under the same lock as execution: another poll's command that is still running looks
+            // exactly like one a dead process left behind. The journal is read after the lock is held.
+            processingMutex.withLock {
+                receipts.forDevice(credentials.deviceId).forEach { receipt ->
+                    when (receiptRecovery(receipt.phase, commandIsExpired(receipt.expiresAt, Instant.now()))) {
+                        ReceiptRecovery.RETRY_ACK -> receipt.result?.let { acknowledge(credentials, receipt, it) }
+                        ReceiptRecovery.FAIL_INTERRUPTED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_INTERRUPTED", "Previous execution was interrupted; action was not repeated"))
+                        ReceiptRecovery.FAIL_EXPIRED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_EXPIRED", "Command expired before execution or player resume"))
+                        ReceiptRecovery.WAIT_FOR_RESUME, ReceiptRecovery.NONE -> Unit
+                        ReceiptRecovery.REPLAY_NOT_STARTED -> processLocked(com.ooro.screenplayer.api.DeviceCommand(receipt.commandId, receipt.commandType, null, receipt.expiresAt), credentials)
+                    }
                 }
             }
         } catch (error: Throwable) {
