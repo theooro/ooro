@@ -8,6 +8,7 @@ import { driverBalance, requestPayout } from './domain/payout-balance.js'
 import {registerScreenEvents} from './screen-events.js'
 import {registerRadius, radiusManifest} from "./radius.js"
 import {registerAssignments, revokeDriverAccess} from "./assignments.js"
+import { registerSupportCases } from './support-cases.js'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import Fastify, { type FastifyRequest } from 'fastify'
 import { deliverOtp } from './domain/otp-delivery.js'
@@ -2657,6 +2658,7 @@ registerHiringRoutes(app, visitorIp)
 registerNetworkOperations(app)
 app.register(registerPartnerRuntime)
 registerAssignments(app)
+registerSupportCases(app)
 registerScreenEvents(app)
 registerRadius(app)
 registerIdentityChanges(app)
