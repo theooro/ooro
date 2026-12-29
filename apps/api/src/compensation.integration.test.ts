@@ -117,3 +117,19 @@ test('overlapping, outside and late plays are each counted once', { skip: !enabl
   assert.deepEqual(review[0]!.before, { amountMinor: '100', status: 'PENDING' })
   assert.deepEqual(review[0]!.after, { proposedAmountMinor: '200', reason: 'ACCRUAL_DIFFERS_FROM_RECORDED_EARNING' })
 })
+
+
+test('historical contradictory durations cannot earn more than observed elapsed time', { skip: !enabled }, async () => {
+  const f = await fixture({ baseBasis: 'RIDE', basePaise: 0, ridePaise: 0 })
+  const ride = await f.ride()
+  const proof = await f.play(ride.id)
+  await prisma.proofOfPlay.update({ where: { id: proof.id }, data: { playbackEndedAt: new Date(+proof.playbackStartedAt + 1000) } })
+  await run(tx => accrueRide(tx, ride.id))
+  assert.deepEqual(await f.earned(), [])
+  // An old incorrect earning remains intact and is flagged for Finance when recalculated.
+  const old = await prisma.earningEntry.create({ data: { driverId: f.driver.id, rideId: ride.id, type: 'AD_INCENTIVE', amountMinor: 100n, status: 'PENDING', sourceKey: `ride:${ride.id}:AD_INCENTIVE` } })
+  await run(tx => accrueRide(tx, ride.id))
+  assert.equal((await prisma.earningEntry.findUniqueOrThrow({ where: { id: old.id } })).amountMinor, 100n)
+  assert.ok(await prisma.auditLog.findFirst({ where: { entityType: 'EarningEntry', entityId: old.id, action: 'EARNING_RECONCILIATION_REQUIRED' } }))
+  assert.equal((await prisma.proofOfPlay.findUniqueOrThrow({ where: { id: proof.id } })).actualDuration, 60)
+})

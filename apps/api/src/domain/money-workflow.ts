@@ -37,11 +37,11 @@ export async function moveEarning(tx: Prisma.TransactionClient, id: string, step
   if (step === 'verify') secondPerson(actor.userId, entry.createdBy)
   if (step === 'release') secondPerson(actor.userId, entry.createdBy, entry.verifiedBy)
   // Each component is checked against what it pays for. Base and ride pay never depend on a screen.
-  if (step === 'verify' && entry.rideId) {
-    const ride = await tx.ride.findUnique({ where: { id: entry.rideId }, select: { state: true, driverId: true } })
-    if (ride?.state !== 'COMPLETED' || ride.driverId !== entry.driverId) throw new ApiError('RIDE_NOT_VERIFIED', 'The ride behind this earning does not reconcile', 409)
+  if ((step === 'verify' || step === 'release') && entry.rideId) {
+    const ride = await tx.ride.findUnique({ where: { id: entry.rideId }, select: { state: true, driverId: true, events: { where: { eventType: 'RIDE_CANCELLED' }, select: { id: true }, take: 1 } } })
+    if (ride?.state !== 'COMPLETED' || ride.driverId !== entry.driverId || ride.events.length) throw new ApiError('RIDE_NOT_VERIFIED', 'The ride behind this earning does not reconcile', 409)
     const needs = entry.type === 'OORO_FUNDED_INCENTIVE' ? { invalidReason: 'AUTHORIZATION_ENDED' } : ['AD_INCENTIVE', 'AD_EARNING'].includes(entry.type) ? { status: 'VALID' } : null
-    if (needs && !await tx.proofOfPlay.count({ where: { rideId: entry.rideId, ...needs } })) throw new ApiError('PLAYBACK_NOT_VERIFIED', 'No eligible playback supports this incentive', 409)
+    if (needs && !await tx.proofOfPlay.count({ where: { rideId: entry.rideId, playbackCompleted: true, timingVerified: true, campaignId: { not: null }, creativeId: { not: null }, ...needs } })) throw new ApiError('PLAYBACK_NOT_VERIFIED', 'No eligible playback supports this incentive', 409)
   }
   if (step === 'verify' && entry.dutySessionId) {
     const session = await tx.dutySession.findUnique({ where: { id: entry.dutySessionId }, select: { driverId: true, endedAt: true } })

@@ -23,7 +23,7 @@ test('an earlier release records that a ride earned, but no amount, and cannot s
   await assert.rejects(prisma.payout.create({ data: { driverId: driver.id, payoutMethodId: method.id, amountMinor: 100n, idempotencyKey: randomUUID(), status: 'PROCESSING' } }), /suspended/)
 })
 
-test('after rolling forward, held rides are paid by the approved plan and uncovered plays are withdrawn', { skip: !enabled }, async () => {
+test('after rolling forward, held rides await Finance reconciliation and uncovered plays are withdrawn', { skip: !enabled }, async () => {
   const since = new Date(), user = await prisma.user.create({ data: { role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const driver = await driverRecord(), { ride, pay } = await legacyRide(driver.id)
   const plan = await prisma.compensationPlan.create({ data: { name: 'Synthetic rollback', createdBy: user.id, approvedBy: user.id, approvedAt: new Date(), rules: { basePaise: 500, baseBasis: 'RIDE', minDutyMinutes: 0, maxBasePerDay: 1, ridePaise: 0, adPerMinutePaise: 0, compensateCachedPlays: false } } })
@@ -45,7 +45,9 @@ test('after rolling forward, held rides are paid by the approved plan and uncove
   await reconcileRollback(prisma, since, true)
   await reconcileRollback(prisma, since, true)
   const entries = await prisma.earningEntry.findMany({ where: { driverId: driver.id }, orderBy: { type: 'asc' } })
-  assert.deepEqual(entries.map(item => [item.type, item.status, item.amountMinor]), [['BASE_COMPENSATION', 'PENDING', 500n], ['LEGACY_HELD', 'REVERSED', 0n]])
+  assert.deepEqual(entries.map(item => [item.type, item.status, item.amountMinor]), [['LEGACY_HELD', 'HELD', 0n]])
+  assert.equal(await prisma.auditLog.count({ where: { action: 'ROLLBACK_EARNING_RECONCILIATION_REQUIRED', entityId: ride.id } }), 1, 'repeated reconciliation flags history once without replacing it')
+  assert.deepEqual((await prisma.earningEntry.findUniqueOrThrow({ where: { id: held.id } })).metadata, held.metadata)
   const judged = await prisma.proofOfPlay.findUniqueOrThrow({ where: { id: proof.id } })
   assert.deepEqual([judged.status, judged.invalidReason], ['REJECTED', 'NOT_AUTHORIZED_AT_PLAYBACK'])
 })

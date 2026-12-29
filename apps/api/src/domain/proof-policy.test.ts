@@ -33,3 +33,18 @@ test('power and process loss remain incomplete even when completion flags confli
   }
   assert.equal(proofPlaybackCompleted(undefined, true, undefined), true)
 })
+
+
+test('elapsed proof duration bounds reject contradictory clocks while allowing integer rounding', async () => {
+  const { proofDurationFitsElapsed, payableProofSeconds } = await import('./proof-policy.js')
+  const start = new Date(0)
+  assert.equal(proofDurationFitsElapsed(start, new Date(1000), 60), false)
+  assert.equal(proofDurationFitsElapsed(start, new Date(-1), 0), false)
+  assert.equal(proofDurationFitsElapsed(start, new Date(59_600), 60), true)
+  assert.equal(proofDurationFitsElapsed(start, undefined, 60), true)
+  assert.equal(payableProofSeconds(start, new Date(1000), 60, 60), 1)
+  assert.equal(payableProofSeconds(start, new Date(59_600), 60, 60), 59.6)
+  assert.equal(payableProofSeconds(start, null, 60, 60), 0)
+  assert.equal(payableProofSeconds(start, new Date(60_000), 60, 30), 30)
+  assert.equal(payableProofSeconds(start, new Date(-1), 60, 60), 0)
+})

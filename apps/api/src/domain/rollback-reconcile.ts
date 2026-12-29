@@ -29,8 +29,13 @@ export async function reconcileRollback(db: PrismaClient, since: Date, apply: bo
   const sessions = await db.dutySession.findMany({ where: { endedAt: { gte: since } }, select: { id: true } })
   if (apply) {
     for (const rideId of rideIds) await db.$transaction(async tx => {
-      await tx.earningEntry.updateMany({ where: { rideId, type: 'LEGACY_HELD', status: 'HELD' }, data: { status: 'REVERSED' } })
-      await accrueRide(tx, rideId)
+      // Historical held money needs an explicit Finance decision before replacement accrual.
+      if (held.some(entry => entry.rideId === rideId)) {
+        const action = 'ROLLBACK_EARNING_RECONCILIATION_REQUIRED'
+        if (!await tx.auditLog.findFirst({ where: { action, entityType: 'Ride', entityId: rideId }, select: { id: true } })) {
+          await tx.auditLog.create({ data: { actorRole: 'SYSTEM', action, entityType: 'Ride', entityId: rideId, after: { reason: 'LEGACY_HELD_EARNING_REQUIRES_FINANCE_REVIEW' } } })
+        }
+      } else await accrueRide(tx, rideId)
     })
     for (const session of sessions) await db.$transaction(tx => accrueDuty(tx, session.id))
   }

@@ -14,6 +14,7 @@ import { z } from 'zod'
 import { ApiError, notFound } from '../errors.js'
 import { isPrimaryOwner, ownerOnly } from './account-owner.js'
 import { secondPerson } from './second-person.js'
+import { payableProofSeconds } from './proof-policy.js'
 
 type Tx = Prisma.TransactionClient
 type Actor = { userId: string; role: string }
@@ -90,12 +91,17 @@ async function planAt(tx: Tx, driverId: string, at: Date) {
 }
 
 type Line = { driverId: string; rideId?: string; dutySessionId?: string; type: string; sourceKey: string; amount: number; planId: string; workedAt?: Date; metadata: Prisma.InputJsonValue }
-/** Written once per source. A later run may correct an amount only while it is still unverified. */
+/** Written once per source. Differences require Finance reconciliation; never rewrite history. */
 async function put(tx: Tx, line: Line) {
   const { amount, ...data } = line
   const held = await tx.earningEntry.findUnique({ where: { sourceKey: line.sourceKey } })
   if (!held) { if (amount > 0) await tx.earningEntry.create({ data: { ...data, amountMinor: BigInt(amount), status: 'PENDING' } }) }
-  else if (held.status === 'PENDING' && held.amountMinor !== BigInt(amount)) await tx.earningEntry.update({ where: { id: held.id }, data: { amountMinor: BigInt(amount), metadata: line.metadata } })
+  else if (held.amountMinor !== BigInt(amount)) {
+    const action = 'EARNING_RECONCILIATION_REQUIRED'
+    if (!await tx.auditLog.findFirst({ where: { action, entityType: 'EarningEntry', entityId: held.id }, select: { id: true } })) {
+      await tx.auditLog.create({ data: { actorRole: 'SYSTEM', action, entityType: 'EarningEntry', entityId: held.id, before: { amountMinor: held.amountMinor.toString(), status: held.status }, after: { proposedAmountMinor: String(amount), reason: 'ACCRUAL_DIFFERS_FROM_RECORDED_EARNING' } } })
+    }
+  }
 }
 
 export async function accrueRide(tx: Tx, rideId: string) {
@@ -108,14 +114,14 @@ export async function accrueRide(tx: Tx, rideId: string) {
   const plan = await planAt(tx, ride.driverId, ride.completedAt)
   if (!plan) return
   const { rules } = plan
-  const proofs = await tx.proofOfPlay.findMany({ where: { rideId, campaignId: { not: null }, creativeId: { not: null }, playbackCompleted: true, timingVerified: true, OR: [{ status: 'VALID' }, { invalidReason: 'AUTHORIZATION_ENDED' }] }, select: { status: true, creativeId: true, campaignId: true, playbackStartedAt: true, actualDuration: true } })
+  const proofs = await tx.proofOfPlay.findMany({ where: { rideId, campaignId: { not: null }, creativeId: { not: null }, playbackCompleted: true, timingVerified: true, OR: [{ status: 'VALID' }, { invalidReason: 'AUTHORIZATION_ENDED' }] }, select: { status: true, creativeId: true, campaignId: true, playbackStartedAt: true, playbackEndedAt: true, actualDuration: true } })
   const creatives = await tx.creative.findMany({ where: { id: { in: proofs.map(proof => proof.creativeId!) } }, select: { id: true, campaignId: true, durationSeconds: true, asset: { select: { durationSeconds: true } } } })
   // What pays is time on screen during the ride: plays that overlap share it, and a play counts for no
   // longer than its creative lasts, whatever the screen reported.
   const spans = proofs.flatMap(proof => {
     const creative = creatives.find(item => item.id === proof.creativeId && item.campaignId === proof.campaignId)
     if (!creative || !ride.startedAt) return []
-    const seconds = Math.min(proof.actualDuration ?? 0, creative.asset?.durationSeconds ?? creative.durationSeconds)
+    const seconds = payableProofSeconds(proof.playbackStartedAt, proof.playbackEndedAt, proof.actualDuration, creative.asset?.durationSeconds ?? creative.durationSeconds)
     const from = Math.max(+proof.playbackStartedAt, +ride.startedAt), to = Math.min(+proof.playbackStartedAt + seconds * 1000, +ride.completedAt!)
     return to > from ? [{ from, to, valid: proof.status === 'VALID' }] : []
   }).sort((a, b) => a.from - b.from)

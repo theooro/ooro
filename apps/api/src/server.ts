@@ -50,7 +50,7 @@ import { sealPayoutValue, validPayoutValue } from './domain/payout-data.js'
 import { cutoffBefore, maxPlaybackAgeDays, playbackRefusal } from './domain/playback-authorization.js'
 import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand } from './domain/display-command.js'
 import { DEVICEOS_COMMAND_TTL_MS, DEVICEOS_OPEN_STATES, deviceOsAckApplies } from './domain/deviceos-command.js'
-import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay, proofPlaybackCompleted } from './domain/proof-policy.js'
+import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay, proofPlaybackCompleted, proofDurationFitsElapsed } from './domain/proof-policy.js'
 import { completeMfaChallenge, mfaFreshMillis, resetAdminMfa, startMfaChallenge, stepUpMfa, unlockEnrollment } from './domain/admin-mfa.js'
 import { canAdmin, adminRoles, isAdminRole, requiresMfa, deviceOsDeploymentRoles, deviceOsReleaseRoles, deviceOsWriteRoles } from './domain/admin-auth.js'
 import { asDeviceOsJson } from './domain/deviceos-http.js'
@@ -2046,7 +2046,9 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
     if (held) {
       if (!sameProof({ ...held, ...Object.fromEntries(['campaignId', 'creativeId', 'scheduleItemId', 'assetId', 'rideId', 'campaignSessionId', 'manifestVersion', 'actualDuration'].map(key => [key, held[key] ?? null])) }, proofData, timed)) throw conflict()
       request.log.info({ proofId }, 'proof duplicate acknowledged idempotently')
-    } else fresh.set(proofId, { row: proofData, timed })
+    }
+    if (!proofDurationFitsElapsed(started, ended, actual)) throw new ApiError('PROOF_DURATION_INVALID', 'Reported playback duration exceeds its observed interval', 422)
+    if (!held) fresh.set(proofId, { row: proofData, timed })
     const eventId = e.eventId ?? proofId
     if (eventId) playback.push({ proofId, eventId, displayId: display.id, rideId: e.rideId, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, assetId, eventType: succeeded && e.timingVerified && !misplaced && !refusal ? 'CREATIVE_COMPLETED' : 'CREATIVE_FAILED', occurredAt: ended ?? started, duration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, errorCode: !e.timingVerified ? 'OFFLINE_TIME_UNVERIFIED' : succeeded ? undefined : e.failureReason, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt })
     accepted += 1
