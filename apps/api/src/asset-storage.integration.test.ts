@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
+import net from 'node:net'
 
 const enabled = process.env.OORO_ASSET_STORAGE_TESTS === 'true' && /@127\.0\.0\.1:\d+\/ooro_test(?:\?|$)/.test(process.env.DATABASE_URL ?? '')
 process.env.ASSET_S3_BUCKET = 'synthetic-asset-bucket'
@@ -10,12 +11,21 @@ process.env.ASSET_S3_ACCESS_KEY_ID = 'synthetic-access-key'
 process.env.ASSET_S3_SECRET_ACCESS_KEY = 'synthetic-secret-key-not-for-production'
 
 test('R2-compatible asset routes authorize uploads, scope objects, validate files, and sign downloads', { skip: !enabled }, async (t) => {
+  // A stand-in ClamAV, so the route's verdict handling runs over the real client.
+  let verdict = 'stream: OK\0'
+  const clamd = net.createServer(socket => socket.on('data', (data: Buffer) => { if (data.subarray(-4).equals(Buffer.alloc(4))) socket.end(verdict) }))
+  await new Promise<void>(resolve => clamd.listen(0, '127.0.0.1', resolve))
+  Object.assign(process.env, { DOCUMENT_SCAN_MODE: 'remote', DOCUMENT_SCANNER_HOST: '127.0.0.1', DOCUMENT_SCANNER_PORT: String((clamd.address() as net.AddressInfo).port), DOCUMENT_SCANNER_RETRIES: '0' })
   const [{ app }, { prisma }, { issueTokens }, { S3Client }] = await Promise.all([
     import('./server.js'), import('./prisma.js'), import('./http.js'), import('@aws-sdk/client-s3'),
   ])
   const originalSend = S3Client.prototype.send
   let head = { ContentLength: 1024, ContentType: 'application/pdf' }
-  S3Client.prototype.send = (async () => head) as typeof S3Client.prototype.send
+  const calls: Array<{ name: string; key: string }> = []
+  S3Client.prototype.send = (async (command: { constructor: { name: string }; input: { Key: string } }) => {
+    calls.push({ name: command.constructor.name, key: command.input.Key })
+    return { ...head, Body: { transformToByteArray: async () => new Uint8Array(head.ContentLength) } }
+  }) as unknown as typeof S3Client.prototype.send
   const suffix = randomUUID(), user = await prisma.user.create({ data: { phone: `r2-test-${suffix}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const asset = await prisma.companyAsset.create({ data: { assetCode: `R2-${suffix.slice(0, 8).toUpperCase()}`, title: 'Synthetic R2 test asset' } })
   const otherAsset = await prisma.companyAsset.create({ data: { assetCode: `R2-${randomUUID().slice(0, 8).toUpperCase()}`, title: 'Synthetic second asset' } })
@@ -27,6 +37,7 @@ test('R2-compatible asset routes authorize uploads, scope objects, validate file
     await prisma.session.deleteMany({ where: { userId: user.id } })
     await prisma.user.delete({ where: { id: user.id } })
     await app.close()
+    clamd.close()
   })
 
   const path = `/api/admin/assets/${asset.assetCode}/documents/upload-intent`
@@ -47,7 +58,28 @@ test('R2-compatible asset routes authorize uploads, scope objects, validate file
   head = { ContentLength: 10_000_001, ContentType: 'application/pdf' }
   assert.equal((await complete(upload.key)).statusCode, 422)
   head = { ContentLength: 1024, ContentType: 'application/pdf' }
+
+  // Nothing is recorded or downloadable until the scanner calls the bytes clean.
+  const recorded = () => prisma.assetDocument.count({ where: { assetId: asset.id } })
+  verdict = 'INSTREAM size limit exceeded. ERROR\0'
+  const unscanned = await complete(upload.key)
+  assert.equal(unscanned.statusCode, 503, unscanned.body)
+  assert.equal(await recorded(), 0)
+  assert.ok(!calls.some(call => call.name === 'DeleteObjectCommand'), 'an unscanned upload is kept for retry')
+  verdict = 'stream: Eicar-Test-Signature FOUND\0'
+  const infected = await complete(upload.key)
+  assert.equal(infected.statusCode, 422, infected.body)
+  assert.equal(await recorded(), 0)
+  assert.deepEqual(calls.at(-1), { name: 'DeleteObjectCommand', key: upload.key })
+  assert.ok(!calls.some(call => call.name === 'PutObjectCommand'))
+
+  verdict = 'stream: OK\0'
+  calls.length = 0
   assert.equal((await complete(upload.key)).statusCode, 201)
+  const saved = await prisma.assetDocument.findFirstOrThrow({ where: { assetId: asset.id } })
+  // The scanned bytes are served from a key the upload URL cannot overwrite.
+  assert.match(saved.objectKey, new RegExp(`^asset-documents-reviewed/${asset.id}/`))
+  assert.deepEqual(calls.filter(call => call.name === 'PutObjectCommand'), [{ name: 'PutObjectCommand', key: saved.objectKey }])
 
   const documents = await app.inject({ method: 'GET', url: `/api/admin/assets/${asset.assetCode}/documents`, headers: auth })
   assert.equal(documents.statusCode, 200)

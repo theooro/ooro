@@ -65,3 +65,15 @@ test("a zones write goes to the API, which asks for a fresh authenticator code",
   assert.deepEqual([refused.status, (await refused.json()).error.code], [403, "MFA_REAUTH_REQUIRED"]);
   assert.deepEqual(upstream, [{ method: "PUT", path: "/api/admin/displays/3f2b0d52-7c2a-4d7e-9a55-0f5b7a1f2c11/zones", body: "{\"primaryWidthPercent\":70}" }]);
 });
+
+test("the support queue reaches the API only for a same-origin write", async () => {
+  const { GET, POST } = await import("../app/api/admin/support/route");
+  await signIn("SUPPORT");
+  zonesReply = () => Response.json({ data: { cases: [] } });
+  const post = (origin: string) => POST(new Request("http://web.test/api/admin/support", { method: "POST", headers: { origin, host: "web.test" }, body: "{\"status\":\"RESOLVED\"}" }));
+  assert.equal((await post("https://elsewhere.example")).status, 403);
+  assert.deepEqual(upstream, []);
+  assert.equal((await post("https://web.test")).status, 200);
+  assert.equal((await GET(new Request("http://web.test/api/admin/support?kind=safety"))).status, 200);
+  assert.deepEqual((upstream as Array<{ method: string; path: string; body: string }>).map(call => [call.method, call.path, call.body]), [["POST", "/api/admin/support/cases", "{\"status\":\"RESOLVED\"}"], ["GET", "/api/admin/support/cases", ""]]);
+});
