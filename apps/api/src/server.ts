@@ -2495,6 +2495,24 @@ app.get('/api/admin/earnings', async (request, reply) => { await requirePermissi
 app.get('/api/admin/payouts', async (request, reply) => { await requirePermission(request, 'finance:read'); return ok(request, asJson(await prisma.payout.findMany({ orderBy: { createdAt: 'desc' }, take: 500 })), reply) })
 app.post('/api/admin/drivers/:driverId/restrict', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN','SUPER_ADMIN']); const { driverId } = request.params as { driverId: string }; const driver = await prisma.driver.findUnique({ where: { id: driverId } }); if (!driver) throw notFound('Driver not found'); await prisma.$transaction(async (tx) => { await assertDriverAccountOpen(tx, driver.userId); await tx.user.update({ where: { id: driver.userId }, data: { accountStatus: 'SUSPENDED' } }); await tx.driver.update({ where: { id: driverId }, data: { onboardingStatus: 'SUSPENDED' } }); await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_SUSPENDED', entityType: 'Driver', entityId: driverId, requestId: request.id } }) }); return ok(request, { suspended: true }, reply) })
 app.post('/api/admin/drivers/:driverId/reactivate', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN','SUPER_ADMIN']); const { driverId } = request.params as { driverId: string }; const driver = await prisma.driver.findUnique({ where: { id: driverId } }); if (!driver) throw notFound('Driver not found'); transitionDriverOnboarding(driver.onboardingStatus, 'APPROVED'); await prisma.$transaction(async (tx) => { await assertDriverAccountOpen(tx, driver.userId); await tx.user.update({ where: { id: driver.userId }, data: { accountStatus: 'ACTIVE' } }); await tx.driver.update({ where: { id: driverId }, data: { onboardingStatus: 'APPROVED' } }); await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_REACTIVATED', entityType: 'Driver', entityId: driverId, requestId: request.id } }) }); return ok(request, { reactivated: true }, reply) })
+// Screen zones. A write under /api/admin/displays, so it needs a recent authenticator code.
+const zoneConfigInput = z.object({ layoutType: z.enum(['V3_SPONSORED', 'FOUR_ZONE', 'AD_NAV_OFFER', 'SPLIT_50_25_25', 'FULLSCREEN_AD', 'FULLSCREEN_SERVICE', 'SPECIAL_CAMPAIGN']).optional(), primaryWidthPercent: z.number().int().min(55).max(80), adHeightPercent: z.number().int().min(70).max(95), qrHeightPercent: z.number().int().min(25).max(70), newsScrollSpeed: z.number().int().min(10).max(120), layoutContractVersion: z.number().int().min(1).max(3).default(2) })
+app.put('/api/admin/displays/:displayId/zones', async (request, reply) => {
+  const auth = await requirePermission(request, 'device:write')
+  const { displayId } = request.params as { displayId: string }
+  const parsed = zoneConfigInput.safeParse(request.body)
+  if (!parsed.success) throw new ApiError('VALIDATION_ERROR', 'Invalid zone configuration.', 422)
+  const data = { ...parsed.data, layoutContractVersion: parsed.data.layoutType ? parsed.data.layoutType === 'V3_SPONSORED' ? 3 : 1 : parsed.data.layoutContractVersion }
+  const display = z.uuid().safeParse(displayId).success ? await prisma.display.findUnique({ where: { id: displayId }, select: { supportsSponsoredSlot: true } }) : null
+  if (!display) throw notFound('Screen not found.')
+  if (data.layoutContractVersion === 3 && !display.supportsSponsoredSlot) throw new ApiError('SPONSORED_SLOT_UNSUPPORTED', 'V3 requires a paired screen heartbeat that confirms sponsored-slot support.', 409)
+  const row = await prisma.$transaction(async (tx) => {
+    const saved = await tx.displayZoneConfig.upsert({ where: { displayId }, update: data, create: { displayId, ...data } })
+    await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DISPLAY_ZONE_CONFIG_UPDATED', entityType: 'DisplayZoneConfig', entityId: saved.id, after: data, requestId: request.id } })
+    return saved
+  })
+  return ok(request, { ...row, playerSupportsSponsoredSlot: display.supportsSponsoredSlot }, reply)
+})
 app.get('/api/admin/displays/:displayId/sponsor-slot', async (request, reply) => {
   await requireRoles(request, ['ADMIN', 'SUPER_ADMIN'])
   const { displayId } = request.params as { displayId: string }

@@ -61,6 +61,8 @@ jobs:
         run: pnpm --filter @ooro/api exec node --test --import tsx ../../lib/auth/request-origin.test.ts
       - name: API integration and unit tests
         run: pnpm --filter @ooro/api test
+      - name: Admin route permission tests
+        run: TSX_TSCONFIG_PATH=../../tsconfig.json pnpm --filter @ooro/api exec node --test --import tsx ../../lib/admin-route-permissions.test.ts
       - name: Admin library tests
         run: pnpm --filter @ooro/api exec node --test --import tsx "../../lib/admin/*.test.ts" ../../lib/admin-map-provider.test.ts
       - name: Radius, fleet and live layout integration tests

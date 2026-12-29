@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
-import { AdminAuthError, getAuthenticatedAdmin, requireAdminPermission } from "@/lib/auth/backend-session";
+import { AdminAuthError, requireAdminPermission } from "@/lib/auth/backend-session";
 import { webPrisma } from "@/lib/web-prisma";
 export const dynamic = "force-dynamic";
 const fail = (e: unknown, message: string) => NextResponse.json({ error: { code: e instanceof AdminAuthError ? e.code : "ADMIN_ERROR", message: e instanceof AdminAuthError ? "Admin access required" : message } }, { status: e instanceof AdminAuthError ? e.status : 500 });
-export async function GET() { try { await getAuthenticatedAdmin(); const [plans, overrides] = await Promise.all([webPrisma.pricingPlan.findMany({ where: { active: true }, orderBy: [{ customerType: "asc" }, { commitmentMonths: "asc" }] }), webPrisma.organizationPricingOverride.findMany({ include: { organization: true, pricingPlan: true }, orderBy: { effectiveFrom: "desc" } })]); return NextResponse.json({ data: { plans, overrides } }); } catch (e) { return fail(e, "Unable to load pricing"); } }
+export async function GET() { try { await requireAdminPermission("admin:write"); const [plans, overrides] = await Promise.all([webPrisma.pricingPlan.findMany({ where: { active: true }, orderBy: [{ customerType: "asc" }, { commitmentMonths: "asc" }] }), webPrisma.organizationPricingOverride.findMany({ include: { organization: true, pricingPlan: true }, orderBy: { effectiveFrom: "desc" } })]); return NextResponse.json({ data: { plans, overrides } }); } catch (e) { return fail(e, "Unable to load pricing"); } }
 export async function POST(request: Request) {
   try {
     const actor = await requireAdminPermission("admin:write");
