@@ -46,3 +46,22 @@ test('malformed scanner response is a scan failure', async () => {
     assert.equal(await createClamAvScanner({ host: '127.0.0.1', port, timeoutMs: 500, retries: 0 }).scan(Buffer.from('safe')), 'SCAN_FAILED')
   })
 })
+
+test('without a remote scanner, only development and test accept a document unscanned', async () => {
+  const original = { ...process.env }
+  try {
+    delete process.env.DOCUMENT_SCAN_MODE
+    process.env.DOCUMENT_UPLOADS_ENABLED = 'true'
+    process.env.NODE_ENV = 'test'
+    const { documentScanner } = await import('./document-scanner.js')
+    for (const environment of ['development', 'test']) {
+      process.env.NODE_ENV = environment
+      assert.equal(await documentScanner.scan(Buffer.from('safe')), 'CLEAN')
+    }
+    for (const environment of ['production', 'staging', 'Production', '', undefined]) {
+      if (environment === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = environment
+      assert.equal(await documentScanner.scan(Buffer.from('safe')), 'SCANNER_UNAVAILABLE', `NODE_ENV=${environment}`)
+    }
+  } finally { process.env = original }
+})

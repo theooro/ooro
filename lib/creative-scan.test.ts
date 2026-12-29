@@ -58,3 +58,22 @@ test("a creative is stored only after the scanner calls it clean", async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("only development and test accept a file that was never scanned", async () => {
+  const original = { ...process.env };
+  try {
+    delete process.env.DOCUMENT_SCAN_MODE;
+    const { requireCleanCreative } = await import("./creative-scan");
+    for (const environment of ["development", "test"]) {
+      Object.assign(process.env, { NODE_ENV: environment });
+      await requireCleanCreative(image);
+    }
+    for (const environment of ["production", "staging", "Production", "", undefined]) {
+      if (environment === undefined) delete (process.env as Record<string, string>).NODE_ENV;
+      else Object.assign(process.env, { NODE_ENV: environment });
+      await assert.rejects(requireCleanCreative(image), /CREATIVE_SCAN_UNAVAILABLE/, `NODE_ENV=${environment}`);
+    }
+  } finally {
+    process.env = original;
+  }
+});

@@ -53,7 +53,8 @@ start_stack() {
     echo "Port 3191 or $2 is already in use; refusing to test against someone else's server." >&2
     exit 1
   fi
-  (cd apps/api && PORT=3191 exec node dist/standalone.js) >"$logs/api-$1.log" 2>&1 &
+  # NODE_ENV is named because uploads are accepted without a malware scanner only in development and test.
+  (cd apps/api && NODE_ENV=test PORT=3191 exec node dist/standalone.js) >"$logs/api-$1.log" 2>&1 &
   api_pid=$!
   node_modules/.bin/next "${WEB_COMMAND:-start}" -p "$2" >"$logs/web-$1.log" 2>&1 &
   web_pid=$!

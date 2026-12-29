@@ -9,6 +9,9 @@ export type DocumentScanner = {
 
 const clamChunkSize = 64 * 1024
 
+// Named one by one: a staging, misspelt or unset environment must not count as a developer's machine.
+export const acceptsUnscanned = () => process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+
 type ClamAvOptions = { host: string; port: number; timeoutMs: number; retries: number }
 
 export class ClamAvScanner implements DocumentScanner {

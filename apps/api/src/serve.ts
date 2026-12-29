@@ -1,6 +1,7 @@
 import cluster from 'node:cluster'
 import { app } from './app.js'
 import { config } from './config.js'
+import { acceptsUnscanned } from './domain/clamav.js'
 import { proxyConfigurationProblem } from './domain/client-ip.js'
 import { deliverDuePartnerWebhooks } from './partner-runtime.js'
 import { ownerConfigProblem } from './domain/account-owner.js'
@@ -17,6 +18,7 @@ const address = await app.listen({ port: config.port, host: '0.0.0.0', backlog: 
 app.log.info(`OORO API listening at ${address}`)
 const proxyProblem = proxyConfigurationProblem(config)
 if (proxyProblem) app.log.error(proxyProblem)
+if (config.documentUploadsEnabled && config.documentScanMode !== 'remote' && !acceptsUnscanned()) app.log.error('MISCONFIGURED: uploads are refused. Set DOCUMENT_SCAN_MODE=remote, or NODE_ENV=development on a developer machine.')
 // Logged rather than fatal, so a configuration slip cannot take the whole API down.
 void ownerConfigProblem(prisma)
   .then((problem) => { if (problem) app.log.error(problem) })
