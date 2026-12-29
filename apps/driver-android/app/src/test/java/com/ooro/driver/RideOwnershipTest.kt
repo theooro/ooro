@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.ooro.driver.data.DriverDatabase
 import com.ooro.driver.data.LocationEntity
 import com.ooro.driver.data.MIGRATION_4_5
+import com.ooro.driver.data.MIGRATION_5_6
 import com.ooro.driver.data.RideEventEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -38,24 +39,36 @@ class RideOwnershipTest {
         assertEquals("kept for when that driver signs in again", listOf("a1"), db.rides().pendingEvents("driver-a", 50).map { it.eventId })
     }
 
+    @Test fun quarantinedRowsAreRetainedAndNeverReturnedForUpload() = runBlocking {
+        db.rides().addEvent(event("legacy", null).copy(quarantineReason = "LEGACY_OWNER_UNKNOWN"))
+        db.rides().addEvent(event("refused", "driver-a").copy(quarantineReason = "REFUSED"))
+        db.locations().add(point("legacy-point", null).copy(quarantineReason = "LEGACY_OWNER_UNKNOWN"))
+        assertEquals(setOf("legacy", "refused"), db.rides().quarantinedEvents().map { it.eventId }.toSet())
+        db.locations().discardUnsent()
+        assertEquals(listOf("legacy-point"), db.locations().quarantined().map { it.id })
+        assertEquals(emptyList<RideEventEntity>(), db.rides().pendingEvents("driver-a", 50))
+    }
+
     @Test fun rowsQueuedBeforeTheUpgradeAreKeptButCreditedToNobody() {
         // The profile on the phone is written during onboarding only, so it need not be who captured these.
         for (driver in listOf("driver-a", null)) {
             val helper = FrameworkSQLiteOpenHelperFactory().create(SupportSQLiteOpenHelper.Configuration.builder(context).name(null).callback(object : SupportSQLiteOpenHelper.Callback(4) {
                 override fun onCreate(db: SupportSQLiteDatabase) {
                     db.execSQL("CREATE TABLE driver_state (id TEXT PRIMARY KEY NOT NULL, driverId TEXT)")
-                    db.execSQL("CREATE TABLE ride_events (eventId TEXT PRIMARY KEY NOT NULL)")
-                    db.execSQL("CREATE TABLE ride_locations (id TEXT PRIMARY KEY NOT NULL)")
+                    db.execSQL("CREATE TABLE ride_events (eventId TEXT PRIMARY KEY NOT NULL, synced INTEGER NOT NULL)")
+                    db.execSQL("CREATE TABLE ride_locations (id TEXT PRIMARY KEY NOT NULL, synced INTEGER NOT NULL)")
                 }
                 override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
             }).build())
             val raw = helper.writableDatabase
             if (driver != null) raw.execSQL("INSERT INTO driver_state VALUES ('current', '$driver')")
-            raw.execSQL("INSERT INTO ride_events VALUES ('e')"); raw.execSQL("INSERT INTO ride_locations VALUES ('p')")
+            raw.execSQL("INSERT INTO ride_events VALUES ('e', 0)"); raw.execSQL("INSERT INTO ride_locations VALUES ('p', 0)")
             MIGRATION_4_5.migrate(raw)
-            for (table in listOf("ride_events", "ride_locations")) raw.query("SELECT driverId FROM $table").use {
+            MIGRATION_5_6.migrate(raw)
+            for (table in listOf("ride_events", "ride_locations")) raw.query("SELECT driverId, quarantineReason FROM $table").use {
                 assertEquals("the row is kept", true, it.moveToFirst())
                 assertNull(it.getString(0))
+                assertEquals("LEGACY_OWNER_UNKNOWN", it.getString(1))
             }
             helper.close()
         }

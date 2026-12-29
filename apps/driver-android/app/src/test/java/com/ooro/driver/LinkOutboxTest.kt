@@ -1,0 +1,118 @@
+package com.ooro.driver
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.ooro.link.LinkOutbox
+import com.ooro.link.LinkReceiptVerifier
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
+import java.util.UUID
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = android.app.Application::class)
+class LinkOutboxTest {
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private fun keys() = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+    private val server = keys()
+    private val verifier = LinkReceiptVerifier(Base64.getEncoder().encodeToString(server.public.encoded), "backend-key")
+    private val now = 1_800_000_000_000L
+    private fun queue(key: String = "source-key") = LinkOutbox(context, key)
+    @Before fun reset() { context.getSharedPreferences("ooro_link_outbox_v1", Context.MODE_PRIVATE).edit().clear().commit() }
+    private fun b64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    private fun b64(value: JSONObject) = b64(value.toString().toByteArray())
+    private fun message(id: String = UUID.randomUUID().toString(), padding: String = ""): String {
+        val header = b64(JSONObject().put("alg", "ES256").put("typ", "ooro-link-msg+jws").put("kid", "source-key"))
+        val body = b64(JSONObject().put("v", 1).put("eid", id).put("typ", "PULSE_BATCH").put("obs", now)
+            .put("exp", now + 60_000).put("seq", 1).put("boot", "00000000-0000-4000-8000-000000000001")
+            .put("gid", JSONObject.NULL).put("sealed", "a.b.c.d.e$padding"))
+        return "$header.$body.${b64(ByteArray(64))}"
+    }
+    private fun receipt(entry: LinkOutbox.Entry, result: String = "ACCEPTED", key: PrivateKey = server.private,
+                        source: String = entry.producerKeyId, digest: String = entry.digest, event: String = entry.eventId,
+                        kid: String = "backend-key", typ: String = "ooro-link-receipt+jws", padding: String = ""): String {
+        val header = b64(JSONObject().put("alg", "ES256").put("kid", kid).put("typ", typ))
+        val body = b64(JSONObject().put("eid", event).put("src", source).put("dig", digest).put("res", result).put("audit", padding).put("code", if (result == "REJECTED") "REFUSED" else JSONObject.NULL))
+        val input = "$header.$body"
+        val der = Signature.getInstance("SHA256withECDSA").run { initSign(key); update(input.toByteArray()); sign() }
+        var pos = 2
+        fun readInteger(): ByteArray {
+            check(der[pos++].toInt() == 2)
+            val length = der[pos++].toInt() and 255
+            val bytes = der.copyOfRange(pos, pos + length); pos += length
+            return ByteArray(32).also { target ->
+                val value = if (bytes.size > 32) bytes.copyOfRange(bytes.size - 32, bytes.size) else bytes
+                value.copyInto(target, 32 - value.size)
+            }
+        }
+        return "$input.${b64(readInteger() + readInteger())}"
+    }
+
+    @Test fun persistedMessagesSurviveRecreationAndRemainUntilBackendAcknowledges() {
+        val message = message()
+        assertEquals(LinkOutbox.EnqueueResult.STORED, queue().enqueue(message))
+        assertEquals(message, queue().pending(now).single().message)
+        assertEquals(message, queue().pending(now).single().message)
+        assertTrue(queue("another-driver-key").pending(now).isEmpty())
+    }
+
+    @Test fun backendReceiptReleasesOnlyExactRecordAndRetainsEvidence() {
+        queue().enqueue(message()); queue().enqueue(message())
+        val first = queue().pending(now).first(); val signed = receipt(first)
+        assertTrue(queue().acknowledge(signed, verifier))
+        assertEquals(1, queue().pending(now).size)
+        val accepted = queue().history().single { it.eventId == first.eventId }
+        assertEquals(LinkOutbox.State.ACCEPTED, accepted.state)
+        assertEquals(signed, accepted.receipt); assertEquals(first.message, accepted.message)
+        assertTrue(queue().acknowledge(signed, verifier))
+        assertFalse(queue().acknowledge(receipt(first, "REJECTED"), verifier))
+    }
+
+    @Test fun fakeMisboundAndRetryReceiptsNeverReleasePendingData() {
+        queue().enqueue(message()); val entry = queue().pending(now).single()
+        listOf(receipt(entry, key = keys().private), receipt(entry, source = "peer"), receipt(entry, digest = "other"),
+            receipt(entry, event = UUID.randomUUID().toString()), receipt(entry, kid = "peer-key"),
+            receipt(entry, typ = "ooro-link-msg+jws"), receipt(entry, result = "RETRY"), "garbage").forEach {
+            assertFalse(queue().acknowledge(it, verifier))
+            assertEquals(LinkOutbox.State.PENDING, queue().history().single().state)
+        }
+    }
+
+    @Test fun rejectionAndExpiryQuarantineRatherThanDelete() {
+        queue().enqueue(message()); queue().enqueue(message()); val first = queue().pending(now).first()
+        assertTrue(queue().acknowledge(receipt(first, "REJECTED"), verifier))
+        assertTrue(queue().pending(now + 60_000).isEmpty())
+        assertEquals(2, queue().history().size)
+        assertTrue(queue().history().all { it.state == LinkOutbox.State.QUARANTINED })
+        assertEquals(setOf("REFUSED", "EXPIRED"), queue().history().map { it.reason }.toSet())
+    }
+
+    @Test fun deduplicationAndQuotaNeverEvictEarlierEvents() {
+        val id = UUID.randomUUID().toString(); val original = message(id)
+        assertEquals(LinkOutbox.EnqueueResult.STORED, queue().enqueue(original))
+        assertEquals(LinkOutbox.EnqueueResult.DUPLICATE, queue().enqueue(original))
+        assertEquals(LinkOutbox.EnqueueResult.CONFLICT, queue().enqueue(message(id, "changed")))
+        var result = LinkOutbox.EnqueueResult.STORED; var stored = 1
+        while (result != LinkOutbox.EnqueueResult.FULL) {
+            result = queue().enqueue(message(padding = "x".repeat(20_000)))
+            if (result == LinkOutbox.EnqueueResult.STORED) stored++
+        }
+        assertEquals(stored, queue().history().size)
+        assertEquals(original, queue().history().single { it.eventId == id }.message)
+        // Filling capture capacity cannot block durable backend acknowledgements.
+        queue().pending(now).forEach { assertTrue(queue().acknowledge(receipt(it, padding = "x".repeat(5000)), verifier)) }
+        assertEquals(20, queue().history().count { it.state == LinkOutbox.State.ACCEPTED })
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun oversizedEventsFailBeforePersistence() { queue().enqueue(message(padding = "x".repeat(32 * 1024))) }
+}

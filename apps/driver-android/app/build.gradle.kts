@@ -29,6 +29,7 @@ tasks.register("validateProductionConfiguration") {
 kapt { correctErrorTypes = true }
 
 android {
+    sourceSets["main"].java.srcDir(rootProject.file("../../packages/link-android/src/main/kotlin"))
     namespace = "com.ooro.driver"
     compileSdk = 35
     defaultConfig { applicationId = "com.ooro.driver"; minSdk = 26; targetSdk = 35; versionCode = 2; versionName = "0.1.1-rc.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; testBuildType = "isolated" }

@@ -6,7 +6,9 @@ plugins {
 
 kapt { correctErrorTypes = true }
 
-android { namespace = "com.ooro.screenplayer"; compileSdk = 35
+android {
+    sourceSets["main"].java.srcDir(rootProject.file("../../packages/link-android/src/main/kotlin"))
+    namespace = "com.ooro.screenplayer"; compileSdk = 35
     sourceSets["test"].resources.srcDir("../../../packages/shared-types/fixtures")
     defaultConfig { applicationId = "com.ooro.screenplayer"; minSdk = 26; targetSdk = 35; versionCode = 21; versionName = "0.3.5-rc.10"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
 
