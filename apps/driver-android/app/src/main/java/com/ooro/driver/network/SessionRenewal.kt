@@ -1,16 +1,22 @@
 package com.ooro.driver.network
 
 import com.ooro.driver.BuildConfig
-import com.ooro.driver.data.SecureSessionStore
+import com.ooro.driver.data.SessionHolder
 import com.ooro.driver.data.Session
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** One renewal at a time for the whole process: a refresh token works only once. */
 object SessionRenewal {
-    @Volatile private var store: SecureSessionStore? = null
+    @Volatile private var store: SessionHolder? = null
     private val lock = Mutex()
-    fun install(sessions: SecureSessionStore) { store = sessions }
+    fun install(sessions: SessionHolder) { store = sessions }
+
+    /** Sign-in and sign-out take the renewal lock, so a renewal in flight cannot undo either. */
+    suspend fun signIn(session: Session) = lock.withLock { store?.save(session) ?: Unit }
+
+    /** Returns the session that was ended, with its newest refresh token, for revocation. */
+    suspend fun signOut(): Session? = lock.withLock { store?.get().also { store?.clear() } }
 
     enum class Outcome { RENEWED, OVER, UNAVAILABLE }
 

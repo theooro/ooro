@@ -38,8 +38,9 @@ class RideOwnershipTest {
         assertEquals("kept for when that driver signs in again", listOf("a1"), db.rides().pendingEvents("driver-a", 50).map { it.eventId })
     }
 
-    @Test fun rowsQueuedBeforeTheUpgradeBelongToTheDriverOnThePhoneThen() {
-        for ((driver, expected) in listOf("driver-a" to "driver-a", null to null)) {
+    @Test fun rowsQueuedBeforeTheUpgradeAreKeptButCreditedToNobody() {
+        // The profile on the phone is written during onboarding only, so it need not be who captured these.
+        for (driver in listOf("driver-a", null)) {
             val helper = FrameworkSQLiteOpenHelperFactory().create(SupportSQLiteOpenHelper.Configuration.builder(context).name(null).callback(object : SupportSQLiteOpenHelper.Callback(4) {
                 override fun onCreate(db: SupportSQLiteDatabase) {
                     db.execSQL("CREATE TABLE driver_state (id TEXT PRIMARY KEY NOT NULL, driverId TEXT)")
@@ -53,8 +54,8 @@ class RideOwnershipTest {
             raw.execSQL("INSERT INTO ride_events VALUES ('e')"); raw.execSQL("INSERT INTO ride_locations VALUES ('p')")
             MIGRATION_4_5.migrate(raw)
             for (table in listOf("ride_events", "ride_locations")) raw.query("SELECT driverId FROM $table").use {
-                it.moveToFirst()
-                if (expected == null) assertNull(it.getString(0)) else assertEquals(expected, it.getString(0))
+                assertEquals("the row is kept", true, it.moveToFirst())
+                assertNull(it.getString(0))
             }
             helper.close()
         }

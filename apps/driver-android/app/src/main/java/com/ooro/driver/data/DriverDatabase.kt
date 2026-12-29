@@ -28,13 +28,13 @@ abstract class DriverDatabase : RoomDatabase() { abstract fun driverState(): Dri
 
 /**
  * Queued ride rows are uploaded only for the driver who captured them. Rows from before this column
- * belong to the driver whose profile is on the phone; with none recorded they stay on the phone.
+ * cannot be attributed (the profile on the phone is written during onboarding only), so they stay on
+ * the phone rather than risk paying the wrong person.
  */
 internal val MIGRATION_4_5 = object : Migration(4, 5) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         for (table in listOf("ride_events", "ride_locations")) {
             db.execSQL("ALTER TABLE $table ADD COLUMN driverId TEXT")
-            db.execSQL("UPDATE $table SET driverId = (SELECT driverId FROM driver_state WHERE id = 'current')")
         }
     }
 }
