@@ -285,6 +285,7 @@ model DutySession {
   driver          Driver        @relation(fields: [driverId], references: [id], onDelete: Cascade)
   driverDevice    DriverDevice? @relation(fields: [driverDeviceId], references: [id])
   locations       DutyLocationEvent[]
+  pulseSessions   PulseSession[]
 
   @@index([driverId, status])
   @@index([driverId, startedAt])
@@ -2626,4 +2627,101 @@ model WidgetSource {
   revokedAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+/// One sampling session: one duty session under one assignment. A shift change starts another.
+model PulseSession {
+  id               String            @id @default(uuid()) @db.Uuid
+  driverId         String            @db.Uuid
+  dutySessionId    String            @db.Uuid
+  shiftId          String?           @db.Uuid
+  /// The shift id, or "duty" when the duty session has no screen shift.
+  assignmentKey    String
+  vehicleId        String?           @db.Uuid
+  displayId        String?           @db.Uuid
+  organizationId   String?           @db.Uuid
+  startedAt        DateTime
+  dirty            Boolean           @default(true)
+  samplesPurgedAt  DateTime?
+  createdAt        DateTime          @default(now())
+  dutySession      DutySession       @relation(fields: [dutySessionId], references: [id], onDelete: Cascade)
+  batches          PulseBatch[]
+  samples          PulseSample[]
+  summary          PulseTripSummary?
+
+  @@unique([dutySessionId, assignmentKey])
+  @@index([driverId, startedAt])
+  @@index([startedAt, id])
+  @@index([vehicleId, startedAt])
+  @@index([organizationId, startedAt])
+  @@index([dirty])
+}
+
+/// What was delivered, and the receipt given for it. Holds no location.
+model PulseBatch {
+  id           String       @id @default(uuid()) @db.Uuid
+  driverId     String       @db.Uuid
+  sessionId    String       @db.Uuid
+  batchId      String       @db.Uuid
+  payloadHash  String
+  producerId   String
+  producerType String
+  via          String
+  results      Json
+  complete     Boolean
+  receivedAt   DateTime     @default(now())
+  session      PulseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([driverId, batchId])
+  @@index([sessionId])
+  @@index([receivedAt])
+}
+
+model PulseSample {
+  id               String       @id @default(uuid()) @db.Uuid
+  driverId         String       @db.Uuid
+  sessionId        String       @db.Uuid
+  eventId          String       @db.Uuid
+  source           String
+  sequence         Int
+  observedAt       DateTime
+  receivedAt       DateTime     @default(now())
+  clockOffsetMs    Int          @default(0)
+  latitude         Float
+  longitude        Float
+  accuracyM        Float
+  speedMps         Float?
+  speedAccuracyMps Float?
+  bearingDeg       Float?
+  qualityFlags     String[]     @default([])
+  session          PulseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([driverId, eventId])
+  @@index([sessionId, observedAt])
+  @@index([observedAt])
+}
+
+/// Derived figures for one session. Null means unknown, never zero.
+model PulseTripSummary {
+  sessionId        String       @id @db.Uuid
+  algorithmVersion String
+  computedAt       DateTime
+  windowStart      DateTime
+  windowEnd        DateTime
+  final            Boolean
+  durationSeconds  Float
+  coveredSeconds   Float
+  coverage         Float
+  sampleCount      Int
+  usableCount      Int
+  distanceMeters   Float?
+  medianSpeedMps   Float?
+  p85SpeedMps      Float?
+  accelerations    Int?
+  brakings         Int?
+  turns            Int?
+  eventSeconds     Float
+  confidence       String
+  flags            String[]     @default([])
+  session          PulseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 }
