@@ -29,7 +29,7 @@ async function fixture(plan: Partial<typeof rules> | null = {}) {
   const campaign = await prisma.campaign.create({ data: { name: `Synthetic comp ${randomUUID()}` } })
   const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'c', type: 'IMAGE', durationSeconds: 60 } })
   let slot = 0
-  const play = (rideId: string, status = 'VALID', invalidReason: string | null = null, playbackStartedAt = new Date(Date.now() - ++slot * 120_000)) => prisma.proofOfPlay.create({ data: { proofId: randomUUID(), rideId, displayId: display.id, campaignId: campaign.id, creativeId: creative.id, playbackStartedAt, expectedDuration: 60, actualDuration: 60, playbackCompleted: true, status, invalidReason } })
+  const play = (rideId: string, status = 'VALID', invalidReason: string | null = null, playbackStartedAt = new Date(Date.now() - ++slot * 120_000)) => prisma.proofOfPlay.create({ data: { proofId: randomUUID(), rideId, displayId: display.id, campaignId: campaign.id, creativeId: creative.id, playbackStartedAt, playbackEndedAt: new Date(+playbackStartedAt + 60_000), expectedDuration: 60, actualDuration: 60, playbackCompleted: true, status, invalidReason } })
   const earned = async () => (await prisma.earningEntry.findMany({ where: { driverId: driver.id }, orderBy: [{ type: 'asc' }, { createdAt: 'asc' }] })).map(entry => `${entry.type}:${entry.amountMinor}`)
   return { driver, actor, duty, ride, play, earned, planId }
 }
@@ -110,5 +110,10 @@ test('overlapping, outside and late plays are each counted once', { skip: !enabl
   await f.play(ride.id, 'REJECTED', 'AUTHORIZATION_ENDED', at(90))
   await f.play(ride.id, 'REJECTED', 'AUTHORIZATION_ENDED', at(300))
   await Promise.all([1, 2, 3, 4].map(() => run(tx => accrueRide(tx, ride.id))))
-  assert.deepEqual(await f.earned(), ['AD_INCENTIVE:200', 'OORO_FUNDED_INCENTIVE:100'])
+  assert.deepEqual(await f.earned(), ['AD_INCENTIVE:100', 'OORO_FUNDED_INCENTIVE:100'])
+  const existing = await prisma.earningEntry.findUniqueOrThrow({ where: { sourceKey: `ride:${ride.id}:AD_INCENTIVE` } })
+  const review = await prisma.auditLog.findMany({ where: { action: 'EARNING_RECONCILIATION_REQUIRED', entityType: 'EarningEntry', entityId: existing.id } })
+  assert.equal(review.length, 1, 'concurrent late proofs create one reconciliation flag')
+  assert.deepEqual(review[0]!.before, { amountMinor: '100', status: 'PENDING' })
+  assert.deepEqual(review[0]!.after, { proposedAmountMinor: '200', reason: 'ACCRUAL_DIFFERS_FROM_RECORDED_EARNING' })
 })
