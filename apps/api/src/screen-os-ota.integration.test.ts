@@ -45,6 +45,20 @@ test('self-update state and download eligibility honor device pause, bounded mai
     await setControls(false, new Date(now - 120000).toISOString(), new Date(now - 60000).toISOString())
     assert.deepEqual((await state()).json().data.targets, [])
     assert.equal((await download()).statusCode, 409)
+    // A self-update changes the reported version, which voids installer verification. The device must
+    // still get its target back to report health, but an unverified device is never offered an install.
+    await prisma.managedDevice.update({ where: { id: device.id }, data: { agentVersionCode: 16n } })
+    for (const delivered of ['INSTALLING', 'INSTALLED', 'HEALTH_CHECK'] as const) {
+      await prisma.deploymentTarget.update({ where: { id: target.id }, data: { state: delivered } })
+      assert.equal((await state()).json().data.targets[0]?.id, target.id, `an updated player must be able to confirm ${delivered}`)
+    }
+    for (const offered of ['ASSIGNED', 'DOWNLOADING', 'RETRY_WAIT'] as const) {
+      await prisma.deploymentTarget.update({ where: { id: target.id }, data: { state: offered } })
+      assert.deepEqual((await state()).json().data.targets, [], `${offered} needs verification again`)
+    }
+    await prisma.managedDevice.update({ where: { id: device.id }, data: { agentVersionCode: 14n } })
+    await prisma.deploymentTarget.update({ where: { id: target.id }, data: { state: 'INSTALLING' } })
+    assert.deepEqual((await state()).json().data.targets, [], 'an unverified device on another version gets nothing to install')
   } finally {
     await prisma.deploymentCampaign.delete({ where: { id: campaign.id } })
     await prisma.applicationRelease.delete({ where: { id: release.id } })

@@ -1194,9 +1194,13 @@ app.post('/api/deviceos/enroll', async (request, reply) => {
 app.get('/api/deviceos/state', async (request, reply) => {
   const device = await authenticateDeviceOs(request)
   const installerVerified = isInstallerCapabilityVerified(device.capabilities, { agentVersionCode: device.agentVersionCode, manufacturer: device.manufacturer, model: device.model })
-  const targets = installerVerified ? await prisma.deploymentTarget.findMany({ where: { managedDeviceId: device.id, campaign: { application: { allowed: true } }, state: { in: ['PENDING', 'ASSIGNED', 'DOWNLOADING', 'DOWNLOADED', 'VERIFIED', 'INSTALLING', 'PENDING_USER_ACTION', 'INSTALLED', 'HEALTH_CHECK', 'FAILED', 'RETRY_WAIT'] } }, include: { campaign: { include: { application: { select: { id: true, packageName: true, displayName: true } }, release: { select: { id: true, packageName: true, versionCode: true, versionName: true, minSdk: true, targetSdk: true, sha256: true, certificateSha256: true, sizeBytes: true } } } } }, orderBy: { createdAt: 'asc' }, take: 20 }) : []
-  const updateControls = await prisma.screenOsConfiguration.findUnique({ where: { displayId: device.displayId } })
-  const deviceTargets = targets.filter(target => ['INSTALLED', 'HEALTH_CHECK'].includes(target.state) || !updateControls?.updatesPaused && (target.campaign.release.packageName !== 'com.ooro.screenplayer' || screenUpdateAllowed(updateControls, new Date()))).map((target) => ({
+  // A self-update changes the version that installer verification is bound to. An unverified device is offered
+  // nothing to install, but may still confirm a player update it is already running.
+  const targets = await prisma.deploymentTarget.findMany({ where: { managedDeviceId: device.id, campaign: { application: { allowed: true }, ...(installerVerified ? {} : { release: { packageName: 'com.ooro.screenplayer', versionCode: device.agentVersionCode ?? -1n } }) }, state: { in: installerVerified ? ['PENDING', 'ASSIGNED', 'DOWNLOADING', 'DOWNLOADED', 'VERIFIED', 'INSTALLING', 'PENDING_USER_ACTION', 'INSTALLED', 'HEALTH_CHECK', 'FAILED', 'RETRY_WAIT'] : ['INSTALLING', 'INSTALLED', 'HEALTH_CHECK'] } }, include: { campaign: { include: { application: { select: { id: true, packageName: true, displayName: true } }, release: { select: { id: true, packageName: true, versionCode: true, versionName: true, minSdk: true, targetSdk: true, sha256: true, certificateSha256: true, sizeBytes: true } } } } }, orderBy: { createdAt: 'asc' }, take: 20 })
+const updateControls = await prisma.screenOsConfiguration.findUnique({ where: { displayId: device.displayId } })
+  const delivered = (target: typeof targets[number]) => ['INSTALLED', 'HEALTH_CHECK'].includes(target.state)
+    || target.state === 'INSTALLING' && target.campaign.release.packageName === 'com.ooro.screenplayer' && target.campaign.release.versionCode === device.agentVersionCode
+  const deviceTargets = targets.filter(target => delivered(target) || !updateControls?.updatesPaused && (target.campaign.release.packageName !== 'com.ooro.screenplayer' || screenUpdateAllowed(updateControls, new Date()))).map((target) => ({
     id: target.id,
     state: target.state,
     attemptCount: target.attemptCount,
