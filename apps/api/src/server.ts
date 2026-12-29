@@ -76,7 +76,7 @@ import { storedDriverPhones, supportedPhone } from './domain/phone-policy.js'
 import { registerIdentityChanges } from './identity-changes.js'
 import { registerDriverConsent } from './driver-consent.js'
 import { dutyUploadBody, storeDutyPoints } from './domain/duty-location-upload.js'
-import { keepPointsSince, onPhoneClock, lockDriver, missingConsents } from './domain/driver-consent.js'
+import { keepPointsSince, onPhoneClock, phoneClockBeyondCorrection, lockDriver, missingConsents } from './domain/driver-consent.js'
 import { expired } from './domain/driver-activation.js'
 import { allowPublicRequest, loginAttempt, takeAll, takeToken } from './domain/rate-limit.js'
 import { retryAfterSeconds, uploadSlots } from './domain/upload-backpressure.js'
@@ -1869,7 +1869,48 @@ async function finishRide(db: Prisma.TransactionClient, rideId: string, requestI
   // Pay follows the driver's agreed plan; none of it waits on the screen except the advertising incentive.
   await accrueRide(db, rideId)
 }
-app.post('/api/mobility/events', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const input = bodyOf(request, z.object({ events: z.array(eventSchema).min(1).max(50).optional(), event: eventSchema.optional() })); const events = input.events ?? (input.event ? [input.event] : []); if (!events.length) throw new ApiError('VALIDATION_ERROR', 'At least one event is required', 422); const activeDuty = await prisma.dutySession.findFirst({ where: { driverId: driver.id, status: 'ACTIVE' } }); if ((await missingConsents(prisma, driver.id, ['DATA_PROCESSING'])).length) throw new ApiError('CONSENT_REQUIRED', 'Data processing consent is required', 403); if (events.some((event) => event.source === 'NOTIFICATION') && !activeDuty) throw new ApiError('DUTY_SESSION_REQUIRED', 'Notification ride events require an active duty session', 409); const results = []; for (const event of events) results.push(await processMobilityEvent(driver, event, request.id)); if (activeDuty) await prisma.dutySession.update({ where: { id: activeDuty.id }, data: { lastEventAt: new Date() } }); return ok(request, results, reply) })
+/** Refusals that sending the same event again cannot change. Anything else fails the request, so the phone retries. */
+const finalMobilityRefusals = new Set(['UNAPPROVED_MOBILITY_SOURCE', 'MOBILITY_PROVIDER_DISABLED', 'INVALID_RIDE_TRANSITION'])
+/** Whether an event uploaded with no duty active was captured while one was running. */
+async function capturedOnDuty(driverId: string, event: z.infer<typeof eventSchema>, phoneNow: unknown) {
+  // A clock too far out to correct proves nothing either way, so the event is kept.
+  if (phoneClockBeyondCorrection(phoneNow)) return true
+  const at = (event.occurredAt ?? event.timestamp ?? new Date()).getTime() - onPhoneClock(0, phoneNow)
+  return Boolean(await prisma.dutySession.findFirst({ where: { driverId, startedAt: { lte: new Date(at + 60_000) }, endedAt: { gte: new Date(at - 60_000) } }, select: { id: true } }))
+}
+// Each event is answered on its own, in order. Apps in the field delete the whole batch on any success,
+// so a request succeeds only when nothing in it is still waiting to be accepted.
+app.post('/api/mobility/events', async (request, reply) => {
+  const auth = await requireAuth(request)
+  const driver = await driverFrom(auth)
+  const input = bodyOf(request, z.object({ events: z.array(z.unknown()).min(1).max(50).optional(), event: z.unknown().optional() }))
+  const events: unknown[] = input.events ?? (input.event ? [input.event] : [])
+  if (!events.length) throw new ApiError('VALIDATION_ERROR', 'At least one event is required', 422)
+  const activeDuty = await prisma.dutySession.findFirst({ where: { driverId: driver.id, status: 'ACTIVE' } })
+  if ((await missingConsents(prisma, driver.id, ['DATA_PROCESSING'])).length) throw new ApiError('CONSENT_REQUIRED', 'Data processing consent is required', 403)
+  const results: object[] = []
+  let waitingForDuty = false
+  for (const raw of events) {
+    const eventId = typeof (raw as { eventId?: unknown } | null)?.eventId === 'string' ? (raw as { eventId: string }).eventId : null
+    const refuse = (code: string, message: string) => results.push({ eventId, rejected: { code, message } })
+    const parsed = eventSchema.safeParse(raw)
+    if (!parsed.success) { refuse('VALIDATION_ERROR', parsed.error.issues.map((issue) => issue.message).join('; ')); continue }
+    const event = parsed.data
+    if (event.source === 'NOTIFICATION' && !activeDuty) {
+      if (await capturedOnDuty(driver.id, event, request.headers['x-ooro-device-time'])) waitingForDuty = true
+      else refuse('DUTY_SESSION_REQUIRED', 'Notification ride events require an active duty session')
+      continue
+    }
+    try { results.push({ eventId, ...await processMobilityEvent(driver, event, request.id) }) }
+    catch (error) {
+      if (!(error instanceof ApiError) || !finalMobilityRefusals.has(error.code)) throw error
+      refuse(error.code, error.message)
+    }
+  }
+  if (activeDuty) await prisma.dutySession.update({ where: { id: activeDuty.id }, data: { lastEventAt: new Date() } })
+  if (waitingForDuty) throw new ApiError('DUTY_SESSION_REQUIRED', 'Notification ride events require an active duty session', 409)
+  return ok(request, results, reply)
+})
 // This app sends no sample ids, so one is derived from the fix itself: a retry then stores nothing twice.
 function rideSampleId(point: { timestamp: Date; latitude: number; longitude: number }) {
   const hex = createHash('sha256').update(`${point.timestamp.getTime()}|${point.latitude}|${point.longitude}`).digest('hex')
