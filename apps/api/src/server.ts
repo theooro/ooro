@@ -80,14 +80,25 @@ import { keepPointsSince, onPhoneClock, lockDriver, missingConsents } from './do
 import { expired } from './domain/driver-activation.js'
 import { loginAttempt, takeAll, takeToken } from './domain/rate-limit.js'
 import { retryAfterSeconds, uploadSlots } from './domain/upload-backpressure.js'
+import { redactUrl } from './domain/log-redaction.js'
 
-const app = Fastify({ logger: true, trustProxy: config.trustedProxies.length ? config.trustedProxies : false })
+const app = Fastify({
+  trustProxy: config.trustedProxies.length ? config.trustedProxies : false,
+  // Fastify logs whole URLs by default. The fields are its own; only the URL is cleaned.
+  logger: { serializers: { req: (request: FastifyRequest) => ({ method: request.method, url: redactUrl(request.url), host: request.host, remoteAddress: request.ip, remotePort: request.socket?.remotePort }) } },
+})
+// Fastify's own not-found handler writes the URL into the log message.
+app.setNotFoundHandler((request, reply) => {
+  const route = `Route ${request.method}:${redactUrl(request.url)} not found`
+  request.log.info(route)
+  return reply.code(404).send({ message: route, error: 'Not Found', statusCode: 404 })
+})
 const visitorIp = (request: FastifyRequest) => clientIp(request, config.internalProxyKey)
 const deviceOsUploadBodyLimit = Math.ceil(config.deviceOsMaxApkBytes * 4 / 3) + 1024 * 1024
 app.register(cors, { origin: config.corsOrigins })
 app.register(helmet)
 app.addHook('onRequest', async (request) => {
-  request.log.info({ requestPath: request.raw.url?.split('?')[0] ?? request.url.split('?')[0] }, 'requestPath')
+  request.log.info({ requestPath: redactUrl(request.raw.url ?? request.url).split('?')[0] }, 'requestPath')
 })
 app.removeContentTypeParser('application/json')
 app.addContentTypeParser('application/json', { parseAs: 'string' }, (request, body, done) => { try { (request as any).rawBody = body; done(null, JSON.parse(body as string)) } catch (error) { done(error as Error, undefined) } })
