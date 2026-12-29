@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { visitorHeaders } from "@/lib/auth/visitor";
 import { backendApiUrl } from "@/lib/backend-url";
 
 export const runtime = "nodejs";
@@ -11,7 +12,7 @@ export async function POST(request: Request) {
   if (contentLength > 8 * 1024 * 1024) return NextResponse.json({ error: { code: "PAYLOAD_TOO_LARGE", message: "The application upload is too large." } }, { status: 413 });
   const response = await fetch(`${base}/api/public/careers/applications`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...visitorHeaders(request.headers) },
     body: await request.text(),
     cache: "no-store",
   }).catch(() => null);

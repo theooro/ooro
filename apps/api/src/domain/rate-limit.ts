@@ -65,3 +65,20 @@ export async function loginAttempt(db: PrismaClient, account: string, ip: string
     },
   }
 }
+
+/**
+ * Ceilings per 15 minutes for endpoints anyone may call without signing in: far above real use, so
+ * only floods reach them. `total` covers all addresses together and callers whose address is unknown.
+ */
+const PUBLIC_LIMITS = {
+  waitlist: { perAddress: 20, total: 1000 },
+  careers: { perAddress: 20, total: 300 },
+  'campaign-order': { perAddress: 20, total: 500 },
+  geocode: { perAddress: 200, total: 2000 },
+}
+
+export async function allowPublicRequest(db: PrismaClient, name: keyof typeof PUBLIC_LIMITS, ip: string | null) {
+  const { perAddress, total } = PUBLIC_LIMITS[name]
+  const limits = [...(ip ? [{ key: `public:${name}:ip:${ip}`, limit: perAddress, ...WINDOW }] : []), { key: `public:${name}:all`, limit: total, ...WINDOW }]
+  return Boolean(await takeAll(db, limits))
+}
