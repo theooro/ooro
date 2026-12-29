@@ -34,9 +34,12 @@ async function rideFixture() {
     await prisma.rideLocation.create({ data: { rideId: ride.id, occurredAt: new Date(), latitude: 12.9, longitude: 77.5, accuracy: 5 } })
     const active = await send('RIDE_ACTIVE')
     assert.equal(active.statusCode, 200, active.body)
+    // Long enough a ride to hold the plays each test reports.
+    await prisma.ride.update({ where: { id: ride.id }, data: { startedAt: new Date(Date.now() - 600_000) } })
     return ride.id
   }
-  const proof = (rideId: string, seconds: number, extra: Record<string, unknown> = {}) => ({ eventId: randomUUID(), rideId, campaignId: campaign.id, creativeId: creative.id, slot: 'MAIN', startedAt: new Date(Date.now() - 60_000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 60, actualDuration: seconds, playbackCompleted: true, ...extra })
+  let slot = 0
+  const proof = (rideId: string, seconds: number, extra: Record<string, unknown> = {}) => ({ eventId: randomUUID(), rideId, campaignId: campaign.id, creativeId: creative.id, slot: 'MAIN', startedAt: new Date(Date.now() - ++slot * 90_000).toISOString(), endedAt: new Date(Date.now() - slot * 90_000 + 60_000).toISOString(), expectedDuration: 60, actualDuration: seconds, playbackCompleted: true, ...extra })
   const upload = (events: object[]) => app.inject({ method: 'POST', url: '/api/device/proof-of-play', headers: { authorization: `Bearer ${token}` }, payload: { events } })
   const earnings = () => prisma.earningEntry.findMany({ where: { driverId }, orderBy: { type: 'asc' } })
   return { driverId, start, send, proof, upload, earnings }
