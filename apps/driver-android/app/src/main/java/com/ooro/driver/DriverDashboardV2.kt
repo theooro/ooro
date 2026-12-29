@@ -77,7 +77,6 @@ private fun DriverHomeTab(vm: DriverAppViewModel, modifier: Modifier) {
                 if (dashboard.error != null) TextButton(onClick = { vm.refreshDashboard() }) { Text("Retry") }
             }
         }
-        item { EmergencyCallCard() }
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp)) {
