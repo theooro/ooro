@@ -128,3 +128,22 @@ Pairing method, launch languages, field permissions, eligibility approval, billi
 - **Implemented:** backward-compatible unified management enrollment, per-screen technician provisioning and audited authorization, source-approved snapshot delivery and freshness, twelve-type Web/Admin configuration with atomic reviewed screen-group targeting, passenger support pages, resolution checks, explicit sponsor withdrawal, per-device OTA pause/windows, and interrupted-proof health reporting. Existing command journaling, acknowledgements, release approval, health gates, campaign authorization windows and proof reconciliation are retained.
 - **Provider boundary:** no live provider is configured or implied. Content needs source approval and valid timestamps; provider polling and reward/poll transactional rules need separately approved integrations. Source failure never triggers a provider request on the ad manifest path.
 - **Verification boundary:** protocol capability is not physical certification. rc.6 does not automatically consume bearer-based management enrollment or upload technician audits. Live staging connectivity, Coolify/Traefik/PostgreSQL/R2 configuration, live APK sync, physical QR scanning, signed OTA on physical hardware and final acceptance must be verified before field release. Production deployment remains prohibited before physical acceptance.
+
+## Pulse and Link continuation (disabled pilots)
+
+Pulse now has additive PostgreSQL schema, quality aggregation, authenticated device/duty-bound
+batch ingestion, independent consent, durable deduplication and receipts, summary APIs, retention
+and a gated admin dashboard. Native sampling, approved privacy wording, PostGIS-enabled acceptance
+and road trials remain open. Link has protocol primitives and a shared native durable outbox with
+backend receipt verification; BLE transport, backend relay authorization/ingestion, failover and
+physical acceptance remain open. Neither feature is approved for activation.
+
+Commercial policy: cancelled rides receive no completed-ride compensation. Separate cancellation
+compensation needs a separately approved policy. Valid advertisements before cancellation count
+as delivery; approved duty earnings survive cancellation. Existing incorrect earnings are retained
+and flagged for Finance reconciliation. No automatic correction or deletion is authorized.
+
+Credential exposure in deployed versions remains unverified pending release identity and retained
+log review. Trusted proxy configuration has source-level spoofing tests; deployed forwarding and
+network isolation still require operator evidence. GuardDuty, bundled OCR and Firebase integration
+remain incomplete. Pinned nonroot Docker sources have not yet passed image build/runtime acceptance.

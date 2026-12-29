@@ -450,3 +450,37 @@ unsupported by the agent; it never falls back to a root shell. The server's curr
 one-shot delivery and ten-minute expiry require integration review against Android's
 fifteen-minute periodic-work cadence; client receipts cannot recover a response lost
 before persistence.
+
+## Pulse pilot and Link continuation
+
+Pulse is a disabled pilot (`OORO_PULSE_ENABLED` must be explicitly true in the API and web).
+The API owns device-bound, duty-scoped ingestion, separate versioned consent, per-event receipts,
+transactional deduplication, quality summaries and retention. Consent wording remains draft and
+cannot be collected in production until approved. `/admin/pulse` shows descriptive summaries and
+coverage only to roles with `pulse:read`; it exposes no sample coordinates. No Pulse metric changes
+pay, eligibility, penalties or advertiser delivery. Native sampling and the PostGIS-enabled path
+still require acceptance; the migration's numeric-coordinate fallback is not spatial certification.
+
+Link protocol primitives use established library signing and sealed payloads. Shared native queue
+and receipt code lives in `packages/link-android`, included by both Android apps. No BLE transport
+or automatic failover is registered. Keep Link disabled until authorization, backend ingestion,
+revocation and the physical connectivity matrix pass. Peer receipt alone never proves backend
+acceptance. Legacy queued ride records with unknown owners are retained in quarantine; they must
+never inherit the next signed-in driver's identity.
+
+Cancelled rides cannot support ride compensation, including historical completed records with a
+cancellation event. Verification and release recheck cancellation evidence; valid ad delivery before
+cancellation remains independent. Duty-based earnings remain independent. Reaccrual never rewrites
+existing earnings: differences produce an audit flag for Finance. Rollback reconciliation also
+flags legacy held earnings without reversing them or creating replacement pay automatically.
+Run the read-only `apps/api/scripts/preflight-cancelled-earnings.sql` and duplicate-money preflight
+on an approved representative clone before migration. Existing applied migrations are immutable;
+legacy migration steps that change historical earning status require policy review before a fresh
+rollout. Synthetic preflight evidence does not establish that deployed historical data is clean.
+
+Container bases are pinned to inspected image digests and pnpm to the repository packageManager;
+runtimes use the node account. OS package repositories remain mutable. Image builds and writable
+volume ownership require validation before rollout. Trusted proxy configuration accepts explicit
+reviewed IP/CIDRs only, never universal ranges; the proxy must overwrite forwarded headers and
+network policy must prevent clients bypassing it. Deployment configuration and credential exposure
+remain operator verification gates; source tests alone cannot establish deployed safety.

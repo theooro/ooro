@@ -88,3 +88,14 @@ Team means engineering area, not a named person.
 | Local generated files | `.next`, `node_modules`, `test-results`, Gradle `build` folders | No |
 | Deployment secrets | Coolify secret store; local `.env` files | No |
 | Release artifacts and signing keys | Approved release storage | No |
+
+Pulse pilot: `apps/api/src/pulse-ingest.ts`, `pulse-routes.ts`, `domain/pulse*.ts`,
+`apps/api/prisma/migrations/20261231092000_pulse`; tests in `pulse.integration.test.ts`
+and `domain/pulse.test.ts`. The gated admin view is `components/admin/pulse-dashboard.tsx`
+at `app/admin/(protected)/pulse`, with browser coverage in `tests/screen-os/pulse-dashboard.spec.ts`.
+Link protocol: `apps/api/src/domain/link-protocol.ts`; shared native outbox and receipt
+verification: `packages/link-android`, included in both Android apps. Driver legacy queue
+quarantine is an additive Room migration in `data/DriverDatabase.kt`.
+Finance reconciliation inventories: `apps/api/scripts/preflight-money-workflow.sql` and
+`preflight-cancelled-earnings.sql`; immutable reaccrual and cancellation boundary regressions
+live beside their domain modules.
