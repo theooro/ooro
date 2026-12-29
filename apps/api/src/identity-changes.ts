@@ -11,7 +11,7 @@ import { sendDriverEmailOtp } from './domain/transactional-email.js'
 import { normalizeDriverEmail } from './domain/driver-auth.js'
 import { storedDriverPhones, supportedPhone } from './domain/phone-policy.js'
 import { clientIp } from './domain/client-ip.js'
-import { takeAll, takeToken } from './domain/rate-limit.js'
+import { codeBudgetShare, takeAll, takeToken } from './domain/rate-limit.js'
 import { holderInclude, proven, release, squats } from './domain/driver-identity.js'
 
 type Kind = 'phone' | 'email'
@@ -59,8 +59,9 @@ async function sendCode(channel: Kind, destination: string) {
 
 async function spendMessage(request: FastifyRequest, sms: boolean) {
   const ip = clientIp(request, config.internalProxyKey)
-  const limits: Array<[string, number]> = [...(ip ? [[`identity:ip:${ip}`, 20] as [string, number]] : []), [sms ? 'otp:budget' : 'email-otp:budget', config.otpDailyBudget]]
-  if (!await takeAll(prisma, limits.map(([key, limit]) => ({ key, limit, windowSeconds: 86_400, blockSeconds: 3600 })))) throw new ApiError('OTP_RATE_LIMIT', 'Please wait before requesting another code', 429)
+  const budget = sms ? 'otp' : 'email-otp'
+  const limits: Array<[string, number, number]> = [...(ip ? [[`identity:ip:${ip}`, 20, 86_400] as [string, number, number]] : []), ...codeBudgetShare(budget, ip, config.otpDailyBudget), [`${budget}:budget`, config.otpDailyBudget, 86_400]]
+  if (!await takeAll(prisma, limits.map(([key, limit, windowSeconds]) => ({ key, limit, windowSeconds, blockSeconds: 3600 })))) throw new ApiError('OTP_RATE_LIMIT', 'Please wait before requesting another code', 429)
 }
 
 /** Writes a new login contact, ends other sessions and records who changed it. */

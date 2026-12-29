@@ -15,6 +15,14 @@ function network(address: string) {
   return `${groups.slice(0, 4).map(group => parseInt(group, 16).toString(16)).join(':')}::/64`
 }
 
+/**
+ * The IPv6 /48 an address from `publicAddress` belongs to, or null for IPv4. One allocation holds
+ * 65,536 /64 networks, so anything shared by everyone needs a limit at this size too.
+ */
+export function allocation(address: string) {
+  return address.endsWith('::/64') ? `${address.split(':').slice(0, 3).join(':')}::/48` : null
+}
+
 export function publicAddress(value: unknown) {
   if (typeof value !== 'string') return null
   const address = value.trim().replace(/^::ffff:(?=\d+\.)/i, '').replace(/(?<=:)\/64$|(?<=:[0-9a-f]{1,4})\/64$/i, '')
@@ -37,4 +45,10 @@ function sameSecret(value: unknown, secret: string) {
 export function clientIp(request: { ip: string; headers: Record<string, unknown> }, internalKey: string) {
   if (sameSecret(request.headers['x-ooro-internal-key'], internalKey)) return publicAddress(request.headers['x-ooro-client-ip'])
   return publicAddress(request.ip)
+}
+
+/** What to tell the operator when a production API cannot tell its visitors apart. */
+export function proxyConfigurationProblem({ nodeEnv, trustedProxies, internalProxyKey }: { nodeEnv: string; trustedProxies: string[]; internalProxyKey: string }) {
+  if (nodeEnv !== 'production' || (trustedProxies.length && internalProxyKey)) return null
+  return 'MISCONFIGURED: OORO_TRUSTED_PROXIES or OORO_INTERNAL_PROXY_KEY is not set. Per-address limits are off, so one visitor can use up the sign-in, form and code limits everyone shares.'
 }

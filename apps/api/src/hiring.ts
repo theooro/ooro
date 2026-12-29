@@ -69,10 +69,10 @@ export function registerHiringRoutes(app: FastifyInstance, visitorIp: (request: 
     if (!parsed.success) throw new ApiError('VALIDATION_ERROR', parsed.error.issues.map((issue) => issue.message).join('; '), 422)
     const input = parsed.data
     const content = validateHiringResume(input.resumeBase64)
-    // Counted before the lookup, the malware scan and the storage write.
-    if (!await allowPublicRequest(prisma, 'careers', visitorIp(request))) throw new ApiError('RATE_LIMITED', 'Too many applications. Please try again later.', 429)
     const job = await prisma.hiringJob.findFirst({ where: { slug: input.jobSlug, status: 'PUBLISHED', publishedAt: { not: null, lte: new Date() } }, select: { id: true } })
     if (!job) throw notFound('This role is no longer accepting applications.')
+    // Only an application that could be accepted is counted, before the malware scan and the storage write.
+    if (!await allowPublicRequest(prisma, 'careers', visitorIp(request))) throw new ApiError('RATE_LIMITED', 'Too many applications. Please try again later.', 429)
     const scan = await documentScanner.scan(content)
     if (scan === 'INFECTED') throw new ApiError('RESUME_REJECTED', 'The uploaded resume did not pass the security scan.', 422)
     if (scan !== 'CLEAN') throw new ApiError('RESUME_SCAN_UNAVAILABLE', 'Resume security scanning is temporarily unavailable.', 503)

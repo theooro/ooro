@@ -79,7 +79,7 @@ import { registerDriverConsent } from './driver-consent.js'
 import { dutyUploadBody, storeDutyPoints } from './domain/duty-location-upload.js'
 import { keepPointsSince, onPhoneClock, phoneClockBeyondCorrection, lockDriver, missingConsents } from './domain/driver-consent.js'
 import { expired } from './domain/driver-activation.js'
-import { allowPublicRequest, loginAttempt, takeAll, takeToken } from './domain/rate-limit.js'
+import { allowPublicRequest, codeBudgetShare, loginAttempt, takeAll, takeToken } from './domain/rate-limit.js'
 import { retryAfterSeconds, uploadSlots } from './domain/upload-backpressure.js'
 import { redactUrl } from './domain/log-redaction.js'
 
@@ -508,7 +508,7 @@ app.get('/api/driver/auth/config', async (request, reply) => {
 
 async function takeEmailCode(email: string, ip: string | null) {
   if (!await takeToken(prisma, `email-otp:cooldown:${email}`, { limit: 1, windowSeconds: 30, blockSeconds: 30 })) return false
-  const limits: Array<[string, number, number]> = [...(ip ? [[`email-otp:ip:${ip}`, 100, 3600] as [string, number, number]] : []), [`email-otp:hour:${email}`, 5, 3600], ['email-otp:budget', config.otpDailyBudget, 86_400]]
+  const limits: Array<[string, number, number]> = [...(ip ? [[`email-otp:ip:${ip}`, 100, 3600] as [string, number, number]] : []), [`email-otp:hour:${email}`, 5, 3600], ...codeBudgetShare('email-otp', ip, config.otpDailyBudget), ['email-otp:budget', config.otpDailyBudget, 86_400]]
   return Boolean(await takeAll(prisma, limits.map(([key, limit, seconds]) => ({ key, limit, windowSeconds: seconds, blockSeconds: Math.min(seconds, 3600) }))))
 }
 
@@ -669,7 +669,7 @@ app.post('/api/auth/request-otp', async (request, reply) => {
   const phone = await otpPhone(bodyOf(request, z.object({ phone: z.string().min(7).max(20) })).phone)
   const ip = visitorIp(request)
   if (!await takeToken(prisma, `otp:cooldown:${phone}`, { limit: 1, windowSeconds: 30, blockSeconds: 30 })) throw new ApiError('OTP_RESEND_COOLDOWN', 'Please wait before requesting another code', 429)
-  const limits: Array<[string, number, number]> = [...(ip ? [[`otp:ip:${ip}`, 30, 3600] as [string, number, number]] : []), [`otp:hour:${phone}`, 5, 3600], [`otp:day:${phone}`, 10, 86_400], ['otp:budget', config.otpDailyBudget, 86_400]]
+  const limits: Array<[string, number, number]> = [...(ip ? [[`otp:ip:${ip}`, 30, 3600] as [string, number, number]] : []), [`otp:hour:${phone}`, 5, 3600], [`otp:day:${phone}`, 10, 86_400], ...codeBudgetShare('otp', ip, config.otpDailyBudget), ['otp:budget', config.otpDailyBudget, 86_400]]
   if (!await takeAll(prisma, limits.map(([key, limit, seconds]) => ({ key, limit, windowSeconds: seconds, blockSeconds: Math.min(seconds, 3600) })))) throw new ApiError('OTP_RATE_LIMIT', 'Please wait before requesting another code', 429)
   const stagingTestPhone = config.stagingOtpTestMode && phone === config.stagingOtpTestPhone
   const code = stagingTestPhone ? config.stagingOtpTestCode : config.nodeEnv !== 'production' && config.devMockOtpEnabled ? config.devMockOtp : String(randomInt(100000, 1000000))

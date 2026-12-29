@@ -1,6 +1,7 @@
 import cluster from 'node:cluster'
 import { app } from './app.js'
 import { config } from './config.js'
+import { proxyConfigurationProblem } from './domain/client-ip.js'
 import { deliverDuePartnerWebhooks } from './partner-runtime.js'
 import { ownerConfigProblem } from './domain/account-owner.js'
 import { prisma } from './prisma.js'
@@ -14,7 +15,8 @@ const background = !cluster.isWorker || process.env.OORO_BACKGROUND_WORKERS === 
 // and the dropped connections stall for seconds. The kernel still caps this at net.core.somaxconn.
 const address = await app.listen({ port: config.port, host: '0.0.0.0', backlog: 4096 })
 app.log.info(`OORO API listening at ${address}`)
-if (config.nodeEnv === 'production' && (!config.trustedProxies.length || !config.internalProxyKey)) app.log.warn('OORO_TRUSTED_PROXIES or OORO_INTERNAL_PROXY_KEY is not set: per-address sign-in limits are off.')
+const proxyProblem = proxyConfigurationProblem(config)
+if (proxyProblem) app.log.error(proxyProblem)
 // Logged rather than fatal, so a configuration slip cannot take the whole API down.
 void ownerConfigProblem(prisma)
   .then((problem) => { if (problem) app.log.error(problem) })
