@@ -2,13 +2,14 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { PrismaClient } from '@prisma/client'
+import { utcDatabaseUrl } from './domain/database-url.js'
 import { prisma } from './prisma.js'
 import { loginAttempt } from './domain/rate-limit.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
 
 test('the limit holds across API instances and concurrent requests', { skip: !enabled }, async () => {
-  const other = new PrismaClient()
+  const other = new PrismaClient({ datasourceUrl: utcDatabaseUrl(process.env.DATABASE_URL) })
   const email = `limit-${randomUUID()}@example.test`
   try {
     const results = await Promise.allSettled(Array.from({ length: 20 }, (_, index) => loginAttempt(index % 2 ? prisma : other, email, '203.0.113.20')))

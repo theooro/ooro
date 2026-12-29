@@ -2,12 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { PrismaClient } from '@prisma/client'
+import { utcDatabaseUrl } from './domain/database-url.js'
 import { listNotifications, markRead, sweepNotifications } from './domain/notifications.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true'
 
 test('alerts are raised once, separated by audience, updated, resolved and marked read per reader', { skip: !enabled }, async (t) => {
-  const db = new PrismaClient()
+  const db = new PrismaClient({ datasourceUrl: utcDatabaseUrl(process.env.DATABASE_URL) })
   const run = randomUUID().slice(0, 8)
   const now = new Date()
   const userId = randomUUID()
