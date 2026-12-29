@@ -17,19 +17,20 @@ class DriverSyncWorker(context: Context, params: WorkerParameters) : CoroutineWo
     override suspend fun doWork(): Result {
         val db = DriverDatabase.get(applicationContext)
         val session = SecureSessionStore(applicationContext)
-        if (session.get() == null) return Result.success()
+        val driverId = session.get()?.driverId ?: return Result.success()
         var retry = false
         // Each queue is handled on its own, so a failure in one cannot hold back the others.
         suspend fun queue(send: suspend () -> Unit) { runCatching { send() }.onFailure { retry = true } }
         runCatching {
-            val api = ApiProvider(object : com.ooro.driver.network.SecureTokenProvider { override fun token() = session.get()?.accessToken }).api
+            val api = ApiProvider(object : com.ooro.driver.network.SecureTokenProvider { // A sign-in by someone else during this run must not carry this driver's rows with it.
+                override fun token() = session.get()?.takeIf { it.driverId == driverId }?.accessToken }).api
             queue { if (!com.ooro.driver.PendingWithdrawals.flush(applicationContext, session.get()?.driverId, api)) retry = true }
-            queue { val events = db.rides().pendingEvents(50)
+            queue { val events = db.rides().pendingEvents(driverId, 50)
             if (events.isNotEmpty()) {
                 api.sendRideEvents(events.map { NormalizedRideEvent(eventId = it.eventId, provider = it.provider, eventType = runCatching { RideEventType.valueOf(it.type) }.getOrDefault(RideEventType.UNKNOWN), timestamp = Instant.parse(it.timestamp), confidence = it.confidence, sourcePackage = it.sourcePackage, evidence = runCatching { com.ooro.driver.domain.EventEvidence.valueOf(it.evidence) }.getOrDefault(com.ooro.driver.domain.EventEvidence.UNKNOWN), diagnosticCode = it.diagnosticCode) })
                 db.rides().markEventsSynced(events.map { it.eventId })
             } }
-            queue { val locations = db.locations().pending(50)
+            queue { val locations = db.locations().pending(driverId, 50)
             if (locations.isNotEmpty()) {
                 api.sendLocations(locations.map { LocationSample(it.id, it.rideId, Instant.parse(it.timestamp), it.latitude, it.longitude, it.accuracyMeters, it.speedMps, it.bearing) })
                 db.locations().markSynced(locations.map { it.id })
