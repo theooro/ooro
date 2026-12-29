@@ -77,3 +77,21 @@ test("the support queue reaches the API only for a same-origin write", async () 
   assert.equal((await GET(new Request("http://web.test/api/admin/support?kind=safety"))).status, 200);
   assert.deepEqual((upstream as Array<{ method: string; path: string; body: string }>).map(call => [call.method, call.path, call.body]), [["POST", "/api/admin/support/cases", "{\"status\":\"RESOLVED\"}"], ["GET", "/api/admin/support/cases", ""]]);
 });
+
+test("commercial settings, announcements and QR analytics check the role, not only the sign-in", async () => {
+  const agencies = (await import("../app/api/admin/agencies/route")).GET;
+  const forecast = (await import("../app/api/admin/forecast-settings/route")).GET;
+  const news = (await import("../app/api/admin/news/route")).GET;
+  const qr = (await import("../app/api/admin/campaigns/[id]/qr-analytics/route")).GET;
+  const campaign = { params: Promise.resolve({ id: "3f2b0d52-7c2a-4d7e-9a55-0f5b7a1f2c11" }) };
+  const seen: Record<string, boolean[]> = {};
+  for (const staff of ["SUPER_ADMIN", "ADMIN", "OPERATIONS", "SUPPORT", "FINANCE", "HR"]) {
+    await signIn(staff);
+    seen[staff] = [await allowed(agencies()), await allowed(forecast()), await allowed(news()), await allowed(qr(new Request("http://web.test/"), campaign))];
+  }
+  // agencies and forecast settings need admin:write, announcements admin:read, QR analytics campaign:read.
+  assert.deepEqual(seen, {
+    SUPER_ADMIN: [true, true, true, true], ADMIN: [true, true, true, true], OPERATIONS: [false, false, true, true],
+    SUPPORT: [false, false, true, true], FINANCE: [false, false, true, false], HR: [false, false, false, false],
+  });
+});

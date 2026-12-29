@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { PrismaClient } from '@prisma/client'
 import { utcDatabaseUrl } from './domain/database-url.js'
 import { prisma } from './prisma.js'
-import { loginAttempt } from './domain/rate-limit.js'
+import { allowPublicRequest, loginAttempt } from './domain/rate-limit.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
 
@@ -36,4 +36,15 @@ test('spraying many accounts from one address is stopped, without affecting othe
   await loginAttempt(prisma, `spray-last-${run}@example.test`, '198.51.100.2')
   // Without a trustworthy address there is no shared bucket to fill.
   for (let index = 0; index < 150; index++) await loginAttempt(prisma, `unknown-${index}-${run}@example.test`, null)
+})
+
+test('one IPv6 allocation cannot use up a public ceiling', { skip: !enabled }, async () => {
+  await prisma.adminLoginAttempt.deleteMany({ where: { key: { startsWith: 'public:' } } })
+  const block = randomUUID().slice(0, 4)
+  let allowed = 0
+  // 320 requests, each from its own /64 of one /48: more than the whole careers ceiling of 300.
+  for (let index = 0; index < 320; index++) if (await allowPublicRequest(prisma, 'careers', `2001:db8:${block}:${index.toString(16)}::/64`)) allowed += 1
+  assert.equal(allowed, 60)
+  assert.equal(await allowPublicRequest(prisma, 'careers', '2001:db8:ffff:1::/64'), true)
+  assert.equal(await allowPublicRequest(prisma, 'careers', '198.51.100.77'), true)
 })

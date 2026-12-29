@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { AdminAuthError, getAuthenticatedAdmin, requireAdminPermission } from "@/lib/auth/backend-session";
+import { AdminAuthError, requireAdminPermission } from "@/lib/auth/backend-session";
 import { webPrisma } from "@/lib/web-prisma";
 import { MIN_SELF_SERVE_BUDGET_RUPEES } from "@/lib/campaign-policy";
 const defaults = { averageRidesPerDay: 12, averagePassengersPerRide: 2, fallbackActiveAutoFactor: 0.6, minimumSelfServeBudget: MIN_SELF_SERVE_BUDGET_RUPEES, forecastTtlMinutes: 15, inventoryHoldMinutes: 15 };
 const fail = (e: unknown, message: string) => NextResponse.json({ error: { message: e instanceof AdminAuthError ? "Admin access required" : message } }, { status: e instanceof AdminAuthError ? e.status : 500 });
-export async function GET() { try { await getAuthenticatedAdmin(); return NextResponse.json({ data: await webPrisma.forecastSetting.findUnique({ where: { key: "DEFAULT" } }) ?? defaults }); } catch (e) { return fail(e, "Forecast settings unavailable"); } }
+export async function GET() { try { await requireAdminPermission("admin:write"); return NextResponse.json({ data: await webPrisma.forecastSetting.findUnique({ where: { key: "DEFAULT" } }) ?? defaults }); } catch (e) { return fail(e, "Forecast settings unavailable"); } }
 export async function PATCH(request: Request) {
   try {
     const actor = await requireAdminPermission("admin:write");

@@ -8,6 +8,7 @@ services:
       - clamav-updates   # outbound only, for definition updates; no port is published
     volumes:
       - clamav-database:/var/lib/clamav
+      - ./clamd.conf:/etc/clamav/clamd.conf:ro   # size limits and AlertExceedsMax
     expose:
       - "3310"
     healthcheck:

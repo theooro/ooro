@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { ApiError } from '../errors.js'
+import { allocation } from './client-ip.js'
 
 type Limit = { limit: number; windowSeconds: number; blockSeconds: number }
 
@@ -69,16 +70,28 @@ export async function loginAttempt(db: PrismaClient, account: string, ip: string
 /**
  * Ceilings per 15 minutes for endpoints anyone may call without signing in: far above real use, so
  * only floods reach them. `total` covers all addresses together and callers whose address is unknown.
+ * `perAllocation` covers one IPv6 /48, so that rotating its /64 networks cannot reach `total`.
  */
 const PUBLIC_LIMITS = {
-  waitlist: { perAddress: 20, total: 1000 },
-  careers: { perAddress: 20, total: 300 },
-  'campaign-order': { perAddress: 20, total: 500 },
-  geocode: { perAddress: 200, total: 2000 },
+  waitlist: { perAddress: 20, perAllocation: 100, total: 1000 },
+  careers: { perAddress: 20, perAllocation: 60, total: 300 },
+  'campaign-order': { perAddress: 20, perAllocation: 100, total: 500 },
+  geocode: { perAddress: 200, perAllocation: 600, total: 2000 },
 }
 
 export async function allowPublicRequest(db: PrismaClient, name: keyof typeof PUBLIC_LIMITS, ip: string | null) {
-  const { perAddress, total } = PUBLIC_LIMITS[name]
-  const limits = [...(ip ? [{ key: `public:${name}:ip:${ip}`, limit: perAddress, ...WINDOW }] : []), { key: `public:${name}:all`, limit: total, ...WINDOW }]
+  const { perAddress, perAllocation, total } = PUBLIC_LIMITS[name]
+  const net = ip && allocation(ip)
+  const limits = [
+    ...(ip ? [{ key: `public:${name}:ip:${ip}`, limit: perAddress, ...WINDOW }] : []),
+    ...(net ? [{ key: `public:${name}:net:${net}`, limit: perAllocation, ...WINDOW }] : []),
+    { key: `public:${name}:all`, limit: total, ...WINDOW },
+  ]
   return Boolean(await takeAll(db, limits))
+}
+
+/** One IPv6 /48's share of a daily code budget: a fifth. Empty for IPv4 and unknown addresses. */
+export function codeBudgetShare(budget: 'otp' | 'email-otp', ip: string | null, dailyBudget: number): Array<[string, number, number]> {
+  const net = ip && allocation(ip)
+  return net ? [[`${budget}:net:${net}`, Math.max(1, Math.floor(dailyBudget / 5)), 86_400]] : []
 }

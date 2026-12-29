@@ -1,12 +1,12 @@
-import { ClamAvScanner } from "@/apps/api/src/domain/clamav";
+import { acceptsUnscanned, ClamAvScanner } from "@/apps/api/src/domain/clamav";
 
 /**
  * Refuses a creative unless ClamAV calls it clean. The settings are the ones document uploads use:
- * without DOCUMENT_SCAN_MODE=remote only a non-production server accepts files unscanned.
+ * without DOCUMENT_SCAN_MODE=remote only NODE_ENV=development or test accepts files unscanned.
  */
 export async function requireCleanCreative(bytes: Buffer): Promise<void> {
   if (process.env.DOCUMENT_SCAN_MODE?.trim().toLowerCase() !== "remote") {
-    if (process.env.NODE_ENV === "production") throw new Error("CREATIVE_SCAN_UNAVAILABLE");
+    if (!acceptsUnscanned()) throw new Error("CREATIVE_SCAN_UNAVAILABLE");
     return;
   }
   const outcome = await new ClamAvScanner({

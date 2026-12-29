@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomInt, randomUUID } from 'node:crypto'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
 // The web server names the visitor with this key; it is read when the server is loaded.
 process.env.OORO_INTERNAL_PROXY_KEY = 'public-limit-test-key-at-least-32-characters'
+process.env.OTP_DAILY_BUDGET = '10'
+process.env.DOCUMENT_STORAGE_DIR = mkdtempSync(join(tmpdir(), 'ooro-limit-resumes-'))
 const { app } = await import('./server.js')
 const { prisma } = await import('./prisma.js')
 
@@ -25,10 +30,31 @@ test('one address cannot flood campaign requests, and others are unaffected', { 
   assert.equal((await post('/api/public/campaign-orders', address(), payload)).statusCode, 200)
 })
 
-test('one address cannot flood job applications', { skip: !enabled }, async () => {
-  const payload = { jobSlug: `missing-${randomUUID()}`, name: 'Test Applicant', email: 'limit@example.test', coverLetter: 'A synthetic cover letter for the limit test.', resumeBase64: Buffer.from('%PDF-1.4 synthetic').toString('base64') }
+test('one address cannot flood job applications, and a job that is gone costs nothing', { skip: !enabled }, async () => {
+  await prisma.adminLoginAttempt.deleteMany({ where: { key: { startsWith: 'public:careers:' } } })
+  const run = randomUUID(), author = randomUUID()
+  const job = await prisma.hiringJob.create({ data: { slug: `limit-${run}`, title: 'Synthetic role', location: 'Test', employmentType: 'Test', department: 'Test', summary: 'Synthetic', description: 'Synthetic', status: 'PUBLISHED', publishedAt: new Date(Date.now() - 1000), createdById: author, updatedById: author } })
+  const payload = { jobSlug: job.slug, name: 'Test Applicant', email: 'limit@example.test', coverLetter: 'A synthetic cover letter for the limit test.', resumeBase64: Buffer.from('%PDF-1.4 synthetic\n%%EOF').toString('base64') }
+  const send = async (ip: string, jobSlug = job.slug) => (await post('/api/public/careers/applications', ip, { ...payload, jobSlug })).statusCode
   const ip = address()
-  for (let index = 0; index < 20; index++) assert.equal((await post('/api/public/careers/applications', ip, payload)).statusCode, 404)
-  assert.equal((await post('/api/public/careers/applications', ip, payload)).statusCode, 429)
-  assert.equal((await post('/api/public/careers/applications', address(), payload)).statusCode, 404)
+  try {
+    for (let index = 0; index < 25; index++) assert.equal(await send(ip, `missing-${run}`), 404)
+    for (let index = 0; index < 20; index++) assert.equal(await send(ip), 201)
+    assert.equal(await send(ip), 429)
+    assert.equal(await send(address()), 201)
+  } finally {
+    await prisma.hiringApplication.deleteMany({ where: { jobId: job.id } })
+    await prisma.hiringJob.delete({ where: { id: job.id } })
+  }
+})
+
+test('one IPv6 allocation cannot use up the daily code budget', { skip: !enabled }, async () => {
+  await prisma.adminLoginAttempt.deleteMany({ where: { OR: [{ key: { startsWith: 'otp:' } }, { key: { startsWith: 'email-otp:' } }] } })
+  const block = randomInt(1, 0xffff).toString(16)
+  const request = async (ip: string) => (await post('/api/auth/request-otp', ip, { phone: `+919${randomInt(100_000_000, 999_999_999)}` })).statusCode
+  const results: number[] = []
+  for (let index = 0; index < 12; index++) results.push(await request(`2001:db8:${block}:${index.toString(16)}::1`))
+  // A fifth of the budget of 10, however many /64 networks the allocation rotates through.
+  assert.equal(results.filter(status => status === 200).length, 2, results.join())
+  assert.equal(await request(address()), 200)
 })

@@ -25,8 +25,9 @@ app.addHook('onRequest', async (request) => {
   request.log.info({ requestPath: request.raw.url?.split('?')[0] ?? request.url.split('?')[0] }, 'requestPath')
 })
 app.removeContentTypeParser('application/json')
+// The parser's own message quotes the body, which may hold a password or token, so it is dropped here.
 app.addContentTypeParser('application/json', { parseAs: 'string' }, (request, body, done) => {
-  try { (request as any).rawBody = body; done(null, JSON.parse(body as string)) } catch (error) { done(error as Error, undefined) }
+  try { (request as any).rawBody = body; done(null, JSON.parse(body as string)) } catch { done(new ApiError('INVALID_JSON', 'The request body is not valid JSON.', 400), undefined) }
 })
 app.addHook('preHandler', async (request) => {
   if ((request.routeOptions.url ?? request.url).startsWith('/api/admin/')) await requireRoles(request, adminRoles)

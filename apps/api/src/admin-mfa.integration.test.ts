@@ -234,6 +234,8 @@ const routine = [
   'POST /api/admin/orders/:orderNumber/create-campaign', 'POST /api/admin/screen-groups', 'POST /api/admin/v1/passenger',
   'POST /api/admin/hiring/jobs', 'PATCH /api/admin/hiring/jobs/:id', 'POST /api/admin/hiring/jobs/:id/:action', 'PATCH /api/hr/applications/:id',
   'POST /api/admin/partners/submissions/:submissionId/review', 'POST /api/admin/partners/submissions/:submissionId/link-campaign', 'POST /api/admin/partners/webhooks/deliver-due',
+  // Support, safety and roadside case handling: status, assignee and note only, audited. No money, access or device control.
+  'POST /api/admin/support/cases',
 ]
 const sensitive = [
   'POST /api/admin/finance/compensation/plans', 'POST /api/admin/finance/compensation/plans/:id/approve', 'POST /api/admin/finance/compensation/assignments', 'POST /api/admin/finance/accrue', 'POST /api/admin/finance/refunds/:id/:decision', 'POST /api/admin/finance/payments/:id/:decision', 'POST /api/admin/finance/compensation/assignments/:id/approve', 'POST /api/admin/finance/earnings', 'POST /api/admin/finance/campaigns/:campaignId/payment',

@@ -121,7 +121,8 @@ export function registerAssetRoutes(app: FastifyInstance) {
     const client = storage()
     const file = await client.send(new HeadObjectCommand({Bucket:bucket,Key:doc.key}))
     if (!file.ContentLength || file.ContentLength > 10_000_000 || file.ContentType !== doc.contentType) throw new ApiError('DOCUMENT_INVALID','Uploaded document is invalid',422)
-    const uploaded = await client.send(new GetObjectCommand({Bucket:bucket,Key:doc.key}))
+    // The upload URL can replace the object after the size check, so ask for no more than one byte past the limit.
+    const uploaded = await client.send(new GetObjectCommand({Bucket:bucket,Key:doc.key,Range:'bytes=0-10000000'}))
     const content = Buffer.from(await uploaded.Body!.transformToByteArray())
     if (!content.length || content.length > 10_000_000) throw new ApiError('DOCUMENT_INVALID','Uploaded document is invalid',422)
     const outcome = await documentScanner.scan(content)

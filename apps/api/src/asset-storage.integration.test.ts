@@ -22,9 +22,14 @@ test('R2-compatible asset routes authorize uploads, scope objects, validate file
   const originalSend = S3Client.prototype.send
   let head = { ContentLength: 1024, ContentType: 'application/pdf' }
   const calls: Array<{ name: string; key: string }> = []
-  S3Client.prototype.send = (async (command: { constructor: { name: string }; input: { Key: string } }) => {
+  // What the object holds when it is read, which need not be what HEAD saw, and how much each read took.
+  let swapped = 0
+  const served: number[] = []
+  S3Client.prototype.send = (async (command: { constructor: { name: string }; input: { Key: string; Range?: string } }) => {
     calls.push({ name: command.constructor.name, key: command.input.Key })
-    return { ...head, Body: { transformToByteArray: async () => new Uint8Array(head.ContentLength) } }
+    const last = /^bytes=0-(\d+)$/.exec(command.input.Range ?? '')?.[1]
+    const length = Math.min(swapped || head.ContentLength, last ? Number(last) + 1 : Infinity)
+    return { ...head, Body: { transformToByteArray: async () => { served.push(length); return new Uint8Array(length) } } }
   }) as unknown as typeof S3Client.prototype.send
   const suffix = randomUUID(), user = await prisma.user.create({ data: { phone: `r2-test-${suffix}`, role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
   const asset = await prisma.companyAsset.create({ data: { assetCode: `R2-${suffix.slice(0, 8).toUpperCase()}`, title: 'Synthetic R2 test asset' } })
@@ -58,6 +63,12 @@ test('R2-compatible asset routes authorize uploads, scope objects, validate file
   head = { ContentLength: 10_000_001, ContentType: 'application/pdf' }
   assert.equal((await complete(upload.key)).statusCode, 422)
   head = { ContentLength: 1024, ContentType: 'application/pdf' }
+
+  // Swapped for a huge object after the size check: only just past the limit is ever read.
+  swapped = 50_000_000
+  assert.equal((await complete(upload.key)).statusCode, 422)
+  assert.deepEqual(served, [10_000_001])
+  swapped = 0
 
   // Nothing is recorded or downloadable until the scanner calls the bytes clean.
   const recorded = () => prisma.assetDocument.count({ where: { assetId: asset.id } })
