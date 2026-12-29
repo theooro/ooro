@@ -136,3 +136,16 @@ test('a ride the earlier rule completed despite its cancellation is not accrued 
   await prisma.$transaction(tx => accrueRide(tx, rideId))
   assert.deepEqual(await fixture.earnings(), [])
 })
+
+test('another driver reusing an event id is told so, not that it was already received', { skip: !enabled }, async () => {
+  const first = await rideFixture(), second = await rideFixture()
+  const eventId = randomUUID()
+  assert.equal((await first.send('RIDE_ACCEPTED', eventId)).json().data[0].state, 'RIDE_ACCEPTED')
+  assert.equal((await first.send('RIDE_ACCEPTED', eventId)).json().data[0].duplicate, true)
+  const reply = await second.send('RIDE_ACCEPTED', eventId)
+  assert.equal(reply.statusCode, 200, reply.body)
+  assert.equal(reply.json().data[0].duplicate, undefined)
+  assert.equal(reply.json().data[0].rejected?.code, 'EVENT_ID_CONFLICT')
+  assert.equal(await prisma.ride.count({ where: { driverId: second.driverId } }), 0)
+  assert.equal((await prisma.mobilityEvent.findUniqueOrThrow({ where: { eventId } })).driverId, first.driverId)
+})
