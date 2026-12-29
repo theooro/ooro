@@ -19,12 +19,12 @@ export function canWriteDeviceOs(role: string | null | undefined) {
   return role !== undefined && role !== null && deviceOsWriteRoles.includes(role)
 }
 
-export type AdminPermission = 'admin:read' | 'admin:write' | 'admin-users:manage' | 'campaign:read' | 'campaign:create' | 'campaign:update' | 'campaign:approve' | 'campaign:schedule' | 'creative:write' | 'device:read' | 'device:write' | 'driver:read' | 'ride:read' | 'verification:read' | 'fraud:read' | 'operations:write' | 'finance:read' | 'support:read' | 'support:write'
+export type AdminPermission = 'admin:read' | 'admin:write' | 'admin-users:manage' | 'campaign:read' | 'campaign:create' | 'campaign:update' | 'campaign:approve' | 'campaign:schedule' | 'creative:write' | 'device:read' | 'device:write' | 'driver:read' | 'ride:read' | 'verification:read' | 'fraud:read' | 'operations:write' | 'finance:read' | 'support:read' | 'support:write' | 'pulse:read'
 
 export const adminPermissions: Record<string, readonly AdminPermission[]> = {
-  SUPER_ADMIN: ['admin-users:manage','admin:read','admin:write','campaign:read','campaign:create','campaign:update','campaign:approve','campaign:schedule','creative:write','device:read','device:write','driver:read','ride:read','verification:read','fraud:read','operations:write','finance:read','support:read','support:write'],
-  ADMIN: ['admin:read','admin:write','campaign:read','campaign:create','campaign:update','campaign:approve','campaign:schedule','creative:write','device:read','device:write','driver:read','ride:read','verification:read','fraud:read','operations:write','finance:read','support:read','support:write'],
-  OPERATIONS: ['admin:read','campaign:read','campaign:create','campaign:update','campaign:schedule','device:read','device:write','driver:read','ride:read','verification:read','fraud:read','operations:write','support:read','support:write'],
+  SUPER_ADMIN: ['admin-users:manage','admin:read','admin:write','campaign:read','campaign:create','campaign:update','campaign:approve','campaign:schedule','creative:write','device:read','device:write','driver:read','ride:read','verification:read','fraud:read','operations:write','finance:read','support:read','support:write','pulse:read'],
+  ADMIN: ['admin:read','admin:write','campaign:read','campaign:create','campaign:update','campaign:approve','campaign:schedule','creative:write','device:read','device:write','driver:read','ride:read','verification:read','fraud:read','operations:write','finance:read','support:read','support:write','pulse:read'],
+  OPERATIONS: ['admin:read','campaign:read','campaign:create','campaign:update','campaign:schedule','device:read','device:write','driver:read','ride:read','verification:read','fraud:read','operations:write','support:read','support:write','pulse:read'],
   FINANCE: ['admin:read','finance:read'],
   SUPPORT: ['admin:read','support:read','support:write','campaign:read'],
 }

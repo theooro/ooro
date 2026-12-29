@@ -57,6 +57,8 @@ export type PulsePoint = {
 /** Server times. `excluded` is time the driver was on another assignment. */
 export type PulseWindow = { start: Date; end: Date | null; excluded: Array<[Date, Date]> }
 
+type Manoeuvre = { end: PulsePoint; change: -1 | 0 | 1; turning: boolean }
+
 const EARTH_METERS = 6_371_008.8
 function metersBetween(a: PulsePoint, b: PulsePoint) {
   const rad = Math.PI / 180
@@ -76,15 +78,19 @@ function percentile(segments: Array<{ speed: number; seconds: number }>, share: 
 }
 
 export function aggregatePulse(points: PulsePoint[], window: PulseWindow, config: PulseConfig) {
-  const usable = points.filter(point => point.accuracyM <= config.maxAccuracyMeters)
-    // Best fix first among any that claim the same instant, so arrival order never matters.
-    .sort((a, b) => +a.observedAt - +b.observedAt || a.accuracyM - b.accuracyM || a.eventId.localeCompare(b.eventId))
-    .filter((point, i, all) => !i || +point.observedAt !== +all[i - 1]!.observedAt)
   const serverMs = (point: PulsePoint) => +point.observedAt + point.clockOffsetMs
+  const valid = (point: PulsePoint) => Number.isFinite(serverMs(point)) && Number.isFinite(point.latitude) && Math.abs(point.latitude) <= 90
+    && Number.isFinite(point.longitude) && Math.abs(point.longitude) <= 180 && Number.isFinite(point.accuracyM) && point.accuracyM >= 0
+  const usable = points.filter(point => valid(point) && point.accuracyM <= config.maxAccuracyMeters
+    && serverMs(point) >= +window.start && (!window.end || serverMs(point) <= +window.end))
+    // Best fix first among any that claim the same instant, so arrival order never matters.
+    .sort((a, b) => serverMs(a) - serverMs(b) || a.accuracyM - b.accuracyM || a.eventId.localeCompare(b.eventId))
+    .filter((point, i, all) => !i || serverMs(point) !== serverMs(all[i - 1]!))
   const reported = (point: PulsePoint) => point.speedMps !== null && point.speedAccuracyMps !== null
-    && point.speedAccuracyMps <= config.maxSpeedAccuracyMps && point.speedMps <= config.maxSpeedMps ? point.speedMps : null
+    && point.speedAccuracyMps >= 0 && point.speedAccuracyMps <= config.maxSpeedAccuracyMps && point.speedMps >= 0 && point.speedMps <= config.maxSpeedMps ? point.speedMps : null
 
   const flags = new Set<string>()
+  if (points.some(point => !valid(point))) flags.add('INVALID_SAMPLES')
   if (points.some(point => point.accuracyM > config.maxAccuracyMeters)) flags.add('LOW_ACCURACY_SAMPLES')
   if (usable.length && usable.every(point => reported(point) === null)) flags.add('NO_REPORTED_SPEED')
 
@@ -92,10 +98,10 @@ export function aggregatePulse(points: PulsePoint[], window: PulseWindow, config
   const speeds: Array<{ speed: number; seconds: number }> = []
   const counts = { accelerations: 0, brakings: 0, turns: 0 }
   // What the previous pair was doing, so a manoeuvre lasting several samples counts once.
-  let last: { end: PulsePoint; change: -1 | 0 | 1; turning: boolean } | null = null
+  let last = null as Manoeuvre | null
   for (let i = 1; i < usable.length; i++) {
     const a = usable[i - 1]!, b = usable[i]!
-    const seconds = (+b.observedAt - +a.observedAt) / 1000
+    const seconds = (serverMs(b) - serverMs(a)) / 1000
     if (window.excluded.some(([from, to]) => serverMs(a) < +to && serverMs(b) > +from)) continue
     if (seconds > config.maxGapSeconds) { flags.add('GAPS'); continue }
     let meters = metersBetween(a, b)
@@ -108,7 +114,7 @@ export function aggregatePulse(points: PulsePoint[], window: PulseWindow, config
     speeds.push({ speed: known ? (from + to) / 2 : meters / seconds, seconds })
     if (!config.eventIndicators || !known || seconds > config.maxEventIntervalSeconds) continue
     eventSeconds += seconds
-    const previous: typeof last = last?.end === a ? last : null
+    const previous: Manoeuvre | null = last?.end === a ? last : null
     const rate = (to - from) / seconds
     const change = rate >= config.accelerationMps2 ? 1 : rate <= -config.brakingMps2 ? -1 : 0
     if (change && previous?.change !== change) counts[change === 1 ? 'accelerations' : 'brakings']++
@@ -123,7 +129,12 @@ export function aggregatePulse(points: PulsePoint[], window: PulseWindow, config
 
   const windowStart = +window.start
   const windowEnd = window.end ? +window.end : Math.max(windowStart, ...usable.map(serverMs))
-  const elsewhere = window.excluded.reduce((sum, [from, to]) => sum + Math.max(0, Math.min(+to, windowEnd) - Math.max(+from, windowStart)), 0)
+  // Merge overlapping exclusion windows so reassignment cannot subtract the same time twice.
+  const excluded = window.excluded.map(([from, to]) => [Math.max(+from, windowStart), Math.min(+to, windowEnd)])
+    .filter(([from, to]) => Number.isFinite(from) && Number.isFinite(to) && to! > from!)
+    .sort((a, b) => a[0]! - b[0]!)
+  let elsewhere = 0, through = windowStart
+  for (const [from, to] of excluded) { elsewhere += Math.max(0, to! - Math.max(from!, through)); through = Math.max(through, to!) }
   const duration = Math.max(0, (windowEnd - windowStart - elsewhere) / 1000)
   const coverage = duration ? Math.min(1, covered / duration) : 0
   const confidence = !covered || coverage < config.insufficientCoverage ? 'INSUFFICIENT' : coverage < config.okCoverage ? 'LOW' : 'OK'

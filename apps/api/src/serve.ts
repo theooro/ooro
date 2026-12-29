@@ -8,6 +8,7 @@ import { ownerConfigProblem } from './domain/account-owner.js'
 import { prisma } from './prisma.js'
 import { runPublishJobs } from './domain/campaign-publish-job.js'
 import { sweepNotifications } from './domain/notifications.js'
+import { startPulseWorkers } from './pulse-routes.js'
 
 // With several processes only one of them runs the timers below.
 const background = !cluster.isWorker || process.env.OORO_BACKGROUND_WORKERS === '1'
@@ -50,7 +51,10 @@ const notificationTimer = setInterval(() => {
 }, 60_000)
 notificationTimer.unref()
 
+const stopPulse = startPulseWorkers(() => background, error => app.log.error({ err: error }, 'Pulse worker failed'))
+
 const shutdown = async () => {
+  stopPulse()
   clearInterval(notificationTimer)
   clearInterval(publishTimer)
   clearInterval(partnerOutboxTimer)

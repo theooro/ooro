@@ -115,3 +115,24 @@ test('disabled unless switched on, and thresholds are configuration', () => {
   assert.equal(pulseConfig({ OORO_PULSE_MAX_GAP_SECONDS: '-1' }).maxGapSeconds, 35)
   assert.equal(pulseConfig({ OORO_PULSE_SAMPLE_RETENTION_DAYS: 'abc' }).sampleRetentionDays, 30)
 })
+
+
+test('corrected server time orders fixes, deduplicates instants and bounds coverage to the assignment', () => {
+  const points = [point(100, 1, { clockOffsetMs: -90_000 }), point(0, 0), point(20, 2), point(200, 20)]
+  const result = aggregatePulse(points, window(20), config)
+  near(result.distanceMeters, 2 * STEP)
+  assert.equal(result.coveredSeconds, 20)
+  assert.equal(result.usableCount, 3)
+  assert.equal(result.coverage, 1)
+  const duplicate = aggregatePulse([point(0, 0), point(100, 1, { clockOffsetMs: -100_000, accuracyM: 100 }), point(10, 1)], window(10), config)
+  assert.equal(duplicate.coveredSeconds, 10)
+})
+
+test('overlapping assignment exclusions subtract their union and invalid fixes stay unknown', () => {
+  const result = aggregatePulse([point(0, 0), point(10, 1), point(20, 2), point(50, 5), point(60, 6)], window(60, [[at(20), at(40)], [at(30), at(50)]]), config)
+  assert.equal(result.durationSeconds, 30)
+  assert.equal(result.coveredSeconds, 30)
+  const invalid = aggregatePulse([point(0, 0, { latitude: NaN }), point(10, 1, { accuracyM: -1 })], window(10), config)
+  assert.equal(invalid.distanceMeters, null)
+  assert.ok(invalid.flags.includes('INVALID_SAMPLES'))
+})
