@@ -200,6 +200,7 @@ Names are in `.env.example` and `apps/api/.env.example`. Secrets go in Coolify's
 | Web | `OORO_BACKEND_API_URL`, `OORO_SESSION_SECRET` (32+ characters), `DATABASE_URL` |
 | Creative media (web) | `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `PUBLIC_ASSET_BASE_URL` |
 | Private documents | `DOCUMENT_STORAGE_*`, `DOCUMENT_SCAN_MODE`, `DOCUMENT_SCANNER_HOST`, `DOCUMENT_SCANNER_PORT` |
+| Creative scanning (web) | `DOCUMENT_SCAN_MODE=remote`, `DOCUMENT_SCANNER_HOST`, `DOCUMENT_SCANNER_PORT`; optional `DOCUMENT_SCANNER_TIMEOUT_MS` (default 60000), `DOCUMENT_SCANNER_RETRIES` |
 | DeviceOS | `DEVICEOS_STORAGE_MODE=s3`, `DEVICEOS_S3_*`, `DEVICEOS_DOWNLOAD_BASE_URL`, `DEVICEOS_AAPT2_PATH`, `DEVICEOS_APKSIGNER_PATH`, `DEVICEOS_ROTATION_APPROVED_CERT_SHA256` (only once a new signer is approved) |
 | Payments | `RAZORPAY_MODE`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` |
 | Live layout assignment (API) | `OORO_LIVE_LAYOUTS_ENABLED=true` |
@@ -212,6 +213,14 @@ Live Standard V3 assignment needs a Super Admin, a published revision and a scre
 `GET /api/admin/creative-storage/status` reports whether R2 settings are present. It does not contact R2. **Live R2 access and on-device playback are unverified.**
 
 Document malware scanning uses a private ClamAV (`ops/staging-clamav/docker-compose.yml`): same private network, no published port, pinned image. Test with a synthetic PDF and EICAR only; an outage must block uploads.
+
+Creative uploads (web) and company-asset documents (API) are scanned by the same ClamAV before they are stored, and refused if it cannot answer. A deployment must:
+
+- Give the **web** service the scanner settings above and put it on the ClamAV private network. Without them, production creative uploads answer 503.
+- Set ClamAV's `StreamMaxLength`, `MaxFileSize` and `MaxScanSize` to at least `100M` (the creative limit) and `AlertExceedsMax yes`, so a large file is never passed unexamined. The compose file does not set these. Then upload a 100 MB video on staging.
+- Allow the API's asset storage credentials to get, put and delete objects. A scanned asset document is copied to `asset-documents-reviewed/`, which no upload URL can overwrite.
+
+Files stored before this release were not scanned.
 
 ## Required checks
 

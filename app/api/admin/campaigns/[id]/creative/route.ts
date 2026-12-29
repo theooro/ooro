@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { requireAdminPermission, AdminAuthError } from "@/lib/auth/backend-session";
 import { webPrisma } from "@/lib/web-prisma";
 import { storeCreative } from "@/lib/creative-storage";
+import { requireCleanCreative } from "@/lib/creative-scan";
 import { safeDestination } from "@/apps/api/src/domain/qr-destination";
 
 const allowed = new Set(["image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"]);
@@ -62,6 +63,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (!qrTargetUrl && typeof campaignOffer.ctaUrl === "string") qrTargetUrl = campaignOffer.ctaUrl.trim() || undefined;
     if (!qrLabel && typeof campaignOffer.ctaLabel === "string") qrLabel = campaignOffer.ctaLabel;
     if (!qrEnabled && qrTargetUrl) qrEnabled = true;
+    // Video is scanned as uploaded too, before the transcoder reads it.
+    if (mimeType.startsWith("video/")) await requireCleanCreative(bytes);
     const playbackMedia = await prepareCreativeForPlayback(bytes, fileName, mimeType);
     fileName = playbackMedia.fileName; mimeType = playbackMedia.mimeType; bytes = playbackMedia.bytes;
     width = playbackMedia.width; height = playbackMedia.height;
@@ -81,6 +84,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   } catch (error) {
     const requestId = randomUUID();
     const failure = error instanceof Error ? error.message : "UNKNOWN";
+    if (failure === "CREATIVE_INFECTED" || failure === "CREATIVE_SCAN_UNAVAILABLE") {
+      console.error("[admin/creative-upload]", { requestId, code: failure });
+      const message = failure === "CREATIVE_INFECTED" ? "The file failed the malware scan and was not saved." : "The malware scanner is not available, so nothing was saved. Check the web service's DOCUMENT_SCAN_MODE and DOCUMENT_SCANNER_HOST settings and that ClamAV is running.";
+      return NextResponse.json({ error: { code: failure, message }, requestId }, { status: failure === "CREATIVE_INFECTED" ? 422 : 503, headers: { "x-request-id": requestId, "cache-control": "no-store" } });
+    }
     const r2Code = /^R2_UPLOAD_FAILED_([A-Za-z0-9_]{1,48})$/.exec(failure)?.[1];
     const probeFailed = failure === "CREATIVE_PROBE_FAILED" || failure === "CREATIVE_TRANSCODE_FAILED" || failure === "CREATIVE_NORMALIZED_SIZE_INVALID";
     const probeUnavailable = failure === "CREATIVE_PROBE_UNAVAILABLE" || failure === "CREATIVE_TRANSCODER_UNAVAILABLE";

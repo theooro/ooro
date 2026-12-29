@@ -76,6 +76,7 @@ jobs:
           PGPASSWORD=postgres psql -h 127.0.0.1 -p 55432 -U postgres -d ooro_test -c 'CREATE SCHEMA IF NOT EXISTS p0_ci'
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_test?schema=p0_ci" pnpm --filter @ooro/api exec prisma migrate deploy
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_test?schema=p0_ci" OORO_LIVE_LAYOUT_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/live-layout.integration.test.ts
+          TSX_TSCONFIG_PATH=../../tsconfig.json pnpm --filter @ooro/api exec node --test --import tsx ../../lib/creative-scan.test.ts
           OORO_SUPPORT_CASE_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/support-cases.integration.test.ts
           DOCUMENT_STORAGE_DIR="$RUNNER_TEMP/documents" OORO_HIRING_INTEGRATION_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/hiring.integration.test.ts
       - name: Last active Super Admin backstop

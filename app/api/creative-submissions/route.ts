@@ -3,6 +3,7 @@ import { prepareCreativeForPlayback } from "@/lib/creative-playback";
 import { currentCreativeSubmissionAccess } from "@/lib/creative-submission-access";
 import { pendingCreativeSubmissionState } from "@/apps/api/src/domain/creative-submission";
 import { storeCreative } from "@/lib/creative-storage";
+import { requireCleanCreative } from "@/lib/creative-scan";
 import { hasExpectedCreativeSignature } from "@/lib/creative-validation";
 import { validateCreativeUploadInput } from "@/lib/creative-upload-policy";
 import { webPrisma } from "@/lib/web-prisma";
@@ -27,6 +28,8 @@ export async function POST(request: Request) {
   try {
     const bytes = Buffer.from(await file.arrayBuffer());
     if (!hasExpectedCreativeSignature(bytes, file.type)) return NextResponse.json({ error: { code: "CREATIVE_CONTENT_TYPE_MISMATCH", message: "The file contents do not match the selected image or video type." } }, { status: 422 });
+    // Video is scanned as uploaded too, before the transcoder reads it.
+    if (file.type.startsWith("video/")) await requireCleanCreative(bytes);
     const media = await prepareCreativeForPlayback(bytes, fileName, file.type);
     if ((media.durationSeconds ?? 0) > 45) return NextResponse.json({ error: { code: "CREATIVE_VIDEO_TOO_LONG", message: "Video duration cannot exceed the 45-second campaign limit." } }, { status: 422 });
     const stored = await storeCreative(media.bytes, media.fileName, media.mimeType);
@@ -64,6 +67,8 @@ export async function POST(request: Request) {
     } }, { status: 201, headers: { "cache-control": "no-store" } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "CREATIVE_UPLOAD_FAILURE";
+    if (message === "CREATIVE_INFECTED") return NextResponse.json({ error: { code: message, message: "The file failed the malware scan and was not saved." } }, { status: 422, headers: { "cache-control": "no-store" } });
+    if (message === "CREATIVE_SCAN_UNAVAILABLE") return NextResponse.json({ error: { code: message, message: "Files cannot be security-checked right now, so nothing was saved. Please try again later." } }, { status: 503, headers: { "cache-control": "no-store" } });
     const status = message === "CREATIVE_PROBE_FAILED" || message === "CREATIVE_TRANSCODE_FAILED" || message === "CREATIVE_NORMALIZED_SIZE_INVALID" || message === "CREATIVE_CONTENT_TYPE_MISMATCH" ? 422 : 503;
     const code = message === "CREATIVE_PROBE_UNAVAILABLE" || message === "CREATIVE_TRANSCODER_UNAVAILABLE" ? "MEDIA_PROCESSING_UNAVAILABLE" : message === "OBJECT_STORAGE_NOT_CONFIGURED" ? "STORAGE_NOT_CONFIGURED" : /^R2_UPLOAD_FAILED_/.test(message) ? "MEDIA_STORAGE_UNAVAILABLE" : message === "CREATIVE_PROBE_FAILED" || message === "CREATIVE_TRANSCODE_FAILED" || message === "CREATIVE_NORMALIZED_SIZE_INVALID" ? "CREATIVE_MEDIA_INVALID" : "CREATIVE_SUBMISSION_UNAVAILABLE";
     const safeMessage = code === "STORAGE_NOT_CONFIGURED" ? "Creative uploads are temporarily unavailable. Please contact OORO support." : code === "MEDIA_PROCESSING_UNAVAILABLE" ? "Video processing is temporarily unavailable. Please try again later." : code === "CREATIVE_MEDIA_INVALID" ? "The selected file could not be read as valid media." : "Creative could not be submitted. Please retry.";
