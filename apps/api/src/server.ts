@@ -52,7 +52,7 @@ import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay, 
 import { completeMfaChallenge, mfaFreshMillis, resetAdminMfa, startMfaChallenge, stepUpMfa, unlockEnrollment } from './domain/admin-mfa.js'
 import { canAdmin, adminRoles, isAdminRole, requiresMfa, deviceOsDeploymentRoles, deviceOsReleaseRoles, deviceOsWriteRoles } from './domain/admin-auth.js'
 import { asDeviceOsJson } from './domain/deviceos-http.js'
-import { assertApprovedScreenPlayerRelease, assertHttpsDownloadUrl, assertSigningCertificateContinuity, decodeApkBase64, inspectApk } from './domain/apk-release.js'
+import { assertApprovedScreenPlayerRelease, assertHttpsDownloadUrl, assertSigningCertificateContinuity, decodeApkBase64, inspectApk, inspectSigningLineage } from './domain/apk-release.js'
 import { deviceOsStorage, parseDeviceOsRange, sliceDeviceOsContent, verifyLocalDownloadSignature } from './domain/deviceos-storage.js'
 import { campaignHealthGate, createDeviceOsCampaign, deploymentTargetingModes, isWithinMaintenanceWindow, pauseDeviceOsCampaign, resumeDeviceOsCampaign } from './domain/deviceos-deployment.js'
 import { hasDeviceOwnerInstallCapability, installerCapabilityFingerprint, isHealthyInstallationReportValid, isManagedDeviceReleaseCompatible, isInstallerCapabilityVerified, mergeReportedDeviceCapabilities, retryDelayMs, validateDeviceOsEventTransition } from './domain/deviceos.js'
@@ -1510,7 +1510,8 @@ app.post('/api/admin/deviceos/applications/:applicationId/releases', { bodyLimit
   const duplicate = await prisma.applicationRelease.findFirst({ where: { applicationId, versionCode: metadata.versionCode, sha256: metadata.sha256 } })
   if (duplicate) return ok(request, { duplicate: true, release: asDeviceOsJson(duplicate) }, reply)
   const previousRelease = await prisma.applicationRelease.findFirst({ where: { applicationId }, orderBy: { createdAt: 'desc' }, select: { certificateSha256: true } })
-  assertSigningCertificateContinuity(previousRelease?.certificateSha256, metadata.certificateSha256)
+  const rotating = Boolean(previousRelease && previousRelease.certificateSha256.toLowerCase() !== metadata.certificateSha256)
+  assertSigningCertificateContinuity(previousRelease?.certificateSha256, metadata.certificateSha256, { lineage: rotating ? await inspectSigningLineage(content) : [], approved: config.deviceOsRotationCertificates })
   const storageKey = `deviceos/${applicationId}/${metadata.versionCode.toString()}-${metadata.sha256}.apk`
   try { await deviceOsStorage().put(storageKey, content) } catch (error) { throw new ApiError('APK_STORAGE_UNAVAILABLE', error instanceof Error && error.message === 'DEVICEOS_S3_NOT_CONFIGURED' ? 'Private DeviceOS storage is not configured' : 'APK could not be stored', 503) }
   let releaseCreated = false

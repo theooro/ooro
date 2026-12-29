@@ -53,3 +53,18 @@ test('APK SDK metadata accepts aapt and aapt2 without confusing target SDK', () 
   assert.throws(() => parseApkSdkLevels("targetSdkVersion:'35'\n"))
   assert.throws(() => parseApkSdkLevels("minSdkVersion:'oops'\ntargetSdkVersion:'35'\n"))
 })
+
+test('a certificate rotation needs an approved new certificate and a lineage from the previous one', () => {
+  const fleet = 'ab'.repeat(32), production = 'cd'.repeat(32), other = 'ef'.repeat(32)
+  const refused = hasCode('APK_SIGNING_CERTIFICATE_CHANGED')
+  assert.doesNotThrow(() => assertSigningCertificateContinuity(fleet, production, { lineage: [fleet, production], approved: [production] }))
+  // Nothing configured: a lineage alone never authorises a new key.
+  assert.throws(() => assertSigningCertificateContinuity(fleet, production, { lineage: [fleet, production], approved: [] }), refused)
+  // An approved certificate without proof of rotation from the fleet key.
+  assert.throws(() => assertSigningCertificateContinuity(fleet, production, { lineage: [], approved: [production] }), refused)
+  assert.throws(() => assertSigningCertificateContinuity(fleet, production, { lineage: [other, production], approved: [production] }), refused)
+  // The same fleet key rotating to some other key, such as a developer's debug key.
+  assert.throws(() => assertSigningCertificateContinuity(fleet, other, { lineage: [fleet, other], approved: [production] }), refused)
+  // Going back to the old key after rotating.
+  assert.throws(() => assertSigningCertificateContinuity(production, fleet, { lineage: [], approved: [production] }), refused)
+})

@@ -21,8 +21,28 @@ export type ApkMetadata = {
   label?: string
 }
 
-export function assertSigningCertificateContinuity(previousCertificateSha256: string | null | undefined, nextCertificateSha256: string): void {
-  if (previousCertificateSha256 && previousCertificateSha256.toLowerCase() !== nextCertificateSha256.toLowerCase()) throw new ApiError('APK_SIGNING_CERTIFICATE_CHANGED', 'APK signing certificate differs from the application release lineage', 422)
+/**
+ * A release keeps its application's certificate. The one exception is a planned key rotation: the new
+ * certificate is configured as approved and the APK proves that the previous certificate signed it over.
+ */
+export function assertSigningCertificateContinuity(previousCertificateSha256: string | null | undefined, nextCertificateSha256: string, rotation: { lineage: string[]; approved: string[] } = { lineage: [], approved: [] }): void {
+  if (!previousCertificateSha256) return
+  const previous = previousCertificateSha256.toLowerCase(), next = nextCertificateSha256.toLowerCase()
+  if (previous === next) return
+  const lineage = rotation.lineage.map(value => value.toLowerCase())
+  const rotated = rotation.approved.some(value => value.toLowerCase() === next) && lineage.includes(previous) && lineage.at(-1) === next
+  if (!rotated) throw new ApiError('APK_SIGNING_CERTIFICATE_CHANGED', 'APK signing certificate differs from the application release lineage', 422)
+}
+
+/** Certificates of the APK's v3 rotation lineage, oldest first; empty for an APK that was never rotated. */
+export async function inspectSigningLineage(content: Buffer): Promise<string[]> {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'ooro-deviceos-'))
+  const file = path.join(tempDir, `${randomUUID()}.apk`)
+  try {
+    await writeFile(file, content, { flag: 'wx', mode: 0o600 })
+    const { stdout } = await execFileAsync(config.deviceOsApksignerPath, ['lineage', '--in', file, '--print-certs'], { maxBuffer: 2 * 1024 * 1024 }).catch(() => ({ stdout: '' }))
+    return [...stdout.matchAll(/in lineage certificate SHA-256 digest:\s*([a-f0-9]{64})/gi)].map(match => match[1]!.toLowerCase())
+  } finally { await rm(tempDir, { recursive: true, force: true }) }
 }
 
 export function assertApkMetadataCompatibility(metadata: Pick<ApkMetadata, 'versionCode' | 'minSdk' | 'targetSdk'>): void {

@@ -74,6 +74,8 @@ export const config = {
   deviceOsMaxApkBytes: Number(process.env.DEVICEOS_MAX_APK_BYTES ?? 134217728),
   deviceOsAapt2Path: process.env.DEVICEOS_AAPT2_PATH ?? 'aapt2',
   deviceOsApksignerPath: process.env.DEVICEOS_APKSIGNER_PATH ?? 'apksigner',
+  // Certificates a release may rotate to, proven by the APK's signing lineage. Empty refuses every change.
+  deviceOsRotationCertificates: (process.env.DEVICEOS_ROTATION_APPROVED_CERT_SHA256 ?? '').split(',').map(value => value.trim().toLowerCase()).filter(value => /^[a-f0-9]{64}$/.test(value)),
   deviceOsStorageMode: process.env.DEVICEOS_STORAGE_MODE?.trim().toLowerCase() ?? 'local',
   deviceOsStorageDir: process.env.DEVICEOS_STORAGE_DIR ?? '/var/lib/ooro/deviceos-releases',
   deviceOsS3Bucket: process.env.DEVICEOS_S3_BUCKET ?? '',
