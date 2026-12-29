@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { randomUUID } from 'node:crypto'
+import { app } from './server.js'
+import { prisma } from './prisma.js'
+import { issueTokens } from './http.js'
+import { CONSENT_DOCUMENTS, CONSENT_PURPOSES } from './domain/consent-documents.js'
+import { consentHash } from './domain/driver-consent.js'
+
+const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000)
+
+test.after(async () => { await app.close(); await prisma.$disconnect() })
+
+async function driverFixture() {
+  const user = await prisma.user.create({ data: { role: 'DRIVER', accountStatus: 'ACTIVE', driver: { create: { onboardingStatus: 'APPROVED' } } }, include: { driver: true } })
+  const driverId = user.driver!.id
+  await prisma.driverConsentEvent.createMany({ data: CONSENT_PURPOSES.map(purpose => ({ driverId, purpose, action: 'GRANTED', version: CONSENT_DOCUMENTS[purpose].version, locale: 'en', contentHash: consentHash(purpose, 'en'), source: 'DRIVER_APP' })) })
+  await prisma.mobilityIntegration.create({ data: { driverId, provider: 'UBER', enabled: true, status: 'ACTIVE' } })
+  const bearer = (await issueTokens(user.id, 'DRIVER', driverId)).accessToken
+  const send = (events: object[]) => app.inject({ method: 'POST', url: '/api/mobility/events', headers: { authorization: `Bearer ${bearer}`, 'x-ooro-device-time': String(Date.now()) }, payload: { events } })
+  const recorded = async () => (await prisma.mobilityEvent.findMany({ where: { driverId }, orderBy: { eventId: 'asc' } })).map(row => row.eventId)
+  const rides = () => prisma.ride.count({ where: { driverId } })
+  return { driverId, send, recorded, rides }
+}
+// What the Android app sends for one captured notification.
+const notification = (extra: object = {}) => ({ eventId: randomUUID(), provider: 'UBER', eventType: 'RIDE_ACCEPTED', timestamp: new Date().toISOString(), confidence: 0.9, source: 'NOTIFICATION', sourcePackage: 'com.ubercab.driver', evidenceClass: 'OBSERVED', ...extra })
+type Reply = { data: Array<{ eventId: string; rejected?: { code: string } }> }
+const codes = (body: Reply) => body.data.map((result) => result.rejected?.code ?? 'ACCEPTED')
+
+test('an unacceptable event is refused on its own and the rest of the batch is stored', { skip: !enabled }, async () => {
+  const driver = await driverFixture()
+  await prisma.dutySession.create({ data: { driverId: driver.driverId, status: 'ACTIVE' } })
+  const events = [
+    notification({ provider: 'OLA', sourcePackage: 'com.olacabs.oladriver' }),
+    notification({ sourcePackage: 'com.example.fake' }),
+    notification({ eventType: 'NOT_A_TYPE' }),
+    notification(),
+  ]
+  for (const attempt of [1, 2]) {
+    const reply = await driver.send(events)
+    assert.equal(reply.statusCode, 200, `attempt ${attempt}: ${reply.body}`)
+    assert.deepEqual(codes(reply.json()), ['MOBILITY_PROVIDER_DISABLED', 'UNAPPROVED_MOBILITY_SOURCE', 'VALIDATION_ERROR', 'ACCEPTED'])
+    assert.deepEqual((reply.json() as Reply).data.map((result) => result.eventId), events.map(event => event.eventId))
+  }
+  assert.deepEqual(await driver.recorded(), [events[3]!.eventId])
+  assert.equal(await driver.rides(), 1)
+})
+
+test('an event captured off duty is refused for good and never credited', { skip: !enabled }, async () => {
+  const driver = await driverFixture()
+  await prisma.dutySession.create({ data: { driverId: driver.driverId, status: 'ENDED', startedAt: minutesAgo(120), endedAt: minutesAgo(60) } })
+  const reply = await driver.send([notification({ timestamp: minutesAgo(30).toISOString() }), notification()])
+  assert.equal(reply.statusCode, 200, reply.body)
+  assert.deepEqual(codes(reply.json()), ['DUTY_SESSION_REQUIRED', 'DUTY_SESSION_REQUIRED'])
+  assert.deepEqual(await driver.recorded(), [])
+  assert.equal(await driver.rides(), 0)
+})
+
+test('an event captured on duty but uploaded after it waits on the phone for the next duty', { skip: !enabled }, async () => {
+  const driver = await driverFixture()
+  await prisma.dutySession.create({ data: { driverId: driver.driverId, status: 'ENDED', startedAt: minutesAgo(120), endedAt: minutesAgo(60) } })
+  const late = notification({ timestamp: minutesAgo(90).toISOString() })
+  const offDuty = notification({ timestamp: minutesAgo(30).toISOString() })
+
+  // Older apps delete everything on success, so success would lose this event.
+  const waiting = await driver.send([offDuty, late])
+  assert.deepEqual([waiting.statusCode, waiting.json().error?.code], [409, 'DUTY_SESSION_REQUIRED'])
+  assert.deepEqual(await driver.recorded(), [])
+
+  await prisma.dutySession.create({ data: { driverId: driver.driverId, status: 'ACTIVE' } })
+  const reply = await driver.send([late])
+  assert.equal(reply.statusCode, 200, reply.body)
+  assert.deepEqual(codes(reply.json()), ['ACCEPTED'])
+  assert.deepEqual(await driver.recorded(), [late.eventId])
+})

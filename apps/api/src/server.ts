@@ -76,18 +76,29 @@ import { storedDriverPhones, supportedPhone } from './domain/phone-policy.js'
 import { registerIdentityChanges } from './identity-changes.js'
 import { registerDriverConsent } from './driver-consent.js'
 import { dutyUploadBody, storeDutyPoints } from './domain/duty-location-upload.js'
-import { keepPointsSince, onPhoneClock, lockDriver, missingConsents } from './domain/driver-consent.js'
+import { keepPointsSince, onPhoneClock, phoneClockBeyondCorrection, lockDriver, missingConsents } from './domain/driver-consent.js'
 import { expired } from './domain/driver-activation.js'
-import { loginAttempt, takeAll, takeToken } from './domain/rate-limit.js'
+import { allowPublicRequest, loginAttempt, takeAll, takeToken } from './domain/rate-limit.js'
 import { retryAfterSeconds, uploadSlots } from './domain/upload-backpressure.js'
+import { redactUrl } from './domain/log-redaction.js'
 
-const app = Fastify({ logger: true, trustProxy: config.trustedProxies.length ? config.trustedProxies : false })
+const app = Fastify({
+  trustProxy: config.trustedProxies.length ? config.trustedProxies : false,
+  // Fastify logs whole URLs by default. The fields are its own; only the URL is cleaned.
+  logger: { serializers: { req: (request: FastifyRequest) => ({ method: request.method, url: redactUrl(request.url), host: request.host, remoteAddress: request.ip, remotePort: request.socket?.remotePort }) } },
+})
+// Fastify's own not-found handler writes the URL into the log message.
+app.setNotFoundHandler((request, reply) => {
+  const route = `Route ${request.method}:${redactUrl(request.url)} not found`
+  request.log.info(route)
+  return reply.code(404).send({ message: route, error: 'Not Found', statusCode: 404 })
+})
 const visitorIp = (request: FastifyRequest) => clientIp(request, config.internalProxyKey)
 const deviceOsUploadBodyLimit = Math.ceil(config.deviceOsMaxApkBytes * 4 / 3) + 1024 * 1024
 app.register(cors, { origin: config.corsOrigins })
 app.register(helmet)
 app.addHook('onRequest', async (request) => {
-  request.log.info({ requestPath: request.raw.url?.split('?')[0] ?? request.url.split('?')[0] }, 'requestPath')
+  request.log.info({ requestPath: redactUrl(request.raw.url ?? request.url).split('?')[0] }, 'requestPath')
 })
 app.removeContentTypeParser('application/json')
 app.addContentTypeParser('application/json', { parseAs: 'string' }, (request, body, done) => { try { (request as any).rawBody = body; done(null, JSON.parse(body as string)) } catch (error) { done(error as Error, undefined) } })
@@ -444,7 +455,7 @@ app.get('/api/admin/campaigns/:campaignId/qr-analytics', async (request, reply) 
   return ok(request, { completedPlays, qrScans, scanRate: completedPlays === 0 ? null : (qrScans / completedPlays) * 100 }, reply)
 })
 app.get('/api/public/campaign-packages', async (request, reply) => ok(request, campaignPackages.filter((item) => item.active), reply))
-app.post('/api/public/campaign-orders', async (request, reply) => { const input = bodyOf(request, guestOrderInput); const selected = packageFor(input.packageId); if (!selected) throw new ApiError('INVALID_PACKAGE', 'This campaign package is unavailable', 422); const phone = normalizePhone(input.phone); const idempotencyKey = request.headers['idempotency-key']; if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || idempotencyKey.length < 8 || idempotencyKey.length > 128)) throw new ApiError('VALIDATION_ERROR', 'Idempotency-Key must contain 8 to 128 characters', 422); const orderNumber = `OORO-${Date.now().toString(36).toUpperCase()}-${randomSecret(3).toUpperCase()}`; const order = await createGuestOrder({ orderNumber, idempotencyKey: typeof idempotencyKey === 'string' ? idempotencyKey : undefined, name: input.name, email: input.email.toLowerCase(), phone, businessName: input.businessName, gstin: input.gstin, campaignNotes: input.campaignNotes, websiteOrInstagram: input.websiteOrInstagram, packageId: selected.id, city: selected.city, autos: selected.autos, hoursPerDay: selected.hoursPerDay, campaignDurationDays: selected.durationDays, amount: selected.amount, currency: selected.currency }); const amountPaise = BigInt(order.amountMinor); if (amountPaise > BigInt(Number.MAX_SAFE_INTEGER)) throw new ApiError('AMOUNT_OUT_OF_RANGE', 'Campaign amount cannot be represented by the existing API contract', 422); return reply.send(response(request, { orderNumber: order.orderNumber, status: order.status, razorpayOrderId: null, keyId: null, amount: Number(amountPaise), currency: order.currency, name: order.name, email: order.email, phone: order.phone, paymentAvailable: false, message: 'Campaign request received. Our team will contact you to arrange next steps.' })) })
+app.post('/api/public/campaign-orders', async (request, reply) => { const input = bodyOf(request, guestOrderInput); const selected = packageFor(input.packageId); if (!selected) throw new ApiError('INVALID_PACKAGE', 'This campaign package is unavailable', 422); const phone = normalizePhone(input.phone); const idempotencyKey = request.headers['idempotency-key']; if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || idempotencyKey.length < 8 || idempotencyKey.length > 128)) throw new ApiError('VALIDATION_ERROR', 'Idempotency-Key must contain 8 to 128 characters', 422); if (!await allowPublicRequest(prisma, 'campaign-order', visitorIp(request))) throw new ApiError('RATE_LIMITED', 'Too many requests. Please try again later.', 429); const orderNumber = `OORO-${Date.now().toString(36).toUpperCase()}-${randomSecret(3).toUpperCase()}`; const order = await createGuestOrder({ orderNumber, idempotencyKey: typeof idempotencyKey === 'string' ? idempotencyKey : undefined, name: input.name, email: input.email.toLowerCase(), phone, businessName: input.businessName, gstin: input.gstin, campaignNotes: input.campaignNotes, websiteOrInstagram: input.websiteOrInstagram, packageId: selected.id, city: selected.city, autos: selected.autos, hoursPerDay: selected.hoursPerDay, campaignDurationDays: selected.durationDays, amount: selected.amount, currency: selected.currency }); const amountPaise = BigInt(order.amountMinor); if (amountPaise > BigInt(Number.MAX_SAFE_INTEGER)) throw new ApiError('AMOUNT_OUT_OF_RANGE', 'Campaign amount cannot be represented by the existing API contract', 422); return reply.send(response(request, { orderNumber: order.orderNumber, status: order.status, razorpayOrderId: null, keyId: null, amount: Number(amountPaise), currency: order.currency, name: order.name, email: order.email, phone: order.phone, paymentAvailable: false, message: 'Campaign request received. Our team will contact you to arrange next steps.' })) })
 app.post('/api/public/campaign-orders/verify', async () => { throw new ApiError('PAYMENT_PROCESSING_RETIRED', 'Online payment processing is no longer available.', 410) })
 app.get('/api/public/campaign-orders/:orderNumber', async (request, reply) => { const { orderNumber } = request.params as { orderNumber: string }; const accessToken = String((request.query as { accessToken?: string }).accessToken ?? request.headers['x-order-access-token'] ?? ''); const order = await findGuestOrder(orderNumber); if (!order || !accessToken || hashSecret(accessToken) !== order.receiptAccessTokenHash) throw unauthorized('Secure order access required'); return ok(request, { orderNumber: order.orderNumber, name: order.name, email: order.email, businessName: order.businessName, packageId: order.packageId, city: order.city, autos: order.autos, hoursPerDay: order.hoursPerDay, campaignDurationDays: order.campaignDurationDays, amount: order.amount, currency: order.currency, status: order.status, paymentCapturedAt: order.paymentCapturedAt, receiptNumber: order.receiptNumber, emailDeliveryStatus: order.emailDeliveryStatus }, reply) })
 app.get('/api/public/campaign-orders/:orderNumber/receipt', async (request, reply) => { const { orderNumber } = request.params as { orderNumber: string }; const accessToken = String((request.query as { accessToken?: string }).accessToken ?? request.headers['x-order-access-token'] ?? ''); const order = await findGuestOrder(orderNumber); if (!order || !accessToken || hashSecret(accessToken) !== order.receiptAccessTokenHash) throw unauthorized('Secure receipt access required'); if (order.status !== 'PAID' && order.status !== 'FULFILLED') throw new ApiError('RECEIPT_NOT_READY', 'Receipt is not available', 409); return reply.type('application/pdf').header('Content-Disposition', `attachment; filename="${order.receiptNumber ?? order.orderNumber}.pdf"`).send(receiptPdf(order)) })
@@ -1858,8 +1869,54 @@ async function finishRide(db: Prisma.TransactionClient, rideId: string, requestI
   // Pay follows the driver's agreed plan; none of it waits on the screen except the advertising incentive.
   await accrueRide(db, rideId)
 }
-app.post('/api/mobility/events', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const input = bodyOf(request, z.object({ events: z.array(eventSchema).min(1).max(50).optional(), event: eventSchema.optional() })); const events = input.events ?? (input.event ? [input.event] : []); if (!events.length) throw new ApiError('VALIDATION_ERROR', 'At least one event is required', 422); const activeDuty = await prisma.dutySession.findFirst({ where: { driverId: driver.id, status: 'ACTIVE' } }); if ((await missingConsents(prisma, driver.id, ['DATA_PROCESSING'])).length) throw new ApiError('CONSENT_REQUIRED', 'Data processing consent is required', 403); if (events.some((event) => event.source === 'NOTIFICATION') && !activeDuty) throw new ApiError('DUTY_SESSION_REQUIRED', 'Notification ride events require an active duty session', 409); const results = []; for (const event of events) results.push(await processMobilityEvent(driver, event, request.id)); if (activeDuty) await prisma.dutySession.update({ where: { id: activeDuty.id }, data: { lastEventAt: new Date() } }); return ok(request, results, reply) })
-app.post('/api/rides/:rideId/locations', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const { rideId } = request.params as { rideId: string }; const ride = await prisma.ride.findFirst({ where: { id: rideId, driverId: driver.id } }); if (!ride) throw notFound('Ride not found'); if (ride.shiftId) throw forbidden("Use versioned ride sync"); if ((await missingConsents(prisma, driver.id)).length) throw new ApiError('CONSENT_REQUIRED', 'Consent is required to record location', 403); const since = new Date(onPhoneClock(+(await keepPointsSince(prisma, driver.id)), request.headers['x-ooro-device-time'])); const { points } = bodyOf(request, z.object({ points: z.array(z.object({ timestamp: z.coerce.date(), latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180), accuracy: z.number().nonnegative(), speed: z.number().nonnegative().optional(), bearing: z.number().optional() })).max(500) })); await prisma.rideLocation.createMany({ data: points.filter((p) => p.timestamp >= since).map((p) => ({ rideId, occurredAt: p.timestamp, latitude: p.latitude, longitude: p.longitude, accuracy: p.accuracy, speed: p.speed, bearing: p.bearing })) }); return ok(request, { accepted: points.length }, reply) })
+/** Refusals that sending the same event again cannot change. Anything else fails the request, so the phone retries. */
+const finalMobilityRefusals = new Set(['UNAPPROVED_MOBILITY_SOURCE', 'MOBILITY_PROVIDER_DISABLED', 'INVALID_RIDE_TRANSITION'])
+/** Whether an event uploaded with no duty active was captured while one was running. */
+async function capturedOnDuty(driverId: string, event: z.infer<typeof eventSchema>, phoneNow: unknown) {
+  // A clock too far out to correct proves nothing either way, so the event is kept.
+  if (phoneClockBeyondCorrection(phoneNow)) return true
+  const at = (event.occurredAt ?? event.timestamp ?? new Date()).getTime() - onPhoneClock(0, phoneNow)
+  return Boolean(await prisma.dutySession.findFirst({ where: { driverId, startedAt: { lte: new Date(at + 60_000) }, endedAt: { gte: new Date(at - 60_000) } }, select: { id: true } }))
+}
+// Each event is answered on its own, in order. Apps in the field delete the whole batch on any success,
+// so a request succeeds only when nothing in it is still waiting to be accepted.
+app.post('/api/mobility/events', async (request, reply) => {
+  const auth = await requireAuth(request)
+  const driver = await driverFrom(auth)
+  const input = bodyOf(request, z.object({ events: z.array(z.unknown()).min(1).max(50).optional(), event: z.unknown().optional() }))
+  const events: unknown[] = input.events ?? (input.event ? [input.event] : [])
+  if (!events.length) throw new ApiError('VALIDATION_ERROR', 'At least one event is required', 422)
+  const activeDuty = await prisma.dutySession.findFirst({ where: { driverId: driver.id, status: 'ACTIVE' } })
+  if ((await missingConsents(prisma, driver.id, ['DATA_PROCESSING'])).length) throw new ApiError('CONSENT_REQUIRED', 'Data processing consent is required', 403)
+  const results: object[] = []
+  let waitingForDuty = false
+  for (const raw of events) {
+    const eventId = typeof (raw as { eventId?: unknown } | null)?.eventId === 'string' ? (raw as { eventId: string }).eventId : null
+    const refuse = (code: string, message: string) => results.push({ eventId, rejected: { code, message } })
+    const parsed = eventSchema.safeParse(raw)
+    if (!parsed.success) { refuse('VALIDATION_ERROR', parsed.error.issues.map((issue) => issue.message).join('; ')); continue }
+    const event = parsed.data
+    if (event.source === 'NOTIFICATION' && !activeDuty) {
+      if (await capturedOnDuty(driver.id, event, request.headers['x-ooro-device-time'])) waitingForDuty = true
+      else refuse('DUTY_SESSION_REQUIRED', 'Notification ride events require an active duty session')
+      continue
+    }
+    try { results.push({ eventId, ...await processMobilityEvent(driver, event, request.id) }) }
+    catch (error) {
+      if (!(error instanceof ApiError) || !finalMobilityRefusals.has(error.code)) throw error
+      refuse(error.code, error.message)
+    }
+  }
+  if (activeDuty) await prisma.dutySession.update({ where: { id: activeDuty.id }, data: { lastEventAt: new Date() } })
+  if (waitingForDuty) throw new ApiError('DUTY_SESSION_REQUIRED', 'Notification ride events require an active duty session', 409)
+  return ok(request, results, reply)
+})
+// This app sends no sample ids, so one is derived from the fix itself: a retry then stores nothing twice.
+function rideSampleId(point: { timestamp: Date; latitude: number; longitude: number }) {
+  const hex = createHash('sha256').update(`${point.timestamp.getTime()}|${point.latitude}|${point.longitude}`).digest('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+app.post('/api/rides/:rideId/locations', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const { rideId } = request.params as { rideId: string }; const ride = await prisma.ride.findFirst({ where: { id: rideId, driverId: driver.id } }); if (!ride) throw notFound('Ride not found'); if (ride.shiftId) throw forbidden("Use versioned ride sync"); if ((await missingConsents(prisma, driver.id)).length) throw new ApiError('CONSENT_REQUIRED', 'Consent is required to record location', 403); const since = new Date(onPhoneClock(+(await keepPointsSince(prisma, driver.id)), request.headers['x-ooro-device-time'])); const { points } = bodyOf(request, z.object({ points: z.array(z.object({ timestamp: z.coerce.date(), latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180), accuracy: z.number().nonnegative(), speed: z.number().nonnegative().optional(), bearing: z.number().optional() })).max(500) })); await prisma.rideLocation.createMany({ skipDuplicates: true, data: points.filter((p) => p.timestamp >= since).map((p) => ({ rideId, sampleId: rideSampleId(p), occurredAt: p.timestamp, latitude: p.latitude, longitude: p.longitude, accuracy: p.accuracy, speed: p.speed, bearing: p.bearing })) }); return ok(request, { accepted: points.length }, reply) })
 app.post('/api/driver/duty-sessions/:sessionId/locations', async (request, reply) => { const auth = await requireAuth(request)
  const driver = await driverFrom(auth)
  const { sessionId } = request.params as { sessionId: string }
@@ -2484,6 +2541,24 @@ app.get('/api/admin/earnings', async (request, reply) => { await requirePermissi
 app.get('/api/admin/payouts', async (request, reply) => { await requirePermission(request, 'finance:read'); return ok(request, asJson(await prisma.payout.findMany({ orderBy: { createdAt: 'desc' }, take: 500 })), reply) })
 app.post('/api/admin/drivers/:driverId/restrict', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN','SUPER_ADMIN']); const { driverId } = request.params as { driverId: string }; const driver = await prisma.driver.findUnique({ where: { id: driverId } }); if (!driver) throw notFound('Driver not found'); await prisma.$transaction(async (tx) => { await assertDriverAccountOpen(tx, driver.userId); await tx.user.update({ where: { id: driver.userId }, data: { accountStatus: 'SUSPENDED' } }); await tx.driver.update({ where: { id: driverId }, data: { onboardingStatus: 'SUSPENDED' } }); await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_SUSPENDED', entityType: 'Driver', entityId: driverId, requestId: request.id } }) }); return ok(request, { suspended: true }, reply) })
 app.post('/api/admin/drivers/:driverId/reactivate', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN','SUPER_ADMIN']); const { driverId } = request.params as { driverId: string }; const driver = await prisma.driver.findUnique({ where: { id: driverId } }); if (!driver) throw notFound('Driver not found'); transitionDriverOnboarding(driver.onboardingStatus, 'APPROVED'); await prisma.$transaction(async (tx) => { await assertDriverAccountOpen(tx, driver.userId); await tx.user.update({ where: { id: driver.userId }, data: { accountStatus: 'ACTIVE' } }); await tx.driver.update({ where: { id: driverId }, data: { onboardingStatus: 'APPROVED' } }); await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_REACTIVATED', entityType: 'Driver', entityId: driverId, requestId: request.id } }) }); return ok(request, { reactivated: true }, reply) })
+// Screen zones. A write under /api/admin/displays, so it needs a recent authenticator code.
+const zoneConfigInput = z.object({ layoutType: z.enum(['V3_SPONSORED', 'FOUR_ZONE', 'AD_NAV_OFFER', 'SPLIT_50_25_25', 'FULLSCREEN_AD', 'FULLSCREEN_SERVICE', 'SPECIAL_CAMPAIGN']).optional(), primaryWidthPercent: z.number().int().min(55).max(80), adHeightPercent: z.number().int().min(70).max(95), qrHeightPercent: z.number().int().min(25).max(70), newsScrollSpeed: z.number().int().min(10).max(120), layoutContractVersion: z.number().int().min(1).max(3).default(2) })
+app.put('/api/admin/displays/:displayId/zones', async (request, reply) => {
+  const auth = await requirePermission(request, 'device:write')
+  const { displayId } = request.params as { displayId: string }
+  const parsed = zoneConfigInput.safeParse(request.body)
+  if (!parsed.success) throw new ApiError('VALIDATION_ERROR', 'Invalid zone configuration.', 422)
+  const data = { ...parsed.data, layoutContractVersion: parsed.data.layoutType ? parsed.data.layoutType === 'V3_SPONSORED' ? 3 : 1 : parsed.data.layoutContractVersion }
+  const display = z.uuid().safeParse(displayId).success ? await prisma.display.findUnique({ where: { id: displayId }, select: { supportsSponsoredSlot: true } }) : null
+  if (!display) throw notFound('Screen not found.')
+  if (data.layoutContractVersion === 3 && !display.supportsSponsoredSlot) throw new ApiError('SPONSORED_SLOT_UNSUPPORTED', 'V3 requires a paired screen heartbeat that confirms sponsored-slot support.', 409)
+  const row = await prisma.$transaction(async (tx) => {
+    const saved = await tx.displayZoneConfig.upsert({ where: { displayId }, update: data, create: { displayId, ...data } })
+    await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DISPLAY_ZONE_CONFIG_UPDATED', entityType: 'DisplayZoneConfig', entityId: saved.id, after: data, requestId: request.id } })
+    return saved
+  })
+  return ok(request, { ...row, playerSupportsSponsoredSlot: display.supportsSponsoredSlot }, reply)
+})
 app.get('/api/admin/displays/:displayId/sponsor-slot', async (request, reply) => {
   await requireRoles(request, ['ADMIN', 'SUPER_ADMIN'])
   const { displayId } = request.params as { displayId: string }
@@ -2578,7 +2653,7 @@ registerAdminManagement(app)
 registerAssetRoutes(app)
 registerMoneyRoutes(app)
 registerFinanceRoutes(app)
-registerHiringRoutes(app)
+registerHiringRoutes(app, visitorIp)
 registerNetworkOperations(app)
 app.register(registerPartnerRuntime)
 registerAssignments(app)

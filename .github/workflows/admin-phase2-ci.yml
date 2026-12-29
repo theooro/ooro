@@ -61,6 +61,8 @@ jobs:
         run: pnpm --filter @ooro/api exec node --test --import tsx ../../lib/auth/request-origin.test.ts
       - name: API integration and unit tests
         run: pnpm --filter @ooro/api test
+      - name: Admin route permission tests
+        run: TSX_TSCONFIG_PATH=../../tsconfig.json pnpm --filter @ooro/api exec node --test --import tsx ../../lib/admin-route-permissions.test.ts
       - name: Admin library tests
         run: pnpm --filter @ooro/api exec node --test --import tsx "../../lib/admin/*.test.ts" ../../lib/admin-map-provider.test.ts
       - name: Radius, fleet and live layout integration tests
@@ -69,7 +71,8 @@ jobs:
             OORO_DELIVERY_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/$file.integration.test.ts
           done
           DOCUMENT_UPLOADS_ENABLED=true DOCUMENT_STORAGE_DIR="$RUNNER_TEMP/documents" OORO_DELIVERY_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/driver-verification.integration.test.ts
-          OORO_DELIVERY_TESTS=true TSX_TSCONFIG_PATH=../../tsconfig.json pnpm --filter @ooro/api exec node --test --import tsx ../../lib/auth/web-login.test.ts ../../lib/auth/visitor.test.ts
+          OORO_DELIVERY_TESTS=true pnpm --filter @ooro/api exec node --test --test-concurrency=1 --import tsx src/public-limits.integration.test.ts src/ride-location-retry.integration.test.ts src/mobility-batch.integration.test.ts
+          OORO_DELIVERY_TESTS=true TSX_TSCONFIG_PATH=../../tsconfig.json pnpm --filter @ooro/api exec node --test --import tsx ../../lib/auth/web-login.test.ts ../../lib/auth/visitor.test.ts ../../lib/public-route-limits.test.ts
           PGPASSWORD=postgres psql -h 127.0.0.1 -p 55432 -U postgres -d ooro_test -c 'CREATE SCHEMA IF NOT EXISTS p0_ci'
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_test?schema=p0_ci" pnpm --filter @ooro/api exec prisma migrate deploy
           DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/ooro_test?schema=p0_ci" OORO_LIVE_LAYOUT_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/live-layout.integration.test.ts
