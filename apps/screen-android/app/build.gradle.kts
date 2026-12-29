@@ -8,7 +8,7 @@ kapt { correctErrorTypes = true }
 
 android { namespace = "com.ooro.screenplayer"; compileSdk = 35
     sourceSets["test"].resources.srcDir("../../../packages/shared-types/fixtures")
-    defaultConfig { applicationId = "com.ooro.screenplayer"; minSdk = 26; targetSdk = 35; versionCode = 15; versionName = "0.3.5-rc.6"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "com.ooro.screenplayer"; minSdk = 26; targetSdk = 35; versionCode = 18; versionName = "0.3.5-rc.8"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
 
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
@@ -73,8 +73,8 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
             matchingFallbacks += listOf("release")
             isMinifyEnabled = false
             isShrinkResources = false
-            // Without the existing authorized key this is explicitly a test artifact.
-            signingConfig = if (signingStore.isNotBlank()) signingConfigs.getByName("ooroRelease") else signingConfigs.getByName("debug")
+            // Staging is a test artifact and never uses the production key, whatever the environment holds.
+            signingConfig = signingConfigs.getByName("debug")
             manifestPlaceholders["allowCleartext"] = false
         }
     }
