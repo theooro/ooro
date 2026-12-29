@@ -69,4 +69,24 @@ class RevocationTest {
         revokeThenStage(db, previous, manifest(item("keep"), item("gone")), manifest(item("keep"), version = 2), { published = it.items.map(ManifestItem::id) }) {}
         assertEquals(listOf("keep"), published)
     }
+
+    private suspend fun entity(manifest: DeviceManifest, serverTime: Long) = stored(manifest).copy(authorizationServerTimeUtcMillis = serverTime)
+
+    /** A command refresh that fetched before a withdrawal can finish after it was applied. */
+    @Test fun anOlderFetchNeverReplacesANewerPlaylist() = runBlocking {
+        val stale = entity(manifest(item("keep"), item("withdrawn")), serverTime = 5)
+        db.manifestDao().put(entity(manifest(item("keep"), version = 2), serverTime = 9))
+        assertEquals(false, commitIfNewest(db, stale))
+        assertEquals(listOf("keep"), storedIds())
+        assertEquals(true, commitIfNewest(db, entity(manifest(item("next"), version = 3), serverTime = 9).also { db.manifestDao().put(it.copy(json = ManifestCodec.encode(manifest(item("keep"))))) }))
+        assertEquals(listOf("next"), storedIds())
+    }
+
+    /** The copy read before a long download must not be written back over what arrived meanwhile. */
+    @Test fun reducingThePlaylistStartsFromWhatIsStoredNow() = runBlocking {
+        val readEarlier = stored(manifest(item("keep"), item("gone")))
+        db.manifestDao().put(readEarlier.copy(json = ManifestCodec.encode(manifest(item("keep"), item("added"), version = 2)), authorizationServerTimeUtcMillis = 8))
+        revokeThenStage(db, readEarlier, null, manifest(item("keep"), item("added"), version = 3), {}) {}
+        assertEquals(listOf("keep", "added"), storedIds())
+    }
 }

@@ -27,6 +27,8 @@ class AssetManager(private val context: Context) {
             return@withContext cached
         }
         val temp = File(root, partialName(safeId, item.checksum))
+        // Leftovers of other revisions are cleared after a successful sync, which a full disk prevents.
+        if (root.usableSpace < 2 * STORAGE_RESERVE_BYTES) root.listFiles()?.filter { it.name.endsWith(".part") && it != temp }?.forEach { it.delete() }
         runCatching {
             val downloaded = downloadVerifiedAsset(item.url, temp, target, item.checksum)
             val digest = sha256(downloaded)
@@ -69,6 +71,8 @@ class AssetManager(private val context: Context) {
 }
 
 private val SHA256_PATTERN = Regex("[0-9a-fA-F]{64}")
+/** Kept free for the proof and command databases. */
+private const val STORAGE_RESERVE_BYTES = 64L * 1024 * 1024
 private fun contentAddressedCacheName(checksum: String): String? =
     checksum.takeIf { it.matches(SHA256_PATTERN) }?.lowercase()?.let { "sha256-$it" }
 
@@ -133,7 +137,12 @@ internal fun isVerifiedCachedAsset(file: File, expectedChecksum: String?, record
  * partial is kept.
  */
 @Synchronized
-internal fun downloadVerifiedAsset(url: String, temp: File, target: File, expectedChecksum: String?, maxBytes: Long = Long.MAX_VALUE): File {
+internal fun downloadVerifiedAsset(
+    url: String, temp: File, target: File, expectedChecksum: String?, maxBytes: Long = Long.MAX_VALUE,
+    freeBytes: () -> Long = { temp.parentFile?.usableSpace ?: Long.MAX_VALUE },
+    reserveBytes: Long = STORAGE_RESERVE_BYTES,
+    maxMillis: Long = 120_000,
+): File {
     if (expectedChecksum == null) temp.delete()
     var resumeFrom = if (temp.isFile) temp.length() else 0L
     if (expectedChecksum != null && resumeFrom > 0 && sha256(temp).equals(expectedChecksum, true)) return publish(temp, target)
@@ -144,6 +153,7 @@ internal fun downloadVerifiedAsset(url: String, temp: File, target: File, expect
     connection.useCaches = false
     if (resumeFrom > 0) connection.setRequestProperty("Range", "bytes=$resumeFrom-")
     var keepPartial = expectedChecksum != null
+    val startedAt = System.nanoTime()
     try {
         val responseCode = connection.responseCode
         val continues = responseCode == HttpURLConnection.HTTP_PARTIAL && connection.getHeaderField("Content-Range")?.startsWith("bytes $resumeFrom-") == true
@@ -152,6 +162,7 @@ internal fun downloadVerifiedAsset(url: String, temp: File, target: File, expect
         if (responseCode !in 200..299) error("HTTP $responseCode")
         if (!continues) resumeFrom = 0
         val expectedLength = connection.contentLengthLong
+        if (freeBytes() - expectedLength.coerceAtLeast(0) < reserveBytes) error("not enough free storage")
         connection.inputStream.use { input ->
             FileOutputStream(temp, continues).use { output ->
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -162,7 +173,10 @@ internal fun downloadVerifiedAsset(url: String, temp: File, target: File, expect
                         if (count < 0) break
                         total += count
                         if (total > maxBytes) { keepPartial = false; error("asset exceeds cache limit") }
+                        if (freeBytes() < reserveBytes) error("not enough free storage")
                         output.write(buffer, 0, count)
+                        // A trickling file must not hold back the next playlist; a resumable one continues later.
+                        if (keepPartial && (System.nanoTime() - startedAt) / 1_000_000 > maxMillis) error("download deadline reached")
                     }
                 } finally { output.fd.sync() }
             }

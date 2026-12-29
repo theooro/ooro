@@ -1,5 +1,6 @@
 package com.ooro.screenplayer
 
+import androidx.room.withTransaction
 import com.ooro.screenplayer.api.ManifestCodec
 import com.ooro.screenplayer.data.ManifestEntity
 import com.ooro.screenplayer.data.OoroDatabase
@@ -40,8 +41,26 @@ internal suspend fun <T> revokeThenStage(
     publish: (DeviceManifest) -> Unit,
     stage: suspend () -> T,
 ): T {
-    val saved = stored?.let { runCatching { ManifestCodec.parse(it.json) }.getOrNull() }
-    saved?.let { withoutRevoked(it, incoming) }?.let { db.manifestDao().put(stored.copy(json = ManifestCodec.encode(it))) }
+    // Reduce what is stored now: [stored] may have been read before a long download elsewhere.
+    val saved = db.withTransaction {
+        val current = stored?.let { db.manifestDao().active()?.takeIf { row -> row.authorizationScreenId == it.authorizationScreenId } }
+        val parsed = current?.let { runCatching { ManifestCodec.parse(it.json) }.getOrNull() }
+        val fetched = incoming.authenticatedServerTime?.toEpochMilli()
+        if (current == null || (fetched != null && fetched < (current.authorizationServerTimeUtcMillis ?: 0))) return@withTransaction null
+        parsed?.let { withoutRevoked(it, incoming) }?.let { db.manifestDao().put(current.copy(json = ManifestCodec.encode(it))) }
+        parsed
+    }
     (shown ?: saved)?.let { withoutRevoked(it, incoming) }?.let(publish)
     return stage()
+}
+
+/**
+ * Stores [entity] unless a playlist fetched later is already stored. The player sync and the command
+ * refresh fetch independently, so the one that finishes last is not necessarily the newest.
+ */
+internal suspend fun commitIfNewest(db: OoroDatabase, entity: ManifestEntity): Boolean = db.withTransaction {
+    val current = db.manifestDao().active()?.takeIf { it.authorizationScreenId == entity.authorizationScreenId }
+    val newer = (current?.authorizationServerTimeUtcMillis ?: 0) > (entity.authorizationServerTimeUtcMillis ?: 0)
+    if (!newer) db.manifestDao().put(entity)
+    !newer
 }
