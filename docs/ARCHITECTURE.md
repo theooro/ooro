@@ -200,7 +200,7 @@ Names are in `.env.example` and `apps/api/.env.example`. Secrets go in Coolify's
 | Web | `OORO_BACKEND_API_URL`, `OORO_SESSION_SECRET` (32+ characters), `DATABASE_URL` |
 | Creative media (web) | `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `PUBLIC_ASSET_BASE_URL` |
 | Private documents | `DOCUMENT_STORAGE_*`, `DOCUMENT_SCAN_MODE`, `DOCUMENT_SCANNER_HOST`, `DOCUMENT_SCANNER_PORT` |
-| DeviceOS | `DEVICEOS_STORAGE_MODE=s3`, `DEVICEOS_S3_*`, `DEVICEOS_DOWNLOAD_BASE_URL`, `DEVICEOS_AAPT2_PATH`, `DEVICEOS_APKSIGNER_PATH` |
+| DeviceOS | `DEVICEOS_STORAGE_MODE=s3`, `DEVICEOS_S3_*`, `DEVICEOS_DOWNLOAD_BASE_URL`, `DEVICEOS_AAPT2_PATH`, `DEVICEOS_APKSIGNER_PATH`, `DEVICEOS_ROTATION_APPROVED_CERT_SHA256` (only once a new signer is approved) |
 | Payments | `RAZORPAY_MODE`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` |
 | Live layout assignment (API) | `OORO_LIVE_LAYOUTS_ENABLED=true` |
 | Admin live map (web) | `OORO_ADMIN_MAP_PROVIDER_APPROVED=true`, `OORO_ADMIN_MAP_PROVIDER_TYPE=google-maps-js`, `OORO_ADMIN_MAP_GOOGLE_BROWSER_KEY`, optional `OORO_ADMIN_MAP_GOOGLE_MAP_ID`; or type `raster` with `OORO_ADMIN_MAP_TILE_*` |
@@ -293,7 +293,9 @@ pnpm --filter @ooro/api admin:password-setup # optional ADMIN_PASSWORD_SETUP_EMA
 
 ### Android release signing
 
-Release builds of Screen Player and the DeviceOS agent require `OORO_ANDROID_SIGNING_STORE_FILE`, `_KEY_ALIAS`, `_STORE_PASSWORD` and `_KEY_PASSWORD`. Use the exact signer already on fleet devices; do not create a new keystore. Check with `apksigner verify --print-certs`. A signer mismatch blocks the update. The approved production signer has not been confirmed.
+Release builds of Screen Player and the DeviceOS agent require `OORO_ANDROID_SIGNING_STORE_FILE`, `_KEY_ALIAS`, `_STORE_PASSWORD` and `_KEY_PASSWORD`. Use the exact signer already on fleet devices; do not create a new keystore. Check with `apksigner verify --print-certs`. A signer mismatch blocks the update. The approved production signer has not been finally confirmed.
+
+The one exception is a planned rotation from the fleet's signer: sign with an APK Signature Scheme v3 lineage (Android 9 and later), list the new certificate in `DEVICEOS_ROTATION_APPROVED_CERT_SHA256`, and register the fleet's current APK as a release before the rotated one. The API refuses any other certificate change. Rotation is one way. An updated player that no longer matches its installer verification can still confirm the version it runs, but is offered nothing new until re-verified.
 
 Never run `connectedDebugAndroidTest` with physical boards attached; use `apps/screen-android/scripts/connected-test-safe.py` against one disposable emulator. For DeviceOS-managed kiosk and silent APK updates, a separately authorized factory-fresh test board must have the DeviceOS agent as its single Device Owner (`com.ooro.deviceagent/.kiosk.DeviceOsAdminReceiver`), with Screen Player allowlisted by that controller. Player-only Device Owner provisioning (`com.ooro.screenplayer/.kiosk.OoroDeviceAdminReceiver`) is an alternative kiosk mode but does not grant the separate agent silent-install eligibility. Never reset an enrolled board or change ownership without separate authorization.
 
