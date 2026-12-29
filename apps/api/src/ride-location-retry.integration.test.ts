@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { randomUUID } from 'node:crypto'
 import { app } from './server.js'
 import { prisma } from './prisma.js'
 import { issueTokens } from './http.js'

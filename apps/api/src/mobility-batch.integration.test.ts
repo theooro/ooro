@@ -25,7 +25,8 @@ async function driverFixture() {
 }
 // What the Android app sends for one captured notification.
 const notification = (extra: object = {}) => ({ eventId: randomUUID(), provider: 'UBER', eventType: 'RIDE_ACCEPTED', timestamp: new Date().toISOString(), confidence: 0.9, source: 'NOTIFICATION', sourcePackage: 'com.ubercab.driver', evidenceClass: 'OBSERVED', ...extra })
-const codes = (body: any) => body.data.map((result: any) => result.rejected?.code ?? 'ACCEPTED')
+type Reply = { data: Array<{ eventId: string; rejected?: { code: string } }> }
+const codes = (body: Reply) => body.data.map((result) => result.rejected?.code ?? 'ACCEPTED')
 
 test('an unacceptable event is refused on its own and the rest of the batch is stored', { skip: !enabled }, async () => {
   const driver = await driverFixture()
@@ -40,7 +41,7 @@ test('an unacceptable event is refused on its own and the rest of the batch is s
     const reply = await driver.send(events)
     assert.equal(reply.statusCode, 200, `attempt ${attempt}: ${reply.body}`)
     assert.deepEqual(codes(reply.json()), ['MOBILITY_PROVIDER_DISABLED', 'UNAPPROVED_MOBILITY_SOURCE', 'VALIDATION_ERROR', 'ACCEPTED'])
-    assert.deepEqual(reply.json().data.map((result: any) => result.eventId), events.map(event => event.eventId))
+    assert.deepEqual((reply.json() as Reply).data.map((result) => result.eventId), events.map(event => event.eventId))
   }
   assert.deepEqual(await driver.recorded(), [events[3]!.eventId])
   assert.equal(await driver.rides(), 1)
