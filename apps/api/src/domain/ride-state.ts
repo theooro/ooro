@@ -10,7 +10,7 @@ const transitions: Record<string, RideState[]> = {
   PICKUP_DETECTED: ['VERIFYING', 'CANCELLED'],
   VERIFYING: ['ACTIVE_VERIFIED', 'MANUAL_REVIEW', 'REJECTED', 'CANCELLED'],
   ACTIVE_VERIFIED: ['ARRIVING', 'ENDING', 'CANCELLED', 'SUSPICIOUS'],
-  ARRIVING: ['ENDING', 'COMPLETED'],
+  ARRIVING: ['ENDING', 'COMPLETED', 'CANCELLED'],
   ENDING: ['COMPLETED', 'FAILED'],
   COMPLETED: ['PAYMENT_PENDING'],
   PAYMENT_PENDING: ['PAYABLE', 'MANUAL_REVIEW', 'REJECTED'],
@@ -27,6 +27,6 @@ export function stateForEvent(current: string, eventType: string): RideState | n
   if (['ARRIVED_PICKUP', 'PICKUP_DETECTED', 'PASSENGER_PICKED_UP'].includes(eventType)) return ['RIDE_ACCEPTED','TO_PICKUP'].includes(current) ? 'VERIFYING' : null
   if (eventType === 'RIDE_ACTIVE') return current === 'VERIFYING' ? 'ACTIVE_VERIFIED' : null
   if (eventType === 'RIDE_COMPLETED') return ['ACTIVE_VERIFIED','ARRIVING','ENDING'].includes(current) ? 'ENDING' : null
-  if (eventType === 'RIDE_CANCELLED') return ['RIDE_ACCEPTED','TO_PICKUP','PICKUP_DETECTED','VERIFYING'].includes(current) ? 'CANCELLED' : ['ACTIVE_VERIFIED','ARRIVING'].includes(current) ? 'ENDING' : null
+  if (eventType === 'RIDE_CANCELLED') return ['RIDE_ACCEPTED','TO_PICKUP','PICKUP_DETECTED','VERIFYING','ACTIVE_VERIFIED','ARRIVING'].includes(current) ? 'CANCELLED' : null
   return null
 }

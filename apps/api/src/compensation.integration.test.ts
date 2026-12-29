@@ -6,7 +6,7 @@ import { prisma } from './prisma.js'
 import { accrueDuty, accrueRide, approveAssignment, approvePlan, createPlan, proposeAssignment } from './domain/compensation.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
-const rules = { basePaise: 300_00, baseBasis: 'DUTY_SESSION' as const, minDutyMinutes: 60, maxBasePerDay: 1, ridePaise: 20_00, adPerMinutePaise: 1_00, compensateCachedPlays: true }
+const rules = { basePaise: 300_00, baseBasis: 'DUTY_SESSION' as 'DUTY_SESSION' | 'RIDE', minDutyMinutes: 60, maxBasePerDay: 1, ridePaise: 20_00, adPerMinutePaise: 1_00, compensateCachedPlays: true }
 const run = <T>(work: (tx: Prisma.TransactionClient) => Promise<T>) => prisma.$transaction(work)
 
 async function fixture(plan: Partial<typeof rules> | null = {}) {
@@ -24,11 +24,12 @@ async function fixture(plan: Partial<typeof rules> | null = {}) {
     await run(tx => approveAssignment(tx, assignment.id, owner))
   }
   const duty = (minutes: number, endedMinutesAgo = 0) => prisma.dutySession.create({ data: { driverId: driver.id, status: 'ENDED', startedAt: new Date(Date.now() - (minutes + endedMinutesAgo) * 60_000), endedAt: new Date(Date.now() - endedMinutesAgo * 60_000) } })
-  const ride = () => prisma.ride.create({ data: { driverId: driver.id, provider: 'OORO_NATIVE', source: 'SYNTHETIC', state: 'COMPLETED', completedAt: new Date() } })
+  const ride = () => prisma.ride.create({ data: { driverId: driver.id, provider: 'OORO_NATIVE', source: 'SYNTHETIC', state: 'COMPLETED', startedAt: new Date(Date.now() - 3_600_000), completedAt: new Date() } })
   const display = await prisma.display.create({ data: { deviceId: `comp-${randomUUID()}`, name: 'Synthetic' } })
   const campaign = await prisma.campaign.create({ data: { name: `Synthetic comp ${randomUUID()}` } })
   const creative = await prisma.creative.create({ data: { campaignId: campaign.id, name: 'c', type: 'IMAGE', durationSeconds: 60 } })
-  const play = (rideId: string, status = 'VALID', invalidReason: string | null = null) => prisma.proofOfPlay.create({ data: { proofId: randomUUID(), rideId, displayId: display.id, campaignId: campaign.id, creativeId: creative.id, playbackStartedAt: new Date(), expectedDuration: 60, actualDuration: 60, playbackCompleted: true, status, invalidReason } })
+  let slot = 0
+  const play = (rideId: string, status = 'VALID', invalidReason: string | null = null, playbackStartedAt = new Date(Date.now() - ++slot * 120_000)) => prisma.proofOfPlay.create({ data: { proofId: randomUUID(), rideId, displayId: display.id, campaignId: campaign.id, creativeId: creative.id, playbackStartedAt, expectedDuration: 60, actualDuration: 60, playbackCompleted: true, status, invalidReason } })
   const earned = async () => (await prisma.earningEntry.findMany({ where: { driverId: driver.id }, orderBy: [{ type: 'asc' }, { createdAt: 'asc' }] })).map(entry => `${entry.type}:${entry.amountMinor}`)
   return { driver, actor, duty, ride, play, earned, planId }
 }
@@ -74,4 +75,40 @@ test('a plan must be approved by the owner before it can be assigned', { skip: !
   const plan = await run(tx => createPlan(tx, { name: `Draft ${randomUUID()}`, rules }, { userId: f.actor.userId, role: 'FINANCE' }))
   await assert.rejects(run(tx => proposeAssignment(tx, { planId: plan.id, driverId: f.driver.id, effectiveFrom: new Date() }, f.actor)), /approved/)
   await assert.rejects(run(tx => approvePlan(tx, plan.id, f.actor)), /owner/i)
+})
+
+test('ride-basis base pay stops at the daily cap, also when rides complete together', { skip: !enabled }, async () => {
+  const f = await fixture({ baseBasis: 'RIDE', maxBasePerDay: 1, ridePaise: 0 })
+  const rides = [await f.ride(), await f.ride(), await f.ride()]
+  await Promise.all(rides.map(ride => run(tx => accrueRide(tx, ride.id))))
+  for (const ride of rides) await run(tx => accrueRide(tx, ride.id))
+  assert.deepEqual(await f.earned(), ['BASE_COMPENSATION:30000'])
+})
+
+test('advertising pays for the time plays covered within the ride, however many proofs say so', { skip: !enabled }, async () => {
+  const f = await fixture({ baseBasis: 'RIDE', basePaise: 0, ridePaise: 0, adPerMinutePaise: 50_00 })
+  const short = await f.ride(), started = new Date(Date.now() - 5_000)
+  await prisma.ride.update({ where: { id: short.id }, data: { startedAt: started, completedAt: new Date() } })
+  for (let index = 0; index < 50; index += 1) await f.play(short.id, 'VALID', null, started)
+  await run(tx => accrueRide(tx, short.id))
+  assert.deepEqual(await f.earned(), [])
+})
+
+test('overlapping, outside and late plays are each counted once', { skip: !enabled }, async () => {
+  const f = await fixture({ baseBasis: 'RIDE', basePaise: 0, ridePaise: 0 })
+  const ride = await f.ride()
+  const at = (seconds: number) => new Date(+ride.completedAt! - 600_000 + seconds * 1000)
+  await prisma.ride.update({ where: { id: ride.id }, data: { startedAt: at(0) } })
+  // 0-90 s covered twice over; half of the next play falls before the ride and one is wholly after it.
+  for (const second of [0, 0, 30]) await f.play(ride.id, 'VALID', null, at(second))
+  await f.play(ride.id, 'VALID', null, at(-30))
+  await f.play(ride.id, 'VALID', null, at(900))
+  await run(tx => accrueRide(tx, ride.id))
+  assert.deepEqual(await f.earned(), ['AD_INCENTIVE:100'])
+  // Proofs that arrive later: one adds 90-150 s; a cached one over the same time adds nothing, one after it does.
+  await f.play(ride.id, 'VALID', null, at(90))
+  await f.play(ride.id, 'REJECTED', 'AUTHORIZATION_ENDED', at(90))
+  await f.play(ride.id, 'REJECTED', 'AUTHORIZATION_ENDED', at(300))
+  await Promise.all([1, 2, 3, 4].map(() => run(tx => accrueRide(tx, ride.id))))
+  assert.deepEqual(await f.earned(), ['AD_INCENTIVE:200', 'OORO_FUNDED_INCENTIVE:100'])
 })

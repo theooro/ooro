@@ -1834,7 +1834,12 @@ async function applyMobilityEvent(db: Prisma.TransactionClient, driver: any, eve
   const integration = await db.mobilityIntegration.findUnique({ where: { driverId_provider: { driverId: driver.id, provider: event.provider } } })
   if (event.provider !== 'OORO_NATIVE' && !integration?.enabled) throw new ApiError('MOBILITY_PROVIDER_DISABLED', 'Enable this mobility provider before sending events', 409)
   const recorded = (await db.mobilityEvent.createManyAndReturn({ data: [{ eventId: event.eventId, driverId: driver.id, vehicleId: vehicle?.id, provider: event.provider, eventType: event.eventType, occurredAt, confidence: event.confidence, source: event.source, sourcePackage: event.sourcePackage, evidenceClass, diagnosticCode: evidenceClass === 'UNKNOWN' ? 'UNRECOGNIZED_EVENT' : undefined, parserVersion: event.parserVersion }], skipDuplicates: true }))[0]
-  if (!recorded) return { duplicate: true }
+  if (!recorded) {
+    // Ids are unique across drivers. Only the driver's own event is a resend; anyone else's would be dropped unseen.
+    const held = await db.mobilityEvent.findUnique({ where: { eventId: event.eventId }, select: { driverId: true } })
+    if (held?.driverId !== driver.id) throw new ApiError('EVENT_ID_CONFLICT', 'This event id is already in use', 409)
+    return { duplicate: true }
+  }
   let candidate: any = await db.rideCandidate.findFirst({ where: { driverId: driver.id, provider: event.provider, state: { in: event.eventType === 'RIDE_ACCEPTED' || event.eventType === 'RIDE_REQUESTED' ? ['TO_PICKUP','DETECTED','CONVERTED'] : ['TO_PICKUP','DETECTED','CONVERTED','VERIFYING','ENDING'] } }, orderBy: { lastEventAt: 'desc' }, include: { ride: true } })
   let ride: any = candidate?.ride
   if (event.eventType === 'RIDE_ACCEPTED' || event.eventType === 'RIDE_REQUESTED') {
@@ -1849,6 +1854,7 @@ async function applyMobilityEvent(db: Prisma.TransactionClient, driver: any, eve
     await db.rideCandidate.update({ where: { id: candidate.id }, data: { lastEventAt: occurredAt, state: next === 'ACTIVE_VERIFIED' ? 'VERIFYING' : next } })
     if (next === 'VERIFYING' || next === 'ACTIVE_VERIFIED') await verifyAndStartSession(db, ride.id, driver.id, requestId)
     if (next === 'ENDING') await finishRide(db, ride.id, requestId)
+    if (next === 'CANCELLED') await cancelRide(db, ride.id, requestId)
   }
   await db.mobilityIntegration.upsert({ where: { driverId_provider: { driverId: driver.id, provider: event.provider } }, update: { enabled: true, lastEventAt: occurredAt, status: 'ACTIVE' }, create: { driverId: driver.id, provider: event.provider, enabled: true, lastEventAt: occurredAt, status: 'ACTIVE' } })
   return { event: recorded, rideId: ride.id, state: next ?? ride.state }
@@ -1871,8 +1877,15 @@ async function finishRide(db: Prisma.TransactionClient, rideId: string, requestI
   // Pay follows the driver's agreed plan; none of it waits on the screen except the advertising incentive.
   await accrueRide(db, rideId)
 }
+/** A cancelled ride is closed like a finished one, except that nothing is earned for it. */
+async function cancelRide(db: Prisma.TransactionClient, rideId: string, requestId: string) {
+  const ride = await db.ride.update({ where: { id: rideId }, data: { completedAt: new Date() }, include: { campaignSessions: true } })
+  if (!ride.campaignSessions.length) return
+  if (ride.displayId) await db.displayCommand.create({ data: { displayId: ride.displayId, commandType: 'STOP_SESSION', payload: { rideId, requestId } as any, expiresAt: new Date(Date.now() + 120000) } })
+  await db.campaignSession.updateMany({ where: { rideId, endedAt: null }, data: { status: 'CANCELLED', endedAt: new Date() } })
+}
 /** Refusals that sending the same event again cannot change. Anything else fails the request, so the phone retries. */
-const finalMobilityRefusals = new Set(['UNAPPROVED_MOBILITY_SOURCE', 'MOBILITY_PROVIDER_DISABLED', 'INVALID_RIDE_TRANSITION'])
+const finalMobilityRefusals = new Set(['UNAPPROVED_MOBILITY_SOURCE', 'MOBILITY_PROVIDER_DISABLED', 'INVALID_RIDE_TRANSITION', 'EVENT_ID_CONFLICT'])
 /** Whether an event uploaded with no duty active was captured while one was running. */
 async function capturedOnDuty(driverId: string, event: z.infer<typeof eventSchema>, phoneNow: unknown) {
   // A clock too far out to correct proves nothing either way, so the event is kept.

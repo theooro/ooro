@@ -4,7 +4,7 @@
  *
  *   BASE_COMPENSATION      per verified duty session or per completed ride; no advertising needed
  *   RIDE_EARNING           per completed, verified ride
- *   AD_INCENTIVE           verified minutes of eligible playback, chargeable to advertising
+ *   AD_INCENTIVE           verified minutes of the ride covered by eligible playback, chargeable to advertising
  *   OORO_FUNDED_INCENTIVE  minutes a screen played from cache after the advertiser's cutoff, inside its
  *                          lease; paid by OORO and never billed
  *   BONUS, ADJUSTMENT      entered by Finance with a reason
@@ -99,29 +99,49 @@ async function put(tx: Tx, line: Line) {
 }
 
 export async function accrueRide(tx: Tx, rideId: string) {
-  const ride = await tx.ride.findUnique({ where: { id: rideId }, select: { driverId: true, state: true, completedAt: true } })
-  if (!ride || ride.state !== 'COMPLETED' || !ride.completedAt) return
+  const ride = await tx.ride.findUnique({ where: { id: rideId }, select: { driverId: true, state: true, startedAt: true, completedAt: true, events: { where: { eventType: 'RIDE_CANCELLED' }, select: { id: true }, take: 1 } } })
+  // A cancelled ride earns nothing, including one an earlier release marked complete.
+  if (!ride || ride.state !== 'COMPLETED' || !ride.completedAt || ride.events.length) return
   await lockDriver(tx, ride.driverId)
   // Rides paid under the earlier single-entry rule are left as they are.
   if (await tx.earningEntry.findFirst({ where: { rideId, type: 'AD_EARNING' }, select: { id: true } })) return
   const plan = await planAt(tx, ride.driverId, ride.completedAt)
   if (!plan) return
   const { rules } = plan
-  const proofs = await tx.proofOfPlay.findMany({ where: { rideId, campaignId: { not: null }, creativeId: { not: null }, playbackCompleted: true, timingVerified: true, OR: [{ status: 'VALID' }, { invalidReason: 'AUTHORIZATION_ENDED' }] }, select: { status: true, creativeId: true, campaignId: true, actualDuration: true } })
+  const proofs = await tx.proofOfPlay.findMany({ where: { rideId, campaignId: { not: null }, creativeId: { not: null }, playbackCompleted: true, timingVerified: true, OR: [{ status: 'VALID' }, { invalidReason: 'AUTHORIZATION_ENDED' }] }, select: { status: true, creativeId: true, campaignId: true, playbackStartedAt: true, actualDuration: true } })
   const creatives = await tx.creative.findMany({ where: { id: { in: proofs.map(proof => proof.creativeId!) } }, select: { id: true, campaignId: true, durationSeconds: true, asset: { select: { durationSeconds: true } } } })
-  // A play counts for no longer than the creative lasts, whatever the screen reported.
-  const minutes = (valid: boolean) => Math.floor(proofs.filter(proof => (proof.status === 'VALID') === valid).reduce((sum, proof) => {
+  // What pays is time on screen during the ride: plays that overlap share it, and a play counts for no
+  // longer than its creative lasts, whatever the screen reported.
+  const spans = proofs.flatMap(proof => {
     const creative = creatives.find(item => item.id === proof.creativeId && item.campaignId === proof.campaignId)
-    return sum + (creative ? Math.max(0, Math.min(proof.actualDuration ?? 0, creative.asset?.durationSeconds ?? creative.durationSeconds)) : 0)
-  }, 0) / 60)
+    if (!creative || !ride.startedAt) return []
+    const seconds = Math.min(proof.actualDuration ?? 0, creative.asset?.durationSeconds ?? creative.durationSeconds)
+    const from = Math.max(+proof.playbackStartedAt, +ride.startedAt), to = Math.min(+proof.playbackStartedAt + seconds * 1000, +ride.completedAt!)
+    return to > from ? [{ from, to, valid: proof.status === 'VALID' }] : []
+  }).sort((a, b) => a.from - b.from)
+  const covered = (items: typeof spans) => {
+    let total = 0, end = 0
+    for (const { from, to } of items) if (to > end) { total += to - Math.max(from, end); end = to }
+    return total
+  }
+  // Time covered by both a valid and a cached play is the advertiser's, not paid twice.
+  const validMs = covered(spans.filter(span => span.valid))
+  const validMinutes = Math.floor(validMs / 60_000), cachedMinutes = Math.floor((covered(spans) - validMs) / 60_000)
   const line = (type: string, amount: number, metadata: Prisma.InputJsonValue = {}) => put(tx, { driverId: ride.driverId, rideId, type, sourceKey: `ride:${rideId}:${type}`, amount, planId: plan.id, workedAt: ride.completedAt!, metadata })
-  if (rules.baseBasis === 'RIDE') await line('BASE_COMPENSATION', rules.basePaise)
+  if (rules.baseBasis === 'RIDE' && await baseAllowed(tx, ride.driverId, ride.completedAt, rules.maxBasePerDay, `ride:${rideId}:BASE_COMPENSATION`)) await line('BASE_COMPENSATION', rules.basePaise)
   await line('RIDE_EARNING', rules.ridePaise)
-  await line('AD_INCENTIVE', minutes(true) * rules.adPerMinutePaise, { minutes: minutes(true) })
-  await line('OORO_FUNDED_INCENTIVE', rules.compensateCachedPlays ? minutes(false) * rules.adPerMinutePaise : 0, { minutes: minutes(false), reason: 'Cached playback after the advertiser cutoff' })
+  await line('AD_INCENTIVE', validMinutes * rules.adPerMinutePaise, { minutes: validMinutes })
+  await line('OORO_FUNDED_INCENTIVE', rules.compensateCachedPlays ? cachedMinutes * rules.adPerMinutePaise : 0, { minutes: cachedMinutes, reason: 'Cached playback after the advertiser cutoff' })
 }
 
 const istDayStart = (at: Date) => new Date(Math.floor((at.getTime() + 19_800_000) / 86_400_000) * 86_400_000 - 19_800_000)
+
+/** Whether the India day of the work has room for this base entry under the plan's cap. One already written keeps its place. */
+async function baseAllowed(tx: Tx, driverId: string, workedAt: Date, cap: number, sourceKey: string) {
+  if (await tx.earningEntry.findUnique({ where: { sourceKey }, select: { id: true } })) return true
+  const day = istDayStart(workedAt)
+  return await tx.earningEntry.count({ where: { driverId, type: 'BASE_COMPENSATION', status: { not: 'REVERSED' }, workedAt: { gte: day, lt: new Date(day.getTime() + 86_400_000) } } }) < cap
+}
 
 export async function accrueDuty(tx: Tx, sessionId: string) {
   const session = await tx.dutySession.findUnique({ where: { id: sessionId }, select: { driverId: true, startedAt: true, endedAt: true } })
@@ -132,9 +152,7 @@ export async function accrueDuty(tx: Tx, sessionId: string) {
   if (session.endedAt.getTime() - session.startedAt.getTime() < plan.rules.minDutyMinutes * 60_000) return
   const sourceKey = `duty:${sessionId}:BASE_COMPENSATION`
   if (await tx.earningEntry.findUnique({ where: { sourceKey } })) return
-  const day = istDayStart(session.startedAt)
-  const held = await tx.earningEntry.count({ where: { driverId: session.driverId, type: 'BASE_COMPENSATION', status: { not: 'REVERSED' }, workedAt: { gte: day, lt: new Date(day.getTime() + 86_400_000) } } })
-  if (held >= plan.rules.maxBasePerDay) return
+  if (!await baseAllowed(tx, session.driverId, session.startedAt, plan.rules.maxBasePerDay, sourceKey)) return
   await put(tx, { driverId: session.driverId, dutySessionId: sessionId, type: 'BASE_COMPENSATION', sourceKey, amount: plan.rules.basePaise, planId: plan.id, workedAt: session.startedAt, metadata: {} })
 }
 

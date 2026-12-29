@@ -6,6 +6,7 @@ import { prisma } from './prisma.js'
 import { hashSecret, issueTokens } from './http.js'
 import { CONSENT_DOCUMENTS, CONSENT_PURPOSES } from './domain/consent-documents.js'
 import { consentHash } from './domain/driver-consent.js'
+import { accrueRide } from './domain/compensation.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
 
@@ -33,9 +34,12 @@ async function rideFixture() {
     await prisma.rideLocation.create({ data: { rideId: ride.id, occurredAt: new Date(), latitude: 12.9, longitude: 77.5, accuracy: 5 } })
     const active = await send('RIDE_ACTIVE')
     assert.equal(active.statusCode, 200, active.body)
+    // Long enough a ride to hold the plays each test reports.
+    await prisma.ride.update({ where: { id: ride.id }, data: { startedAt: new Date(Date.now() - 600_000) } })
     return ride.id
   }
-  const proof = (rideId: string, seconds: number, extra: Record<string, unknown> = {}) => ({ eventId: randomUUID(), rideId, campaignId: campaign.id, creativeId: creative.id, slot: 'MAIN', startedAt: new Date(Date.now() - 60_000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 60, actualDuration: seconds, playbackCompleted: true, ...extra })
+  let slot = 0
+  const proof = (rideId: string, seconds: number, extra: Record<string, unknown> = {}) => ({ eventId: randomUUID(), rideId, campaignId: campaign.id, creativeId: creative.id, slot: 'MAIN', startedAt: new Date(Date.now() - ++slot * 90_000).toISOString(), endedAt: new Date(Date.now() - slot * 90_000 + 60_000).toISOString(), expectedDuration: 60, actualDuration: seconds, playbackCompleted: true, ...extra })
   const upload = (events: object[]) => app.inject({ method: 'POST', url: '/api/device/proof-of-play', headers: { authorization: `Bearer ${token}` }, payload: { events } })
   const earnings = () => prisma.earningEntry.findMany({ where: { driverId }, orderBy: { type: 'asc' } })
   return { driverId, start, send, proof, upload, earnings }
@@ -105,4 +109,43 @@ test('ending a duty session records the base its plan agreed', { skip: !enabled 
   assert.equal((await stop()).statusCode, 200)
   assert.equal((await stop()).statusCode, 200)
   assert.deepEqual((await fixture.earnings()).map(entry => [entry.type, entry.amountMinor]), [['BASE_COMPENSATION', 500n]])
+})
+
+test('a ride cancelled under way ends cancelled and earns nothing', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  const rideId = await fixture.start()
+  await fixture.upload([fixture.proof(rideId, 60)])
+  assert.equal((await fixture.send('RIDE_CANCELLED')).statusCode, 200)
+  assert.equal((await fixture.send('RIDE_COMPLETED')).statusCode, 200)
+  await prisma.$transaction(tx => accrueRide(tx, rideId))
+  assert.equal((await prisma.ride.findUniqueOrThrow({ where: { id: rideId } })).state, 'CANCELLED')
+  assert.deepEqual(await fixture.earnings(), [])
+  const session = await prisma.campaignSession.findFirstOrThrow({ where: { rideId } })
+  assert.equal(session.status, 'CANCELLED')
+  assert.ok(session.endedAt)
+  const ride = await prisma.ride.findUniqueOrThrow({ where: { id: rideId } })
+  assert.equal(await prisma.displayCommand.count({ where: { displayId: ride.displayId!, commandType: 'STOP_SESSION' } }), 1)
+})
+
+test('a ride the earlier rule completed despite its cancellation is not accrued afterwards', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  const rideId = await fixture.start()
+  // As the earlier release left it: the cancellation recorded on a ride marked complete.
+  await prisma.rideEvent.create({ data: { eventId: randomUUID(), rideId, provider: 'OORO_NATIVE', eventType: 'RIDE_CANCELLED', occurredAt: new Date(), confidence: 1 } })
+  await prisma.ride.update({ where: { id: rideId }, data: { state: 'COMPLETED', completedAt: new Date() } })
+  await prisma.$transaction(tx => accrueRide(tx, rideId))
+  assert.deepEqual(await fixture.earnings(), [])
+})
+
+test('another driver reusing an event id is told so, not that it was already received', { skip: !enabled }, async () => {
+  const first = await rideFixture(), second = await rideFixture()
+  const eventId = randomUUID()
+  assert.equal((await first.send('RIDE_ACCEPTED', eventId)).json().data[0].state, 'RIDE_ACCEPTED')
+  assert.equal((await first.send('RIDE_ACCEPTED', eventId)).json().data[0].duplicate, true)
+  const reply = await second.send('RIDE_ACCEPTED', eventId)
+  assert.equal(reply.statusCode, 200, reply.body)
+  assert.equal(reply.json().data[0].duplicate, undefined)
+  assert.equal(reply.json().data[0].rejected?.code, 'EVENT_ID_CONFLICT')
+  assert.equal(await prisma.ride.count({ where: { driverId: second.driverId } }), 0)
+  assert.equal((await prisma.mobilityEvent.findUniqueOrThrow({ where: { eventId } })).driverId, first.driverId)
 })
