@@ -9,7 +9,8 @@ import android.util.Log
 /**
  * Observe boot and package replacement without starting a second, ordinary
  * MainActivity task. Android's HOME task lifecycle is responsible for opening
- * the selected launcher; a background receiver cannot substitute for it.
+ * the selected launcher. An update removes that task, and Android may then
+ * resume a launcher that was underneath, so ask for HOME again in that case.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -20,10 +21,10 @@ class BootReceiver : BroadcastReceiver() {
         val selectedHome = context.packageManager
             .resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)
             ?.activityInfo?.packageName
-        Log.i(
-            "OoroScreen",
-            "startup event=${intent.action} selectedHome=${selectedHome ?: "unknown"}; " +
-                "leaving activity launch to Android HOME resolution"
-        )
+        Log.i("OoroScreen", "startup event=${intent.action} selectedHome=${selectedHome ?: "unknown"}")
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED && selectedHome == context.packageName) {
+            // A Device Owner may start this from the background; elsewhere Android simply ignores it.
+            runCatching { context.startActivity(home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
     }
 }
