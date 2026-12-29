@@ -96,6 +96,8 @@ import com.ooro.screenplayer.player.usesSponsoredLayout
 import com.ooro.screenplayer.player.shouldRenderNewsTicker
 import com.ooro.screenplayer.player.threeZoneQrSupported
 import com.ooro.screenplayer.player.ImageProofEffect
+import com.ooro.screenplayer.player.SponsorProofEffect
+import com.ooro.screenplayer.player.onPause
 import com.ooro.screenplayer.player.ThreeZoneResolutionNotice
 import com.ooro.screenplayer.player.PresentationPreference
 import com.ooro.screenplayer.player.PresentationPreferenceStore
@@ -575,12 +577,8 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
         // Compose can retain a recorded display list briefly after this node is disposed.
         // Do not recycle the backing bitmap here; let it be collected after Compose drops it.
         val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
-        LaunchedEffect(item.id, bitmap, lifecycleState) {
-            if (recordProof && vm != null && bitmap != null && lifecycleState == Lifecycle.State.RESUMED) {
-                val startedAt = SystemClock.elapsedRealtime()
-                kotlinx.coroutines.delay(item.durationSeconds.coerceAtLeast(1) * 1_000L)
-                vm.sponsoredDisplayCompleted(item, (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L))
-            }
+        SponsorProofEffect(item.id to bitmap, recordProof && vm != null && bitmap != null, item.durationSeconds.coerceAtLeast(1) * 1_000L) { shownMs ->
+            vm?.sponsoredDisplayCompleted(item, shownMs)
         }
         if (imageBitmap != null) Image(imageBitmap, if (previewAssetPath == null) "Sponsored advertisement" else "Sponsored test advertisement", Modifier.fillMaxSize().clipToBounds().then(
             if (previewAssetPath == null) Modifier else Modifier.onSizeChanged { bounds ->
@@ -776,7 +774,9 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
                     Log.i("OoroRenderTest", "video creativeId=${item.creativeId} sourcePx=${videoSize.width}x${videoSize.height} rotation=$rotation pixelRatio=${videoSize.pixelWidthHeightRatio} mediaPx=${content.width}x${content.height} viewportPx=${videoViewport.width}x${videoViewport.height} fit=${item.fitMode}")
                 }
             }
-            LaunchedEffect(lifecycleState, creative) {
+            // At once on pause: the effect below does not run once the screen is off.
+            val pauses = onPause(lifecycleOwner) { creative.player.pause() }
+            LaunchedEffect(lifecycleState, pauses, creative) {
                 if (lifecycleState == Lifecycle.State.RESUMED) {
                     if (creative.player.mediaItemCount > 0 && creative.player.playbackState != androidx.media3.common.Player.STATE_ENDED) creative.player.play()
                 } else creative.player.pause()
