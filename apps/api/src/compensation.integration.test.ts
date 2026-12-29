@@ -6,7 +6,7 @@ import { prisma } from './prisma.js'
 import { accrueDuty, accrueRide, approveAssignment, approvePlan, createPlan, proposeAssignment } from './domain/compensation.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
-const rules = { basePaise: 300_00, baseBasis: 'DUTY_SESSION' as const, minDutyMinutes: 60, maxBasePerDay: 1, ridePaise: 20_00, adPerMinutePaise: 1_00, compensateCachedPlays: true }
+const rules = { basePaise: 300_00, baseBasis: 'DUTY_SESSION' as 'DUTY_SESSION' | 'RIDE', minDutyMinutes: 60, maxBasePerDay: 1, ridePaise: 20_00, adPerMinutePaise: 1_00, compensateCachedPlays: true }
 const run = <T>(work: (tx: Prisma.TransactionClient) => Promise<T>) => prisma.$transaction(work)
 
 async function fixture(plan: Partial<typeof rules> | null = {}) {
@@ -74,4 +74,12 @@ test('a plan must be approved by the owner before it can be assigned', { skip: !
   const plan = await run(tx => createPlan(tx, { name: `Draft ${randomUUID()}`, rules }, { userId: f.actor.userId, role: 'FINANCE' }))
   await assert.rejects(run(tx => proposeAssignment(tx, { planId: plan.id, driverId: f.driver.id, effectiveFrom: new Date() }, f.actor)), /approved/)
   await assert.rejects(run(tx => approvePlan(tx, plan.id, f.actor)), /owner/i)
+})
+
+test('ride-basis base pay stops at the daily cap, also when rides complete together', { skip: !enabled }, async () => {
+  const f = await fixture({ baseBasis: 'RIDE', maxBasePerDay: 1, ridePaise: 0 })
+  const rides = [await f.ride(), await f.ride(), await f.ride()]
+  await Promise.all(rides.map(ride => run(tx => accrueRide(tx, ride.id))))
+  for (const ride of rides) await run(tx => accrueRide(tx, ride.id))
+  assert.deepEqual(await f.earned(), ['BASE_COMPENSATION:30000'])
 })

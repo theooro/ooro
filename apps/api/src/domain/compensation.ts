@@ -116,13 +116,20 @@ export async function accrueRide(tx: Tx, rideId: string) {
     return sum + (creative ? Math.max(0, Math.min(proof.actualDuration ?? 0, creative.asset?.durationSeconds ?? creative.durationSeconds)) : 0)
   }, 0) / 60)
   const line = (type: string, amount: number, metadata: Prisma.InputJsonValue = {}) => put(tx, { driverId: ride.driverId, rideId, type, sourceKey: `ride:${rideId}:${type}`, amount, planId: plan.id, workedAt: ride.completedAt!, metadata })
-  if (rules.baseBasis === 'RIDE') await line('BASE_COMPENSATION', rules.basePaise)
+  if (rules.baseBasis === 'RIDE' && await baseAllowed(tx, ride.driverId, ride.completedAt, rules.maxBasePerDay, `ride:${rideId}:BASE_COMPENSATION`)) await line('BASE_COMPENSATION', rules.basePaise)
   await line('RIDE_EARNING', rules.ridePaise)
   await line('AD_INCENTIVE', minutes(true) * rules.adPerMinutePaise, { minutes: minutes(true) })
   await line('OORO_FUNDED_INCENTIVE', rules.compensateCachedPlays ? minutes(false) * rules.adPerMinutePaise : 0, { minutes: minutes(false), reason: 'Cached playback after the advertiser cutoff' })
 }
 
 const istDayStart = (at: Date) => new Date(Math.floor((at.getTime() + 19_800_000) / 86_400_000) * 86_400_000 - 19_800_000)
+
+/** Whether the India day of the work has room for this base entry under the plan's cap. One already written keeps its place. */
+async function baseAllowed(tx: Tx, driverId: string, workedAt: Date, cap: number, sourceKey: string) {
+  if (await tx.earningEntry.findUnique({ where: { sourceKey }, select: { id: true } })) return true
+  const day = istDayStart(workedAt)
+  return await tx.earningEntry.count({ where: { driverId, type: 'BASE_COMPENSATION', status: { not: 'REVERSED' }, workedAt: { gte: day, lt: new Date(day.getTime() + 86_400_000) } } }) < cap
+}
 
 export async function accrueDuty(tx: Tx, sessionId: string) {
   const session = await tx.dutySession.findUnique({ where: { id: sessionId }, select: { driverId: true, startedAt: true, endedAt: true } })
@@ -133,9 +140,7 @@ export async function accrueDuty(tx: Tx, sessionId: string) {
   if (session.endedAt.getTime() - session.startedAt.getTime() < plan.rules.minDutyMinutes * 60_000) return
   const sourceKey = `duty:${sessionId}:BASE_COMPENSATION`
   if (await tx.earningEntry.findUnique({ where: { sourceKey } })) return
-  const day = istDayStart(session.startedAt)
-  const held = await tx.earningEntry.count({ where: { driverId: session.driverId, type: 'BASE_COMPENSATION', status: { not: 'REVERSED' }, workedAt: { gte: day, lt: new Date(day.getTime() + 86_400_000) } } })
-  if (held >= plan.rules.maxBasePerDay) return
+  if (!await baseAllowed(tx, session.driverId, session.startedAt, plan.rules.maxBasePerDay, sourceKey)) return
   await put(tx, { driverId: session.driverId, dutySessionId: sessionId, type: 'BASE_COMPENSATION', sourceKey, amount: plan.rules.basePaise, planId: plan.id, workedAt: session.startedAt, metadata: {} })
 }
 
