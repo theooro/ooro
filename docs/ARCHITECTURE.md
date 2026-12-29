@@ -407,13 +407,24 @@ Fixed price. `CampaignLedgerEntry` is append-only; with an agreed amount set, de
 ### Deploying these changes
 
 1. Back up the database. Stop the old API.
-2. Check there is no duplicate ride earning: `SELECT "rideId" FROM "EarningEntry" WHERE type = 'AD_EARNING' AND "rideId" IS NOT NULL GROUP BY 1 HAVING count(*) > 1;`
+2. Run the read-only preflight, `psql "$PLAIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f apps/api/scripts/preflight-money-workflow.sql` (the URL without Prisma's `?schema=…`). If it lists anything, follow "Duplicate ride earnings" below.
 3. Set `OORO_PAYOUT_DATA_KEY`. Keep it: losing it makes stored payout details unreadable.
 4. Run `prisma migrate deploy` (migrations `20261231090900` to `20261231091400`), then deploy the API and web together.
 5. Set `OORO_PRIMARY_OWNER_USER_ID`. In Finance, draft a plan, have the owner approve it, propose assignments and have the owner approve them. **Until then rides earn nothing**; use "Calculate pay" afterwards for work already done.
 6. Drivers must add payout methods again: older ones kept only a hash.
 
 Windows are backfilled for what is delivering at migration time. A queued play for a campaign already paused or removed by then will be refused.
+
+### Duplicate ride earnings
+
+`20261231091100_money_workflow` adds unique indexes on one `AD_EARNING` per ride and one payout per provider reference. On a database that already holds duplicates, `migrate deploy` fails with `23505` and every later run with `P3009`. The failed migration leaves nothing behind. Never delete or rewrite the ledger rows to get past it, and never edit the migration.
+
+1. Stop the old API and take a backup. Keep the preflight output privately: it names drivers and amounts.
+2. Finance reviews each listed ride and reference. Two payouts under one bank reference may mean money was sent twice; settle that with the bank before going on.
+3. Run `psql "$PLAIN_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f apps/api/scripts/recover-money-workflow.sql`. It applies that migration in one transaction, with the two indexes leaving out the later copy of each duplicate by id. No row is deleted or altered, and no new duplicate can be written.
+4. `pnpm --filter @ooro/api exec prisma migrate resolve --applied 20261231091100_money_workflow`, then `prisma migrate deploy`. A later migration puts unpaid `AD_EARNING` rows, copies included, on hold (`HELD`) for Finance. Copies already paid stay as they are; recovering them is a Finance decision.
+
+Rehearsed on 29 December 2026 on local synthetic data only (`src/money-workflow-preflight.integration.test.ts`). **Still required:** the preflight against a clone of staging and production data.
 
 ### Returning to an earlier release
 
