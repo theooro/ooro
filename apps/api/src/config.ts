@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { parseTrustedProxies } from './domain/client-ip.js'
 
 const bool = (value: string | undefined, fallback = false) => value === undefined ? fallback : value === 'true'
 const list = (value: string | undefined) => value?.split(',').map((item) => item.trim()).filter(Boolean) ?? []
@@ -86,7 +87,7 @@ export const config = {
   deviceOsDownloadBaseUrl: (process.env.DEVICEOS_DOWNLOAD_BASE_URL ?? '').replace(/\/$/, ''),
   deviceOsRequestReceiptRetentionDays: Number.isFinite(Number(process.env.DEVICEOS_REQUEST_RECEIPT_RETENTION_DAYS ?? 7)) ? Math.max(1, Math.floor(Number(process.env.DEVICEOS_REQUEST_RECEIPT_RETENTION_DAYS ?? 7))) : 7,
   // Proxies whose X-Forwarded-For may be believed, as addresses or CIDR ranges. Empty trusts none.
-  trustedProxies: (process.env.OORO_TRUSTED_PROXIES ?? '').split(',').map(value => value.trim()).filter(Boolean),
+  trustedProxies: parseTrustedProxies(process.env.OORO_TRUSTED_PROXIES),
   // Shared with the web server so it can name the visitor it is signing in.
   internalProxyKey: process.env.OORO_INTERNAL_PROXY_KEY ?? '',
   otpDailyBudget: Number(process.env.OTP_DAILY_BUDGET ?? 5000),

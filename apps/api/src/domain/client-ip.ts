@@ -52,3 +52,17 @@ export function proxyConfigurationProblem({ nodeEnv, trustedProxies, internalPro
   if (nodeEnv !== 'production' || (trustedProxies.length && internalProxyKey)) return null
   return 'MISCONFIGURED: OORO_TRUSTED_PROXIES or OORO_INTERNAL_PROXY_KEY is not set. Per-address limits are off, so one visitor can use up the sign-in, form and code limits everyone shares.'
 }
+
+/** Explicit IP addresses/CIDRs only: never trust every peer or Fastify's named aliases. */
+export function parseTrustedProxies(value: string | undefined): string[] {
+  const proxies = value?.split(',').map(part => part.trim()).filter(Boolean) ?? []
+  for (const proxy of proxies) {
+    const [address, prefix, extra] = proxy.split('/')
+    const family = isIP(address ?? '')
+    const maximum = family === 4 ? 32 : 128
+    if (!family || extra !== undefined || (prefix !== undefined && (!/^\d+$/.test(prefix) || Number(prefix) < 1 || Number(prefix) > maximum))) {
+      throw new Error('OORO_TRUSTED_PROXIES must contain explicit IP addresses or nonzero CIDRs')
+    }
+  }
+  return proxies
+}
