@@ -260,8 +260,12 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
         val previousServerTime = previousEntity?.authorizationServerTimeUtcMillis
         check(com.ooro.screenplayer.serverTimeDoesNotRollback(previousServerTime, authorization.serverTimeUtcMillis)) { "authenticated server time moved backwards; previous authorization retained" }
         val required = manifest.items.filter { it.url.isNotBlank() }
-        val cached = required.mapNotNull { assets.ensure(it) }
-        manifest.sponsoredItem?.let { sponsor -> runCatching { assets.ensure(sponsor) } }
+        // The player re-reads the manifest when asked, so a withdrawal is announced straight away.
+        val cached = com.ooro.screenplayer.revokeThenStage(db, previousEntity, null, manifest, publish = { ManifestRefreshBus.request() }) {
+            val downloaded = required.mapNotNull { assets.ensure(it) }
+            manifest.sponsoredItem?.let { sponsor -> runCatching { assets.ensure(sponsor) } }
+            downloaded
+        }
         com.ooro.screenplayer.validateLiveLayout(manifest)
         val previous = previousEntity?.let { runCatching { com.ooro.screenplayer.api.ManifestCodec.parse(it.json) }.getOrNull() }
         check(com.ooro.screenplayer.canCommitDownloadedManifest(required.size, cached.size, com.ooro.screenplayer.revokesContent(previous, manifest))) { "required assets are unavailable" }

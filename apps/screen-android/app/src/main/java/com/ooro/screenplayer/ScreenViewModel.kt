@@ -585,10 +585,17 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 ?: error("authenticated offline authorization lease is missing, expired, or invalid")
             val currentlyPlayingItems = active?.items.orEmpty().filter { it.id == session?.itemId }
             val required = incoming.items.filter { it.url.isNotBlank() }
-            val cachedMainIds = required.mapNotNull { item -> assets.ensure(item)?.let { item.id } }.toSet()
-            val sponsorCached = incoming.sponsoredItem?.let { item -> runCatching { assets.ensure(item) }.getOrNull() != null } == true
+            // Asked before the withdrawal is applied, which would make the answer "no".
+            val revokes = revokesContent(active, incoming)
+            val (cachedMainIds, sponsorCached) = revokeThenStage(db, sameIdentityAuthorization, active, incoming, publish = { reduced ->
+                active = reduced
+                _state.value = stateAfterSync(_state.value, repairMode, reduced)
+            }) {
+                required.mapNotNull { item -> assets.ensure(item)?.let { item.id } }.toSet() to
+                    (incoming.sponsoredItem?.let { item -> runCatching { assets.ensure(item) }.getOrNull() != null } == true)
+            }
             val cachedIds = cachedMainIds + if (sponsorCached) setOfNotNull(incoming.sponsoredItem?.id) else emptySet()
-            if (!canCommitDownloadedManifest(required.size, cachedMainIds.size, revokesContent(active, incoming))) error("required assets are unavailable")
+            if (!canCommitDownloadedManifest(required.size, cachedMainIds.size, revokes)) error("required assets are unavailable")
             if (offlineAuthorizationRemainingMillis(authorization, c.screenId, SystemClock.elapsedRealtime(), currentBootCount()) <= 0L) error("manifest authorization expired while assets were prepared")
             failureStage = "ACTIVATE_MANIFEST"
             attempt = attempt.copy(failureStage = failureStage)
