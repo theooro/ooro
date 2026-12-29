@@ -99,8 +99,9 @@ async function put(tx: Tx, line: Line) {
 }
 
 export async function accrueRide(tx: Tx, rideId: string) {
-  const ride = await tx.ride.findUnique({ where: { id: rideId }, select: { driverId: true, state: true, completedAt: true } })
-  if (!ride || ride.state !== 'COMPLETED' || !ride.completedAt) return
+  const ride = await tx.ride.findUnique({ where: { id: rideId }, select: { driverId: true, state: true, completedAt: true, events: { where: { eventType: 'RIDE_CANCELLED' }, select: { id: true }, take: 1 } } })
+  // A cancelled ride earns nothing, including one an earlier release marked complete.
+  if (!ride || ride.state !== 'COMPLETED' || !ride.completedAt || ride.events.length) return
   await lockDriver(tx, ride.driverId)
   // Rides paid under the earlier single-entry rule are left as they are.
   if (await tx.earningEntry.findFirst({ where: { rideId, type: 'AD_EARNING' }, select: { id: true } })) return

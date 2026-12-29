@@ -6,6 +6,7 @@ import { prisma } from './prisma.js'
 import { hashSecret, issueTokens } from './http.js'
 import { CONSENT_DOCUMENTS, CONSENT_PURPOSES } from './domain/consent-documents.js'
 import { consentHash } from './domain/driver-consent.js'
+import { accrueRide } from './domain/compensation.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
 
@@ -105,4 +106,30 @@ test('ending a duty session records the base its plan agreed', { skip: !enabled 
   assert.equal((await stop()).statusCode, 200)
   assert.equal((await stop()).statusCode, 200)
   assert.deepEqual((await fixture.earnings()).map(entry => [entry.type, entry.amountMinor]), [['BASE_COMPENSATION', 500n]])
+})
+
+test('a ride cancelled under way ends cancelled and earns nothing', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  const rideId = await fixture.start()
+  await fixture.upload([fixture.proof(rideId, 60)])
+  assert.equal((await fixture.send('RIDE_CANCELLED')).statusCode, 200)
+  assert.equal((await fixture.send('RIDE_COMPLETED')).statusCode, 200)
+  await prisma.$transaction(tx => accrueRide(tx, rideId))
+  assert.equal((await prisma.ride.findUniqueOrThrow({ where: { id: rideId } })).state, 'CANCELLED')
+  assert.deepEqual(await fixture.earnings(), [])
+  const session = await prisma.campaignSession.findFirstOrThrow({ where: { rideId } })
+  assert.equal(session.status, 'CANCELLED')
+  assert.ok(session.endedAt)
+  const ride = await prisma.ride.findUniqueOrThrow({ where: { id: rideId } })
+  assert.equal(await prisma.displayCommand.count({ where: { displayId: ride.displayId!, commandType: 'STOP_SESSION' } }), 1)
+})
+
+test('a ride the earlier rule completed despite its cancellation is not accrued afterwards', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  const rideId = await fixture.start()
+  // As the earlier release left it: the cancellation recorded on a ride marked complete.
+  await prisma.rideEvent.create({ data: { eventId: randomUUID(), rideId, provider: 'OORO_NATIVE', eventType: 'RIDE_CANCELLED', occurredAt: new Date(), confidence: 1 } })
+  await prisma.ride.update({ where: { id: rideId }, data: { state: 'COMPLETED', completedAt: new Date() } })
+  await prisma.$transaction(tx => accrueRide(tx, rideId))
+  assert.deepEqual(await fixture.earnings(), [])
 })

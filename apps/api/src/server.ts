@@ -1849,6 +1849,7 @@ async function applyMobilityEvent(db: Prisma.TransactionClient, driver: any, eve
     await db.rideCandidate.update({ where: { id: candidate.id }, data: { lastEventAt: occurredAt, state: next === 'ACTIVE_VERIFIED' ? 'VERIFYING' : next } })
     if (next === 'VERIFYING' || next === 'ACTIVE_VERIFIED') await verifyAndStartSession(db, ride.id, driver.id, requestId)
     if (next === 'ENDING') await finishRide(db, ride.id, requestId)
+    if (next === 'CANCELLED') await cancelRide(db, ride.id, requestId)
   }
   await db.mobilityIntegration.upsert({ where: { driverId_provider: { driverId: driver.id, provider: event.provider } }, update: { enabled: true, lastEventAt: occurredAt, status: 'ACTIVE' }, create: { driverId: driver.id, provider: event.provider, enabled: true, lastEventAt: occurredAt, status: 'ACTIVE' } })
   return { event: recorded, rideId: ride.id, state: next ?? ride.state }
@@ -1870,6 +1871,13 @@ async function finishRide(db: Prisma.TransactionClient, rideId: string, requestI
   if (ride.campaignSessions[0]) await db.campaignSession.update({ where: { id: ride.campaignSessions[0].id }, data: { status: 'COMPLETED', endedAt: new Date() } })
   // Pay follows the driver's agreed plan; none of it waits on the screen except the advertising incentive.
   await accrueRide(db, rideId)
+}
+/** A cancelled ride is closed like a finished one, except that nothing is earned for it. */
+async function cancelRide(db: Prisma.TransactionClient, rideId: string, requestId: string) {
+  const ride = await db.ride.update({ where: { id: rideId }, data: { completedAt: new Date() }, include: { campaignSessions: true } })
+  if (!ride.campaignSessions.length) return
+  if (ride.displayId) await db.displayCommand.create({ data: { displayId: ride.displayId, commandType: 'STOP_SESSION', payload: { rideId, requestId } as any, expiresAt: new Date(Date.now() + 120000) } })
+  await db.campaignSession.updateMany({ where: { rideId, endedAt: null }, data: { status: 'CANCELLED', endedAt: new Date() } })
 }
 /** Refusals that sending the same event again cannot change. Anything else fails the request, so the phone retries. */
 const finalMobilityRefusals = new Set(['UNAPPROVED_MOBILITY_SOURCE', 'MOBILITY_PROVIDER_DISABLED', 'INVALID_RIDE_TRANSITION'])

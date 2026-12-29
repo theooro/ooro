@@ -11,6 +11,15 @@ test('pickup does not become advertising until verification', () => {
   assert.throws(() => assertRideTransition('TO_PICKUP', 'ACTIVE_VERIFIED'), /cannot transition/)
 })
 
+test('a cancelled ride ends cancelled, whether or not it was under way', () => {
+  for (const state of ['RIDE_ACCEPTED', 'TO_PICKUP', 'PICKUP_DETECTED', 'VERIFYING', 'ACTIVE_VERIFIED', 'ARRIVING']) {
+    assert.equal(stateForEvent(state, 'RIDE_CANCELLED'), 'CANCELLED', state)
+    assert.doesNotThrow(() => assertRideTransition(state, 'CANCELLED'))
+  }
+  assert.equal(stateForEvent('COMPLETED', 'RIDE_CANCELLED'), null)
+  assert.equal(stateForEvent('CANCELLED', 'RIDE_COMPLETED'), null)
+})
+
 test('automatic ride verification requires server evidence', () => {
   const result = verifyRide({ source: 'MOBILITY', eventTypes: ['PASSENGER_PICKED_UP', 'RIDE_ACTIVE'], locationCount: 2, displayOnline: true, playbackConfirmed: true, cancellationConflict: false })
   assert.equal(result.status, 'VERIFIED')
