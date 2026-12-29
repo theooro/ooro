@@ -80,6 +80,8 @@ lighthouse-report*
 *.orig
 *.dump
 *.sql.gz
+*.dump.gpg
+*.manifest.gpg
 
 # Local AI tool state
 .agents/

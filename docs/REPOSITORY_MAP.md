@@ -66,6 +66,7 @@ Team means engineering area, not a named person.
 | Screen capability profiles | `apps/api/src/domain/screen-capabilities.ts` | Campaign publication and live layout assignment validate reported resolution | `apps/api/src/domain/screen-capabilities.test.ts`, campaign publish integration | DeviceOS reports | Backend |
 | Passenger support QR | `apps/api/src/domain/passenger-links.ts`, `apps/api/src/assignments.ts` | `app/passenger`, `app/api/passenger`, `components/passenger` | Screen OS integration and browser contracts | approved widgets, optional driver shift | Backend, Frontend |
 | Support and safety cases | `apps/api/src/support-cases.ts`, `components/admin/support-cases.tsx` | `app/admin/(protected)/support`; also lists passenger requests | `apps/api/src/support-cases.integration.test.ts` | PostgreSQL | Backend, Frontend |
+| Backup and restore | `scripts/backup` | `backup.sh`, `restore-verify.sh`; daily dump, not point-in-time | `apps/api/src/backup-restore.integration.test.ts` | PostgreSQL, GnuPG | Infra |
 | Proof of play | `apps/api/src/domain/proof-policy.ts` | `ProofOfPlayRepository.kt` | `apps/api/src/domain/proof-policy.test.ts` | manifest | Backend, Android |
 | Analytics | `app/api/analytics`, `components/admin/campaign-analytics.tsx` | `app/(app)/analytics` | — | proofs | Backend |
 | Notifications | `apps/api/src/domain/transactional-email.ts`, `apps/api/src/domain/otp-delivery.ts` | Email and OTP | `apps/api/src/domain/otp-delivery.test.ts` | providers | Backend |

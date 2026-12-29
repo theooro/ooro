@@ -251,6 +251,16 @@ Projected load per screen: a heartbeat every 90 s, a manifest request every 180 
 
 Each new creative is downloaded once per assigned screen (screens × file size), so serve media through a CDN. Add API processes when CPU stays above 60% or p95 heartbeat latency passes 500 ms; the API keeps no session state, and publish jobs are claimed with row locks, so more processes are safe.
 
+## Backup and restore
+
+`scripts/backup/backup.sh` writes an encrypted `pg_dump` with a manifest of row counts and ledger sums from the same snapshot. `scripts/backup/restore-verify.sh` restores it into an empty database whose name contains `restore`, `verify` or `drill`, and compares both. `--help` on either lists the settings; the connection comes from `PG*` variables and the passphrase from a mode-600 file.
+
+This is **daily-dump level only, not WAL archiving or point-in-time recovery**: a restore loses everything written since the last dump, so it does not meet a 15-minute recovery point. It does not copy object storage, database roles or grants, or the keys that encrypt documents, payout details and MFA secrets; without those keys the restored rows cannot be read.
+
+Nothing schedules it. An operator must run it daily with client tools at least as new as the server (`PG_BIN`), copy both files off the database host with separate credentials, keep the passphrase elsewhere, set retention, alert on failure and repeat the restore check regularly.
+
+**Drill, 29 December 2026, local synthetic data only** (PostgreSQL 17.5, full migrated schema, about 100,000 ledger rows, writes continuing during the backup): restore verified 147 table counts and 28 sums, the schema matched `schema.prisma`, and restoring over the source or a filled target was refused. Not yet run against staging data.
+
 ## Release, migration and rollback
 
 1. Confirm the target database identity. Back it up and test a restore.
@@ -332,7 +342,7 @@ Start with one box, then ten for at least 72 hours, before scaling.
 
 ## Monitoring and incidents
 
-`.github/workflows/website-availability.yml` probes the public site on a schedule. There is no verified error tracking, alerting or backup monitoring.
+`.github/workflows/website-availability.yml` probes the public site on a schedule. There is no verified error tracking, alerting, scheduled backup or backup monitoring.
 
 For admin 5xx errors, run `node scripts/diagnose-super-admin.mjs` in both the web and API containers: it is read-only and prints only PASS/FAIL, Prisma codes and migration counts. Confirm both use the intended database, match request IDs in Coolify logs, check `migrate status` read-only, and fix through a reviewed branch.
 
