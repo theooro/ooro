@@ -217,7 +217,7 @@ Document malware scanning uses a private ClamAV (`ops/staging-clamav/docker-comp
 Creative uploads (web) and company-asset documents (API) are scanned by the same ClamAV before they are stored, and refused if it cannot answer. A deployment must:
 
 - Give the **web** service the scanner settings above and put it on the ClamAV private network. Without them, production creative uploads answer 503.
-- Set ClamAV's `StreamMaxLength`, `MaxFileSize` and `MaxScanSize` to at least `100M` (the creative limit) and `AlertExceedsMax yes`, so a large file is never passed unexamined. The compose file does not set these. Then upload a 100 MB video on staging.
+- Run ClamAV with `ops/staging-clamav/clamd.conf`, which the compose file mounts: size limits above the 100 MB creative limit and `AlertExceedsMax yes`, so a large file is never passed unexamined. Then check the container is healthy and upload a 100 MB video on staging.
 - Allow the API's asset storage credentials to get, put and delete objects. A scanned asset document is copied to `asset-documents-reviewed/`, which no upload URL can overwrite.
 
 Files stored before this release were not scanned.
