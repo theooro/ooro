@@ -16,6 +16,17 @@ import java.security.MessageDigest
 
 data class ApkValidation(val packageName: String, val versionCode: Long, val certificateSha256: String)
 
+internal fun validateReleaseMetadata(release: Release, deviceSdk: Int) {
+    if (!runCatching { java.util.UUID.fromString(release.id) }.isSuccess) error("RELEASE_ID_INVALID")
+    if (!release.packageName.matches(Regex("^[a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z0-9_]+)+$"))) error("RELEASE_PACKAGE_INVALID")
+    if (release.versionCode <= 0 || release.versionName.isBlank() || release.versionName.length > 80) error("RELEASE_VERSION_INVALID")
+    if (release.minSdk < 1 || release.targetSdk < release.minSdk) error("RELEASE_SDK_METADATA_INVALID")
+    if (deviceSdk < release.minSdk) error("APK_MIN_SDK_UNSUPPORTED")
+    if (!release.sha256.matches(Regex("^[0-9a-fA-F]{64}$"))) error("RELEASE_SHA256_INVALID")
+    if (!release.certificateSha256.matches(Regex("^[0-9a-fA-F]{64}$"))) error("RELEASE_CERTIFICATE_INVALID")
+    if (release.sizeBytes <= 0) error("RELEASE_SIZE_INVALID")
+}
+
 internal fun validateReleaseArtifact(
     release: Release,
     packageName: String,

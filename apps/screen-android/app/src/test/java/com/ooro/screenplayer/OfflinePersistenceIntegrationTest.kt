@@ -138,6 +138,45 @@ class OfflinePersistenceIntegrationTest {
         Unit
     }
 
+    @Test fun offlineProcessRecreationRestoresEligibleLegacyChecksumAssetWithoutCreatingProof() = runBlocking {
+        val isolatedFilesDir = File(context.cacheDir, "restart-legacy-${System.nanoTime()}").also { it.mkdirs() }
+        val isolatedContext = object : ContextWrapper(context) { override fun getFilesDir() = isolatedFilesDir }
+        val bytes = "approved cached image for process restart".toByteArray()
+        val checksum = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val item = ManifestItem(
+            "restart-item-${System.nanoTime()}", "campaign", "creative", CreativeType.IMAGE,
+            "https://assets.invalid/creative.jpg", checksum, 30, 1,
+            Instant.parse("2026-11-18T00:00:00Z"), Instant.parse("2026-11-19T00:00:00Z"),
+            emptySet(), null, null, "asset-restart",
+        )
+        val createdAt = Instant.parse("2026-11-18T12:00:00Z")
+        val manifest = DeviceManifest(219, credentials.screenId, "UTC", listOf(item), createdAt.minusSeconds(1))
+        val cache = File(isolatedFilesDir, "creative-cache").also { it.mkdirs() }
+        File(cache, "sha256-$checksum").writeBytes(bytes)
+        val firstProcess = open()
+        firstProcess.manifestDao().put(ManifestEntity(version = 219, timezone = "UTC", validUntil = manifest.validUntil.toString(), json = ManifestCodec.encode(manifest)))
+        assertEquals(0, firstProcess.proofDao().pendingCount())
+        firstProcess.close(); db = null
+
+        // A reopened Room database and the local AssetManager model process death
+        // while offline. The lease is expired, but the approved daily schedule
+        // and campaign window are still active.
+        val reopened = open()
+        val restored = ManifestCodec.parse(reopened.manifestDao().active()!!.json)
+        val restoredAssetIds = AssetManager(isolatedContext).verifiedItemIds(listOf(item))
+        assertEquals(setOf(item.id), restoredAssetIds)
+        val startup = resolveCachedStartup(
+            restored, credentials.screenId, restoredAssetIds, ScheduleEngine(), createdAt,
+            allowExpiredForOfflinePlayback = true,
+        )
+        assertEquals(CachedStartupBlock.NONE, startup.block)
+        assertEquals(item.id, startup.firstItem?.id)
+        assertEquals("selection/restoration must not create a playback proof", 0, reopened.proofDao().pendingCount())
+        assertEquals("asset remains the checksum-addressed legacy file", File(cache, "sha256-$checksum"), AssetManager(isolatedContext).ensure(item))
+        isolatedFilesDir.deleteRecursively()
+        Unit
+    }
+
     @Test fun missingAndCorruptCachedFilesAreNotEligibleAfterOfflineRestart() = runBlocking {
         val directory = File(context.filesDir, "creative-cache").also { it.mkdirs() }
         val assetManager = AssetManager(context)

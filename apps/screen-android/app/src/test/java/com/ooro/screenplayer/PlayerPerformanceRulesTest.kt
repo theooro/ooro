@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.ooro.screenplayer.model.CreativeType
 
 class PlayerPerformanceRulesTest {
     @Test fun staticOrFittingTickerTextDoesNotAnimate() {
@@ -41,6 +42,33 @@ class PlayerPerformanceRulesTest {
         val player = Any()
         assertFalse(needsIdentityBinding(player, player))
         assertTrue(needsIdentityBinding(player, Any()))
+    }
+
+    @Test fun imageToVideoKeepsOutgoingSlotUntilTheDelayedVideoFirstFrame() {
+        assertFalse(canPromoteIncomingCreative(CreativeType.VIDEO, assetVerified = false, videoFirstFrameRendered = true))
+        assertFalse(canPromoteIncomingCreative(CreativeType.VIDEO, assetVerified = true, videoFirstFrameRendered = false))
+        assertTrue(canPromoteIncomingCreative(CreativeType.VIDEO, assetVerified = true, videoFirstFrameRendered = true))
+    }
+
+    @Test fun videoToVideoDoesNotPromotePreparedPlayerBeforeFirstFrame() {
+        val outgoingRemainsVisible = !canPromoteIncomingCreative(CreativeType.VIDEO, assetVerified = true, videoFirstFrameRendered = false)
+        assertTrue(outgoingRemainsVisible)
+        assertTrue(canPromoteIncomingCreative(CreativeType.VIDEO, assetVerified = true, videoFirstFrameRendered = true))
+    }
+
+    @Test fun videoToImagePromotesOnlyAfterChecksumVerifiedImageDecode() {
+        assertFalse(canPromoteIncomingCreative(CreativeType.IMAGE, assetVerified = false, imageDecoded = true))
+        assertFalse(canPromoteIncomingCreative(CreativeType.IMAGE, assetVerified = true, imageDecoded = false))
+        assertTrue(canPromoteIncomingCreative(CreativeType.IMAGE, assetVerified = true, imageDecoded = true))
+    }
+
+    @Test fun proofGateDoesNotStartFromSelectionOrPreparationAndIsIdempotentAfterVisibleDraw() {
+        val gate = FirstVisibleFrameGate()
+        assertEquals(null, gate.firstVisibleElapsedMs)
+        assertTrue(gate.markVisible(12_345L))
+        assertEquals(12_345L, gate.firstVisibleElapsedMs)
+        assertFalse(gate.markVisible(12_346L))
+        assertEquals(12_345L, gate.firstVisibleElapsedMs)
     }
 
     @Test fun mapIsAbsentUnlessNavigationIsActive() {

@@ -14,6 +14,12 @@ import android.util.Log
 class DeviceStore(context: Context) {
     private val prefs = context.getSharedPreferences("ooro_device", Context.MODE_PRIVATE)
     private val cipher = CredentialCipher()
+    /** Screen identity is stored with the encrypted token and is sufficient to
+     * bind an already accepted local manifest while offline. This avoids doing
+     * Android Keystore work on the first-frame path; network calls still require
+     * [credentials] to decrypt the authenticated token. */
+    fun storedPairedScreenId(): String? = prefs.getString("screen_id", null)
+        ?.takeIf { it.isNotBlank() && !prefs.getString("token", null).isNullOrBlank() }
     val deviceId: String get() = prefs.getString("device_id", null) ?: "ooro-${UUID.randomUUID()}".also { prefs.edit().putString("device_id", it).apply() }
     fun credentials(): DeviceCredentials? = prefs.getString("token", null)?.let { encrypted -> runCatching { DeviceCredentials(prefs.getString("device_id", deviceId)!!, prefs.getString("screen_id", "")!!, prefs.getString("workspace_id", "")!!, cipher.decrypt(encrypted), prefs.getString("device_name", "OORO Screen")!!) }.onFailure { Log.w("OoroScreen", "credential read failed; treating device as unpaired") }.getOrNull() }
     fun save(credentials: DeviceCredentials) {

@@ -7,7 +7,7 @@ import org.junit.Test
 import org.junit.Assert.fail
 
 class ApkInstallerPolicyTest {
-    private val release = Release("release-1", "com.ooro.screenplayer", 12, "1.2.0", 26, 35, "a".repeat(64), "b".repeat(64), 1024)
+    private val release = Release("7c2cf38e-285c-45cf-9b10-6a83ca45f0d7", "com.ooro.screenplayer", 12, "1.2.0", 26, 35, "a".repeat(64), "b".repeat(64), 1024)
 
     @Test
     fun pendingUserActionIsDurableAndNotReportedAsSuccess() {
@@ -29,6 +29,18 @@ class ApkInstallerPolicyTest {
         assertRejected("APK_VERSION_MISMATCH") { validateReleaseArtifact(release, release.packageName, 11, release.sha256, release.certificateSha256, 29, release.sizeBytes) }
         assertRejected("APK_SIGNATURE_MISSING") { validateReleaseArtifact(release, release.packageName, 12, release.sha256, null, 29, release.sizeBytes) }
         assertRejected("APK_CERTIFICATE_MISMATCH") { validateReleaseArtifact(release, release.packageName, 12, release.sha256, "c".repeat(64), 29, release.sizeBytes) }
+    }
+
+    @Test fun assignedReleaseMetadataMustBeWellFormedAndCompatibleBeforeDownload() {
+        validateReleaseMetadata(release, 29)
+        assertRejected("RELEASE_ID_INVALID") { validateReleaseMetadata(release.copy(id = "release-1"), 29) }
+        assertRejected("RELEASE_PACKAGE_INVALID") { validateReleaseMetadata(release.copy(packageName = "bad package"), 29) }
+        assertRejected("RELEASE_VERSION_INVALID") { validateReleaseMetadata(release.copy(versionCode = 0), 29) }
+        assertRejected("RELEASE_SDK_METADATA_INVALID") { validateReleaseMetadata(release.copy(targetSdk = 25), 29) }
+        assertRejected("APK_MIN_SDK_UNSUPPORTED") { validateReleaseMetadata(release.copy(minSdk = 30, targetSdk = 35), 29) }
+        assertRejected("RELEASE_SHA256_INVALID") { validateReleaseMetadata(release.copy(sha256 = "not-a-digest"), 29) }
+        assertRejected("RELEASE_CERTIFICATE_INVALID") { validateReleaseMetadata(release.copy(certificateSha256 = "not-a-certificate"), 29) }
+        assertRejected("RELEASE_SIZE_INVALID") { validateReleaseMetadata(release.copy(sizeBytes = 0), 29) }
     }
 
     private fun assertRejected(expected: String, block: () -> Unit) {

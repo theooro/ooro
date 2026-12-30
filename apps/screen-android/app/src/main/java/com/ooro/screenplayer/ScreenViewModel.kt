@@ -38,9 +38,9 @@ sealed interface ScreenState { data object Preparing : ScreenState; data class S
 internal fun shouldEnqueueProofSync(pendingProofCount: Int): Boolean = pendingProofCount > 0
 
 class ScreenViewModel(private val context: Context, private val store: DeviceStore, private val api: DeviceApi, private val db: OoroDatabase, private val assets: AssetManager) : ViewModel() {
-    private val _pairedScreenId = MutableStateFlow(store.credentials()?.screenId)
+    private val _pairedScreenId = MutableStateFlow(store.storedPairedScreenId())
     val pairedScreenId: StateFlow<String?> = _pairedScreenId
-    private val _state = MutableStateFlow<ScreenState>(if (store.credentials() == null) ScreenState.Setup() else ScreenState.Preparing)
+    private val _state = MutableStateFlow<ScreenState>(if (store.storedPairedScreenId() == null) ScreenState.Setup() else ScreenState.Preparing)
     val state: StateFlow<ScreenState> = _state
     private val _diagnostic = MutableStateFlow("Not synced yet")
     val diagnostic: StateFlow<String> = _diagnostic
@@ -51,8 +51,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     private val _pairing = MutableStateFlow(false)
     val pairing: StateFlow<Boolean> = _pairing
     val deviceId get() = store.deviceId
-    val isPaired get() = store.credentials() != null
-    val screenId get() = store.credentials()?.screenId ?: "—"
+    val isPaired get() = store.storedPairedScreenId() != null
+    val screenId get() = store.storedPairedScreenId() ?: "—"
     val manifestVersion get() = active?.version?.toString() ?: "—"
     fun refreshLocationPermission() {
         val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED || androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -112,6 +112,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     // verified asset cache have been restored.
     private val cachedStartupReady = CompletableDeferred<Unit>()
     init {
+        StartupTrace.mark("view_model_initialized")
         runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
         location.start()
         viewModelScope.launch {
@@ -188,16 +189,50 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             }
         }
         viewModelScope.launch {
+            StartupTrace.mark("room_restore_started")
             try {
                 val stored = db.manifestDao().active()
-                val pairedScreenId = store.credentials()?.screenId
+                StartupTrace.mark("room_restore_completed", "present=${stored != null}")
+                val pairedScreenId = store.storedPairedScreenId()
+                StartupTrace.mark("paired_identity_available", "present=${pairedScreenId != null}")
                 val parsed = stored?.let { entity -> runCatching { ManifestCodec.parse(entity.json) }.onFailure { error ->
                     Log.e("OoroScreen", "cached manifest rejected; no cached playlist will be selected", error)
                 }.getOrNull() }
                 val identityMatched = parsed?.takeIf { it.screenId == pairedScreenId }
+                val now = Instant.now()
+                val candidates = cachedStartupCandidates(identityMatched, pairedScreenId, scheduler, now)
+                StartupTrace.mark("eligible_candidates", "count=${candidates.size}")
+                val candidateVerificationStartedAt = SystemClock.elapsedRealtime()
+                val initiallyVerified = linkedSetOf<String>()
+                for ((index, candidate) in candidates.withIndex()) {
+                    val verified = runCatching { assets.verifiedItemIds(listOf(candidate)) }.getOrDefault(emptySet())
+                    if (candidate.id in verified) {
+                        initiallyVerified += candidate.id
+                        StartupTrace.mark("eligible_checksum_verified", "candidateIndex=$index candidateCount=${candidates.size} verified=true durationMs=${SystemClock.elapsedRealtime() - candidateVerificationStartedAt}")
+                        break
+                    }
+                }
+                StartupTrace.mark("eligible_checksum_verification", "verified=${initiallyVerified.size}/${candidates.size} durationMs=${SystemClock.elapsedRealtime() - candidateVerificationStartedAt}")
+                val firstResolution = resolveCachedStartup(parsed, pairedScreenId, initiallyVerified, scheduler, now, allowExpiredForOfflinePlayback = true)
+                active = firstResolution.manifest
+                _cachedPlaybackAllowed.value = firstResolution.manifest != null && firstResolution.manifest.screenId == pairedScreenId
+                _diagnostics.value = _diagnostics.value.copy(manifestLastSyncAt = lastManifestSyncAt(context))
+                if (firstResolution.firstItem != null) {
+                    _verifiedAssetIds.value = initiallyVerified
+                    _state.value = ScreenState.Player(firstResolution.manifest!!)
+                    StartupTrace.mark("creative_selected", "creativeId=${firstResolution.firstItem.creativeId} itemId=${firstResolution.firstItem.id}")
+                }
+
+                // Audit the rest of the paired accepted manifest after publishing
+                // the already eligible, checksum-verified cached candidate. The
+                // authenticated sync/heartbeat loop remains gated on this full audit.
+                val fullAuditStartedAt = SystemClock.elapsedRealtime()
                 _verifiedAssetIds.value = identityMatched?.let { manifest ->
                     runCatching { assets.verifiedItemIds(manifest.items + listOfNotNull(manifest.sponsoredItem)) }.getOrDefault(emptySet())
                 } ?: emptySet()
+                val auditedCount = _verifiedAssetIds.value.size
+                val requiredCount = identityMatched?.let { it.items.count { item -> item.url.isNotBlank() } + if (it.sponsoredItem?.url?.isNotBlank() == true) 1 else 0 } ?: 0
+                StartupTrace.mark("full_manifest_asset_audit", "verified=$auditedCount/$requiredCount durationMs=${SystemClock.elapsedRealtime() - fullAuditStartedAt}")
                 val startup = resolveCachedStartup(parsed, pairedScreenId, _verifiedAssetIds.value, scheduler, Instant.now(), allowExpiredForOfflinePlayback = true)
                 active = startup.manifest
                 _cachedPlaybackAllowed.value = startup.manifest != null && startup.manifest.screenId == pairedScreenId
@@ -217,6 +252,17 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                         else if (startup.block == CachedStartupBlock.NO_ELIGIBLE_VERIFIED_ASSET) _diagnostic.value = "No eligible verified cached ad · reconnect to refresh approved content"
                     }
                 }
+                if (active == null) {
+                    pairedScreenId?.let { screenId ->
+                        _state.value = ScreenState.Player(fallback(screenId))
+                        _diagnostic.value = when {
+                            parsed == null -> "No cached manifest · waiting for authenticated sync"
+                            pairedScreenId != parsed.screenId -> "Cached manifest belongs to another screen · content withheld"
+                            else -> "No authorized cached manifest · content withheld"
+                        }
+                    }
+                }
+                startup.firstItem?.let { item -> StartupTrace.mark("full_audit_selected", "creativeId=${item.creativeId} itemId=${item.id}") }
             } catch (error: Exception) {
                 Log.e("OoroScreen", "cached startup restore failed; playlist unavailable", error)
                 _diagnostic.value = "Cached content could not be verified · reconnect to refresh approved content"
@@ -390,7 +436,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     }
     /** The renderer and offer panel use the same manifest item for every frame. */
     fun activatePresentation(item: ManifestItem) { if (_currentCreative.value?.id != item.id) _currentCreative.value = item }
-    fun creativeStarted(item: ManifestItem) { if (!playback.start(PlaybackSession(java.util.UUID.randomUUID().toString(), item.id, item.campaignId, item.creativeId, item.assetId, Instant.now(), item.durationSeconds * 1000L))) return; scheduler.recordStarted(item); _currentCreative.value = item; playbackPositionMs = 0; reportPlayback(item, "PLAYING") }
+    fun creativeStarted(item: ManifestItem) { if (!playback.start(PlaybackSession(java.util.UUID.randomUUID().toString(), item.id, item.campaignId, item.creativeId, item.assetId, Instant.now(), item.durationSeconds * 1000L))) return; StartupTrace.mark("proof_started", "creativeId=${item.creativeId} itemId=${item.id}"); scheduler.recordStarted(item); _currentCreative.value = item; playbackPositionMs = 0; reportPlayback(item, "PLAYING") }
     fun creativePosition(item: ManifestItem, positionMs: Long) { if (session?.itemId == item.id) playbackPositionMs = positionMs.coerceAtLeast(0) }
     fun creativeFinished(item: ManifestItem, actualMs: Long, success: Boolean, reason: String? = null) { val s = playback.finish(item.id) ?: return; val accepted = success && (item.type != CreativeType.VIDEO || ProofPolicy().videoSuccess(s.expectedDurationMs, actualMs)); reportPlayback(item, if (accepted) "IDLE" else "FAILED", actualMs); playbackPositionMs = null; if (_currentCreative.value?.id == item.id) _currentCreative.value = null; _playbackOffset.value = _playbackOffset.value + 1; viewModelScope.launch { proof.record(ProofOfPlay(eventId = s.eventId, screenId = store.credentials()?.screenId ?: "", deviceId = deviceId, campaignId = s.campaignId, creativeId = s.creativeId, scheduleItemId = s.itemId, startedAt = s.startedAt, endedAt = Instant.now(), expectedDurationMs = s.expectedDurationMs, actualPlayedMs = actualMs, success = accepted, failureReason = reason ?: if (!accepted) "PLAYBACK_BELOW_COMPLETION_POLICY" else null, appVersion = BuildConfig.VERSION_NAME, assetId = s.assetId)) } }
     fun sponsoredDisplayCompleted(item: ManifestItem, displayedMs: Long) {
@@ -481,7 +527,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         runCatching { db.errorDao().add(ErrorEntity(message = message)); db.errorDao().prune() }
     }
     fun retryQueue() { ProofSyncScheduler.enqueue(context, "diagnostic-retry") }
-    private fun fallback(c: DeviceCredentials) = DeviceManifest(0,c.screenId,BuildConfig.DEFAULT_TIMEZONE,emptyList(),null)
+    private fun fallback(credentials: DeviceCredentials) = fallback(credentials.screenId)
+    private fun fallback(screenId: String) = DeviceManifest(0,screenId,BuildConfig.DEFAULT_TIMEZONE,emptyList(),null)
     override fun onCleared() { runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }; manifestRefreshJob?.cancel(); reconnectJob?.cancel(); location.stop(); super.onCleared() }
     companion object { fun factory(context: Context) = object: ViewModelProvider.Factory { override fun <T:ViewModel> create(type:Class<T>):T = ScreenViewModel(context,DeviceStore(context),ApiProvider(DeviceStore(context)).api,OoroDatabase.get(context),AssetManager(context)) as T } }
 }

@@ -108,6 +108,28 @@ internal data class CachedStartupResolution(
     val block: CachedStartupBlock,
 )
 
+/**
+ * Returns only currently schedulable primary items from the paired screen's
+ * accepted manifest. Startup can checksum this small ordered set first and
+ * publish playback before auditing non-eligible future manifest entries.
+ */
+internal fun cachedStartupCandidates(
+    manifest: DeviceManifest?,
+    pairedScreenId: String?,
+    scheduler: ScheduleEngine,
+    now: Instant,
+    allowExpiredForOfflinePlayback: Boolean = true,
+): List<ManifestItem> {
+    if (manifest == null || pairedScreenId == null || manifest.screenId != pairedScreenId) return emptyList()
+    if (!manifestIsAuthorizedAt(manifest, now) && !allowExpiredForOfflinePlayback) return emptyList()
+    val eligible = scheduler.eligible(manifest, now)
+    // ScheduleEngine.next prefers paced placements whenever any are due. Keep
+    // that ordering, but let startup checksum one candidate at a time instead
+    // of hashing every creative before the first visible frame.
+    val paced = eligible.filter { it.intervalSeconds > 0 }
+    return (if (paced.isNotEmpty()) paced else eligible).distinctBy { it.id }
+}
+
 /** Resolves the persisted playlist without any network access or proof side effects. */
 internal fun resolveCachedStartup(
     manifest: DeviceManifest?,

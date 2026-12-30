@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
@@ -77,6 +78,7 @@ import com.ooro.screenplayer.player.Media3CreativePlayer
 import com.ooro.screenplayer.player.CreativeScaleBehavior
 import com.ooro.screenplayer.player.creativeScaleBehavior
 import com.ooro.screenplayer.player.decodeCreativeImage
+import com.ooro.screenplayer.player.decodeCreativeVideoPoster
 import com.ooro.screenplayer.player.fittedContentBounds
 import com.ooro.screenplayer.player.usesSidebar80
 import com.ooro.screenplayer.player.usesSponsoredLayout
@@ -126,6 +128,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(state: android.os.Bundle?) {
         super.onCreate(state)
+        StartupTrace.activityStarted()
         val clockFilter = IntentFilter().apply {
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
@@ -154,6 +157,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
+        StartupTrace.mark("activity_resumed")
         vm.onActivityResumed(intent?.getStringExtra(com.ooro.screenplayer.sync.RESTART_RESUME_EXTRA))
         intent?.removeExtra(com.ooro.screenplayer.sync.RESTART_RESUME_EXTRA)
         if (::permissionHistory.isInitialized) {
@@ -590,6 +594,11 @@ internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId
     SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.AD_COMPOSITION) }
     val item = selectedItem
     val fitMode = fitModeOverride ?: item?.fitMode ?: FitMode.FIT
+    val imageLifecycleOwner = LocalLifecycleOwner.current
+    val imageLifecycleState by imageLifecycleOwner.lifecycle.currentStateFlow.collectAsState()
+    val lifecycleState = imageLifecycleState
+    val imageFirstVisibleAtMs = remember(item?.id, playbackKey) { mutableStateOf<Long?>(null) }
+    val imageFirstDrawGate = remember(item?.id, playbackKey) { FirstVisibleFrameGate() }
     // Keep the last successfully decoded image on screen while the next asset is
     // resolved and decoded. Otherwise the empty-state copy flashes between ads.
     var lastReadyImage by remember { mutableStateOf<Pair<androidx.compose.ui.graphics.ImageBitmap, FitMode>?>(null) }
@@ -645,23 +654,29 @@ internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId
                 // Compose may draw a retained display list after disposal. Recycling the
                 // bitmap synchronously can crash that frame; allow the bitmap to be GC'd.
                 val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
-                if (imageBitmap != null) SideEffect {
-                    if (lastReadyImage?.first !== imageBitmap || lastReadyImage?.second != fitMode) {
-                        lastReadyImage = imageBitmap to fitMode
-                    }
-                }
                 LaunchedEffect(item.id, playbackKey, path, widthPx, heightPx) {
                     val loaded = snapshotFlow { bitmapState.value to doneState.value }.first { it.first != null || it.second }
-                    if (preview == null) {
-                        if (recordProof) {
-                            vm?.creativeStarted(item)
-                            if (loaded.first == null) vm?.creativeFinished(item, 0, false, "IMAGE_DECODE_FAILED")
-                            else { kotlinx.coroutines.delay(item.durationSeconds * 1000L); vm?.creativeFinished(item, item.durationSeconds * 1000L, true) }
-                        }
+                    if (preview == null && loaded.first == null) {
+                        vm?.markAssetUnavailable(item.id)
+                    } else if (preview == null && recordProof) {
+                        val visibleAt = snapshotFlow { imageFirstVisibleAtMs.value }.first { it != null }!!
+                        val durationMs = item.durationSeconds.coerceAtLeast(1) * 1_000L
+                        val remaining = (durationMs - (SystemClock.elapsedRealtime() - visibleAt)).coerceAtLeast(0L)
+                        kotlinx.coroutines.delay(remaining)
+                        vm?.creativeFinished(item, (SystemClock.elapsedRealtime() - visibleAt).coerceAtLeast(0L), true)
                     }
                 }
-                if (imageBitmap != null) Image(
-                    imageBitmap, "OORO creative", Modifier.fillMaxSize().clipToBounds().then(
+                if (imageBitmap != null && canPromoteIncomingCreative(CreativeType.IMAGE, assetVerified = path != null, imageDecoded = true)) Image(
+                    imageBitmap, "OORO creative", Modifier.fillMaxSize().clipToBounds().then(if (preview == null) Modifier.drawWithContent {
+                        drawContent()
+                        if (imageLifecycleState == Lifecycle.State.RESUMED && imageFirstVisibleAtMs.value == null && imageFirstDrawGate.markVisible(SystemClock.elapsedRealtime())) {
+                            val visibleAt = imageFirstDrawGate.firstVisibleElapsedMs ?: SystemClock.elapsedRealtime()
+                            imageFirstVisibleAtMs.value = visibleAt
+                            lastReadyImage = imageBitmap to fitMode
+                            StartupTrace.mark("first_visible_frame", "type=image creativeId=${item.creativeId} itemId=${item.id}")
+                            if (recordProof) vm?.creativeStarted(item)
+                        }
+                    } else Modifier).then(
                         if (preview == null) Modifier else Modifier.onSizeChanged { bounds ->
                             val content = fittedContentBounds(bitmap!!.width, bitmap!!.height, bounds.width, bounds.height)
                             Log.i("OoroRenderTest", "image creativeId=${item.creativeId} sourcePx=${bitmap!!.width}x${bitmap!!.height} mediaPx=${content.width}x${content.height} viewportPx=${bounds.width}x${bounds.height} fit=${item.fitMode}")
@@ -677,18 +692,25 @@ internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId
         }
         else {
             val context = LocalContext.current
-            val lifecycleOwner = LocalLifecycleOwner.current
-            val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
             var videoFrameReady by remember(item.id, playbackKey) { mutableStateOf(false) }
+            var videoProofStarted by remember(item.id, playbackKey) { mutableStateOf(false) }
             var videoSize by remember(item.id, playbackKey) { mutableStateOf(androidx.media3.common.VideoSize.UNKNOWN) }
             var videoViewport by remember(item.id, playbackKey) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+            val videoPosterBitmap by produceState<Bitmap?>(null, path, lastReadyImage == null, preview != null) {
+                value = if (path != null && preview == null && lastReadyImage == null) {
+                    withContext(Dispatchers.IO) {
+                        decodeCreativeVideoPoster(path!!, context.resources.displayMetrics.widthPixels, context.resources.displayMetrics.heightPixels)
+                    }
+                } else null
+            }
+            val videoPoster = remember(videoPosterBitmap) { videoPosterBitmap?.asImageBitmap() }
             val playerKey = remember(item.id, playbackKey, preview != null) { CreativePlaybackKey(item.id, playbackKey, preview != null) }
             val playerViewRef = remember { arrayOfNulls<PlayerView>(1) }
             val creative = remember(playerKey) {
                 Log.i("OoroScreen", "media player created creativeId=${item.creativeId} itemId=${item.id} key=$playbackKey")
                 Media3CreativePlayer(
                     context.applicationContext,
-                    onStarted = { if (preview == null && recordProof) vm?.creativeStarted(item) },
+                    onStarted = { },
                     onCompleted = { ms ->
                         if (preview == null) {
                             captureLastVideoFrame(playerViewRef[0], fitMode)?.let { lastReadyImage = it }
@@ -704,7 +726,7 @@ internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId
                     onPosition = { position -> if (preview == null && recordProof) vm?.creativePosition(item, position) },
                     onVideoSize = { size -> videoSize = size },
                     onFirstFrameRendered = {
-                        Log.i("OoroScreen", "creative handoff incoming video frame rendered")
+                        StartupTrace.mark("video_first_frame_ready", "creativeId=${item.creativeId} itemId=${item.id}")
                         videoFrameReady = true
                     },
                     repeatOne = preview != null
@@ -717,6 +739,16 @@ internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId
                     val source = if (rotation == 90 || rotation == 270) videoSize.height to aspectWidth else aspectWidth to videoSize.height
                     val content = fittedContentBounds(source.first, source.second, videoViewport.width, videoViewport.height)
                     Log.i("OoroRenderTest", "video creativeId=${item.creativeId} sourcePx=${videoSize.width}x${videoSize.height} rotation=$rotation pixelRatio=${videoSize.pixelWidthHeightRatio} mediaPx=${content.width}x${content.height} viewportPx=${videoViewport.width}x${videoViewport.height} fit=${item.fitMode}")
+                }
+            }
+            LaunchedEffect(item.id, playbackKey, videoFrameReady, lifecycleState) {
+                if (preview != null || !videoFrameReady || lifecycleState != Lifecycle.State.RESUMED) return@LaunchedEffect
+                withFrameNanos { }
+                StartupTrace.mark("surface_swapped", "type=video creativeId=${item.creativeId} itemId=${item.id}")
+                StartupTrace.mark("first_visible_frame", "type=video creativeId=${item.creativeId} itemId=${item.id}")
+                if (recordProof && !videoProofStarted) {
+                    videoProofStarted = true
+                    vm?.creativeStarted(item)
                 }
             }
             LaunchedEffect(lifecycleState, creative) {
@@ -738,11 +770,14 @@ internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId
                 modifier = Modifier.fillMaxSize().clipToBounds()
                     .then(if (preview == null) Modifier else Modifier.onSizeChanged { bounds -> videoViewport = bounds }),
                 update = { view ->
-                    // If a retained outgoing frame exists, keep the new PlayerView
-                    // hidden until its first frame so its shutter/artwork cannot cover
-                    // the outgoing image. Without a snapshot, let Media3 retain its
-                    // prior video surface during an in-place video-to-video reset.
-                    view.alpha = if (preview != null || videoFrameReady || lastReadyImage == null) 1f else 0f
+                    // Never expose the new video surface's shutter. The outgoing
+                    // image/video poster remains visible until Media3 renders a frame.
+                    val videoReady = canPromoteIncomingCreative(
+                        CreativeType.VIDEO,
+                        assetVerified = path != null,
+                        videoFirstFrameRendered = videoFrameReady,
+                    )
+                    view.alpha = if (preview != null || videoReady) 1f else 0f
                     if (needsIdentityBinding(view.player, creative.player)) {
                         Log.i("OoroScreen", "video surface rebound creativeId=${item.creativeId} itemId=${item.id}")
                         view.player = creative.player
@@ -753,7 +788,11 @@ internal fun nextScheduleBoundary(item: ManifestItem, now: Instant, zone: ZoneId
                 onRelease = { view -> if (playerViewRef[0] === view) playerViewRef[0] = null; view.player = null; Log.i("OoroScreen", "video surface released creativeId=${item.creativeId} itemId=${item.id}") }
             )
             if (!videoFrameReady && preview == null) {
-                lastReadyImage?.let { retained -> Image(retained.first, "OORO creative", Modifier.fillMaxSize().clipToBounds(), contentScale = retained.second.toContentScale()) }
+                val retained = lastReadyImage ?: videoPoster?.let { it to fitMode }
+                if (retained != null) Image(retained.first, "OORO creative", Modifier.fillMaxSize().clipToBounds(), contentScale = retained.second.toContentScale())
+                else Box(Modifier.fillMaxSize().background(Panel), contentAlignment = Alignment.Center) {
+                    Text("Loading verified video…", color = Muted, fontSize = 14.sp)
+                }
             }
         }
     }
