@@ -5,7 +5,7 @@ export function validDisplayLocation(point: Partial<LocationPoint>, now = new Da
     && Number.isFinite(point.longitude) && point.longitude! >= -180 && point.longitude! <= 180
     && Number.isFinite(point.accuracyMeters) && point.accuracyMeters! >= 0
     && point.occurredAt instanceof Date && Number.isFinite(point.occurredAt.getTime())
-    && point.occurredAt.getTime() <= now.getTime() + 2 * 60_000
+    && point.occurredAt.getTime() <= now.getTime()
     && point.occurredAt.getTime() >= now.getTime() - 10 * 60_000
   }
 

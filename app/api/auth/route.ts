@@ -3,7 +3,6 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { Prisma } from "@prisma/client";
 import { WEB_SESSION_COOKIE } from "@/lib/auth/session";
-import { testUsers } from "@/lib/auth/test-users";
 import { webPrisma } from "@/lib/web-prisma";
 import { normalizeIndianPhone } from "@/apps/api/src/domain/phone";
 import { isPublicAccountType } from "@/apps/api/src/domain/web-account";
@@ -45,14 +44,13 @@ export async function POST(request: Request) {
     const attempt = accountType ? null : await loginAttempt(webPrisma, `web:${email}`, ip);
     // Credential verification does not hold a database transaction open during scrypt.
     let account = !accountType ? await webPrisma.webAccount.findUnique({ where: { email } }) : null;
-    const developmentUser = process.env.NODE_ENV !== "production" ? testUsers.find(user => user.email === email && user.password === password) : undefined;
-    if (!accountType && !(account && await verifyPassword(password, account.passwordHash)) && !developmentUser) return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
+    if (!accountType && !(account && await verifyPassword(password, account.passwordHash))) return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
     await attempt?.succeeded();
-    const passwordHash = accountType || (!account && developmentUser) ? await hashPassword(password) : undefined;
+    const passwordHash = accountType ? await hashPassword(password) : undefined;
     account = await webPrisma.$transaction(async tx => {
       const resolved = accountType
         ? await tx.webAccount.create({ data: { email, passwordHash: passwordHash!, name, accountType, phone } })
-        : account ?? await tx.webAccount.upsert({ where: { email }, create: { email, passwordHash: passwordHash!, name: developmentUser!.name, accountType: developmentUser!.role }, update: {} });
+        : account!;
       await tx.webSession.create({ data: { tokenHash: tokenHash(token), ownerEmail: email, expiresAt: new Date(Date.now() + 30 * 86400000) } });
       const previous = currentToken(request);
       if (previous) await tx.webSession.deleteMany({ where: { tokenHash: tokenHash(previous) } });
