@@ -1,7 +1,9 @@
 import type { Prisma } from '@prisma/client'
 import { config } from '../config.js'
 import { ApiError, notFound } from '../errors.js'
-import { RELEASING_PAYOUT_STATES } from './money-workflow.js'
+import { lockDriver } from './driver-consent.js'
+import { heldAvailableEarningAmount } from './earning-reconciliation.js'
+import { RELEASING_PAYOUT_STATES } from './money-constants.js'
 
 // Earnings remain gross ledger entries. A withdrawal consumes availability
 // until finance confirms a failure, cancellation or reversal.
@@ -9,6 +11,8 @@ export async function driverBalance(tx: Prisma.TransactionClient, driverId: stri
   const earnings = await tx.earningEntry.groupBy({
     by: ['status'], where: { driverId }, _sum: { amountMinor: true },
   })
+  // Keep original ledger rows untouched; only available money is held from payout use.
+  const held = await heldAvailableEarningAmount(tx, driverId)
   const used = await tx.payout.aggregate({
     where: { driverId, status: { notIn: RELEASING_PAYOUT_STATES } },
     _sum: { amountMinor: true },
@@ -16,7 +20,8 @@ export async function driverBalance(tx: Prisma.TransactionClient, driverId: stri
   const sum = (status?: string) => earnings.reduce((total, row) =>
     !status || row.status === status ? total + (row._sum.amountMinor ?? 0n) : total, 0n)
   return {
-    availableBalanceMinor: sum('AVAILABLE') - (used._sum.amountMinor ?? 0n),
+    availableBalanceMinor: sum('AVAILABLE') - held - (used._sum.amountMinor ?? 0n),
+    heldForReconciliationMinor: held,
     pendingBalanceMinor: sum('PENDING') + sum('VERIFIED'),
     lifetimeEarningsMinor: sum() - sum('REVERSED'),
     currency: 'INR',
@@ -25,7 +30,9 @@ export async function driverBalance(tx: Prisma.TransactionClient, driverId: stri
 
 export async function requestPayout(tx: Prisma.TransactionClient, driverId: string,
   input: { payoutMethodId: string; amountMinor: bigint; idempotencyKey: string }) {
-  // Serialize this driver's requests before reading the balance or retry key.
+  // Use the same lock as ride events/cancellation, so a payout cannot cross a committed cancel.
+  await lockDriver(tx, driverId)
+  // Also serialize this driver's requests before reading the balance or retry key.
   await tx.$queryRaw`SELECT id FROM "Driver" WHERE id = ${driverId}::uuid FOR UPDATE`
   const prior = await tx.payout.findUnique({ where: { idempotencyKey: input.idempotencyKey } })
   if (prior) {

@@ -13,7 +13,7 @@ import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 
 /** A pinned backend key is obtained over authenticated HTTPS, never from the peer or the receipt. */
-class LinkReceiptVerifier(signingSpki: String, private val signingKid: String) {
+internal class LinkJwsVerifier(signingSpki: String, private val signingKid: String) {
     private val publicKey: PublicKey = KeyFactory.getInstance("EC").generatePublic(
         X509EncodedKeySpec(Base64.getDecoder().decode(signingSpki)),
     ).also {
@@ -21,13 +21,13 @@ class LinkReceiptVerifier(signingSpki: String, private val signingKid: String) {
         require(it is ECPublicKey && it.params.curve == params.curve && it.params.generator == params.generator && it.params.order == params.order && it.params.cofactor == params.cofactor)
     }
 
-    internal fun verify(token: String): JSONObject? = runCatching {
+    fun verify(token: String, type: String): JSONObject? = runCatching {
         require(token.toByteArray(StandardCharsets.UTF_8).size <= 8192)
         val parts = token.split('.')
         require(parts.size == 3)
         val header = JSONObject(String(Base64.getUrlDecoder().decode(parts[0]), StandardCharsets.UTF_8))
         require(header.getString("alg") == "ES256")
-        require(header.getString("typ") == "ooro-link-receipt+jws")
+        require(header.getString("typ") == type)
         require(header.getString("kid") == signingKid)
         require(!header.has("crit") && !header.has("b64"))
         val signature = Base64.getUrlDecoder().decode(parts[2])
@@ -51,4 +51,10 @@ class LinkReceiptVerifier(signingSpki: String, private val signingKid: String) {
         val body = integer(0) + integer(32)
         return byteArrayOf(0x30, body.size.toByte()) + body
     }
+}
+
+/** A backend receipt can release a queued origin record only after standard JCA verification. */
+class LinkReceiptVerifier(signingSpki: String, signingKid: String) {
+    private val verifier = LinkJwsVerifier(signingSpki, signingKid)
+    internal fun verify(token: String): JSONObject? = verifier.verify(token, "ooro-link-receipt+jws")
 }

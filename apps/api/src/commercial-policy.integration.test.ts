@@ -5,6 +5,9 @@ import { prisma } from './prisma.js'
 import { accrueDuty, accrueRide } from './domain/compensation.js'
 import { scanCancelledEarnings } from './domain/earning-reconciliation.js'
 import { playTotals } from './domain/proof-totals.js'
+import { driverBalance, requestPayout } from './domain/payout-balance.js'
+import { movePayout } from './domain/money-workflow.js'
+import { config } from './config.js'
 
 const enabled = process.env.OORO_COMMERCIAL_POLICY_TESTS === 'true' && /^postgresql:\/\/[^@]+@127\.0\.0\.1:56510\/ooro_test_continuation(?:\?|$)/.test(process.env.DATABASE_URL ?? '')
 test.after(async () => { await prisma.$disconnect() })
@@ -36,9 +39,17 @@ test('commercial policy: simultaneous overlapping rides earn the same advertisin
 test('commercial policy: cancellation flags original money and preserves advertiser delivery and approved duty pay', { skip: !enabled }, async () => {
   const f = await fixture('DUTY_SESSION'), ride = await f.ride()
   await f.proof(ride.id)
-  const incorrect = await prisma.earningEntry.create({ data: { driverId: f.driver.id, rideId: ride.id, type: 'RIDE_EARNING', amountMinor: 999n, status: 'AVAILABLE', metadata: { original: 'audit evidence' }, availableAt: f.end } })
+  const incorrect = await prisma.earningEntry.create({ data: { driverId: f.driver.id, rideId: ride.id, type: 'RIDE_EARNING', amountMinor: config.payoutMinimumMinor, status: 'AVAILABLE', metadata: { original: 'audit evidence' }, availableAt: f.end } })
+  const method = await prisma.payoutMethod.create({ data: { driverId: f.driver.id, type: 'UPI', verified: true, maskedValue: 'synthetic', secretRef: 'fixture' } })
   const duty = await prisma.dutySession.create({ data: { driverId: f.driver.id, startedAt: f.start, endedAt: f.end, status: 'ENDED' } })
   await prisma.rideEvent.create({ data: { rideId: ride.id, eventId: randomUUID(), provider: 'OORO_NATIVE', eventType: 'RIDE_CANCELLED', occurredAt: f.end, confidence: 1 } })
+  const beforeReconciliation = await prisma.$transaction(tx => driverBalance(tx, f.driver.id))
+  assert.equal(beforeReconciliation.availableBalanceMinor, 0n, 'cancelled ride money is unavailable before a reconciliation job runs')
+  assert.equal(beforeReconciliation.heldForReconciliationMinor, config.payoutMinimumMinor)
+  await assert.rejects(
+    prisma.$transaction(tx => requestPayout(tx, f.driver.id, { payoutMethodId: method.id, amountMinor: config.payoutMinimumMinor, idempotencyKey: randomUUID() })),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'INVALID_PAYOUT_AMOUNT',
+  )
   const beforeDelivery = await playTotals(prisma, { campaignId: f.campaign.id, completed: true, status: 'VALID' })
   await prisma.$transaction(tx => accrueRide(tx, ride.id))
   await prisma.$transaction(tx => accrueDuty(tx, duty.id))
@@ -54,6 +65,25 @@ test('commercial policy: cancellation flags original money and preserves adverti
   const scan = await prisma.$transaction(tx => scanCancelledEarnings(tx, f.driver.id, { userId: f.user.id, role: 'FINANCE' }))
   assert.equal(scan.flagged, 0)
   assert.equal(scan.financialRecordsChanged, 0)
+})
+
+test('commercial policy: cancellation hold blocks a previously requested payout from entering processing', { skip: !enabled }, async () => {
+  const f = await fixture(), ride = await f.ride()
+  const earning = await prisma.earningEntry.create({ data: { driverId: f.driver.id, rideId: ride.id, type: 'RIDE_EARNING', amountMinor: config.payoutMinimumMinor, status: 'AVAILABLE' } })
+  const methodReviewer = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
+  const payoutReviewer = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
+  const processor = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
+  const method = await prisma.payoutMethod.create({ data: { driverId: f.driver.id, type: 'UPI', verified: true, status: 'VERIFIED', reviewedBy: methodReviewer.id, maskedValue: 'synthetic', secretRef: 'fixture' } })
+  const payout = await prisma.$transaction(tx => requestPayout(tx, f.driver.id, { payoutMethodId: method.id, amountMinor: config.payoutMinimumMinor, idempotencyKey: randomUUID() }))
+  await prisma.$transaction(tx => movePayout(tx, payout.id, { to: 'UNDER_REVIEW' }, { userId: payoutReviewer.id, role: 'FINANCE' }))
+  await prisma.rideEvent.create({ data: { rideId: ride.id, eventId: randomUUID(), provider: 'OORO_NATIVE', eventType: 'RIDE_CANCELLED', occurredAt: f.end, confidence: 1 } })
+
+  await assert.rejects(
+    prisma.$transaction(tx => movePayout(tx, payout.id, { to: 'PROCESSING' }, { userId: processor.id, role: 'FINANCE' })),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'PAYOUT_RECONCILIATION_HOLD',
+  )
+  assert.equal((await prisma.payout.findUniqueOrThrow({ where: { id: payout.id } })).status, 'UNDER_REVIEW')
+  assert.deepEqual(await prisma.earningEntry.findUniqueOrThrow({ where: { id: earning.id } }), earning)
 })
 
 test('commercial policy: unknown historical coverage blocks overlapping new ad compensation without modifying history', { skip: !enabled }, async () => {

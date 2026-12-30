@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.ooro.link.LinkOutbox
 import com.ooro.link.LinkReceiptVerifier
+import com.ooro.link.LinkSyncCoordinator
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
@@ -94,6 +95,22 @@ class LinkOutboxTest {
         assertEquals(2, queue().history().size)
         assertTrue(queue().history().all { it.state == LinkOutbox.State.QUARANTINED })
         assertEquals(setOf("REFUSED", "EXPIRED"), queue().history().map { it.reason }.toSet())
+    }
+
+    @Test fun rejectedReceiptIsReviewRequiredAndNeverReportedAsBackendConfirmed() {
+        val outbox = queue()
+        outbox.enqueue(message())
+        val coordinator = LinkSyncCoordinator(outbox, verifier, { _ ->
+            listOf(receipt(outbox.pending(now).single(), "REJECTED"))
+        }, enabled = { true })
+
+        val result = coordinator.synchronize(now, internetAvailable = true)
+
+        assertEquals(LinkSyncCoordinator.State.REVIEW_REQUIRED, result.state)
+        assertEquals(0, result.backendConfirmed)
+        assertEquals(1, result.rejected)
+        assertEquals(0, result.pending)
+        assertEquals(LinkOutbox.State.QUARANTINED, outbox.history().single().state)
     }
 
     @Test fun deduplicationAndQuotaNeverEvictEarlierEvents() {

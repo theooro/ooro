@@ -8,6 +8,9 @@
 import type { Prisma } from '@prisma/client'
 import { ApiError, notFound } from '../errors.js'
 import { secondPerson } from './second-person.js'
+import { lockDriver } from './driver-consent.js'
+import { driverBalance } from './payout-balance.js'
+import { heldAvailableEarningAmount } from './earning-reconciliation.js'
 
 export const MONEY_ROLES = ['SUPER_ADMIN', 'FINANCE']
 type Actor = { userId: string; role: string }
@@ -21,7 +24,7 @@ const PAYOUT_STEPS: Record<string, string[]> = {
 }
 export const PAYOUT_TARGETS = Object.keys(PAYOUT_STEPS) as [string, ...string[]]
 /** These give the amount back to the driver's balance. */
-export const RELEASING_PAYOUT_STATES = ['FAILED', 'CANCELLED', 'REVERSED', 'REJECTED']
+export { RELEASING_PAYOUT_STATES } from './money-constants.js'
 
 const audit = (tx: Prisma.TransactionClient, actor: Actor, action: string, entityType: string, entityId: string, before: object, after: object) =>
   tx.auditLog.create({ data: { actorId: actor.userId, actorRole: actor.role, action, entityType, entityId, before, after } })
@@ -56,6 +59,7 @@ export async function movePayout(tx: Prisma.TransactionClient, id: string, input
   await tx.$queryRaw`SELECT 1 FROM "Payout" WHERE id = ${id}::uuid FOR UPDATE`
   const payout = await tx.payout.findUnique({ where: { id } })
   if (!payout) throw notFound('Payout not found')
+  await lockDriver(tx, payout.driverId)
   const reference = input.reference?.trim().toUpperCase() || undefined
   // Repeating a step that already happened is a success, unless it names a different transfer.
   if (payout.status === input.to && (input.to !== 'COMPLETED' || !reference || reference === payout.providerRef)) return payout
@@ -63,6 +67,9 @@ export async function movePayout(tx: Prisma.TransactionClient, id: string, input
   if (input.to === 'COMPLETED' && !reference) throw new ApiError('REFERENCE_REQUIRED', 'Enter the bank or UPI reference of the transfer', 422)
   if (['REJECTED', 'FAILED', 'REVERSED'].includes(input.to) && !input.reason) throw new ApiError('REASON_REQUIRED', 'Say why', 422)
   if (input.to === 'COMPLETED' && await tx.payout.findFirst({ where: { providerRef: reference, id: { not: id } }, select: { id: true } })) throw new ApiError('REFERENCE_USED', 'This transfer reference already paid another payout', 409)
+  if (input.to === 'PROCESSING' && (await driverBalance(tx, payout.driverId)).availableBalanceMinor < 0n) {
+    throw new ApiError('PAYOUT_RECONCILIATION_HOLD', 'Available funds are under Finance reconciliation; this payout cannot start processing', 409)
+  }
   // Money leaves only for an account that is verified now, by somebody other than the person releasing it.
   if (input.to === 'PROCESSING' || input.to === 'COMPLETED') {
     const method = await tx.payoutMethod.findUniqueOrThrow({ where: { id: payout.payoutMethodId } })
@@ -78,7 +85,7 @@ export async function reconcileDriver(tx: Prisma.TransactionClient, driverId: st
   const earnings = await tx.earningEntry.groupBy({ by: ['status'], where: { driverId }, _sum: { amountMinor: true } })
   const payouts = await tx.payout.groupBy({ by: ['status'], where: { driverId }, _sum: { amountMinor: true } })
   const total = (rows: Array<{ status: string; _sum: { amountMinor: bigint | null } }>, ...statuses: string[]) => rows.reduce((sum, row) => statuses.includes(row.status) ? sum + (row._sum.amountMinor ?? 0n) : sum, 0n)
-  const released = total(earnings, 'AVAILABLE'), paid = total(payouts, 'COMPLETED'), reserved = total(payouts, 'REQUESTED', 'UNDER_REVIEW', 'PROCESSING')
-  const available = released - paid - reserved
-  return { pending: total(earnings, 'PENDING'), verified: total(earnings, 'VERIFIED'), released, reserved, paid, available, balanced: available >= 0n }
+  const released = total(earnings, 'AVAILABLE'), heldForReconciliation = await heldAvailableEarningAmount(tx, driverId), paid = total(payouts, 'COMPLETED'), reserved = total(payouts, 'REQUESTED', 'UNDER_REVIEW', 'PROCESSING')
+  const available = released - heldForReconciliation - paid - reserved
+  return { pending: total(earnings, 'PENDING'), verified: total(earnings, 'VERIFIED'), released, heldForReconciliation, reserved, paid, available, balanced: available >= 0n }
 }

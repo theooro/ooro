@@ -4,6 +4,30 @@ type Actor = { userId?: string; role: string }
 type Recorded = { id: string; amountMinor: bigint; status: string }
 const completedRideTypes = ['BASE_COMPENSATION', 'RIDE_EARNING', 'AD_INCENTIVE', 'OORO_FUNDED_INCENTIVE', 'AD_EARNING']
 
+/** Amount still marked AVAILABLE but held by a reconciliation flag or ride cancellation evidence. */
+export async function heldAvailableEarningAmount(tx: Prisma.TransactionClient, driverId: string) {
+  const [held] = await tx.$queryRaw<Array<{ amountMinor: bigint }>>`
+    SELECT COALESCE(SUM(e."amountMinor"), 0)::bigint AS "amountMinor"
+    FROM "EarningEntry" e
+    WHERE e."driverId" = ${driverId}::uuid AND e."status" = 'AVAILABLE'
+      AND (
+        EXISTS (
+          SELECT 1 FROM "AuditLog" a
+          WHERE a."action" = 'EARNING_RECONCILIATION_REQUIRED'
+            AND a."entityType" = 'EarningEntry' AND a."entityId" = e."id"::text
+        )
+        OR EXISTS (
+          SELECT 1 FROM "Ride" r
+          WHERE r."id" = e."rideId"
+            AND (r."state" = 'CANCELLED' OR EXISTS (
+              SELECT 1 FROM "RideEvent" re
+              WHERE re."rideId" = r."id" AND re."eventType" = 'RIDE_CANCELLED'
+            ))
+        )
+      )`
+  return held?.amountMinor ?? 0n
+}
+
 /** Append evidence for Finance. Never change or delete the original financial record. */
 export async function flagRecordedEarning(tx: Prisma.TransactionClient, entry: Recorded, reason: string, actor: Actor = { role: 'SYSTEM' }) {
   const where = { action: 'EARNING_RECONCILIATION_REQUIRED', entityType: 'EarningEntry', entityId: entry.id, after: { path: ['reason'], equals: reason } }

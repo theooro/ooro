@@ -16,18 +16,18 @@ test('real pricing handler and session helper require backend-confirmed fresh MF
       builder.onResolve({ filter: /^(next\/server|next\/headers|@\/lib\/web-prisma)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents: args.path === 'next/server' ? 'export const NextResponse={json:(body,init={})=>Response.json(body,init)}' : args.path === 'next/headers' ? 'export async function cookies(){return {get:()=>({value:globalThis.__freshAdminFixture.cookie}),set:(_name,value)=>{globalThis.__freshAdminFixture.cookie=value}}}' : `const tx={organizationPricingOverride:{create:async({data})=>{globalThis.__freshAdminFixture.writes++;return {id:'synthetic-override',...data}}},auditLog:{create:async()=>({})}};export const webPrisma={$transaction:fn=>fn(tx)}` }));
     } }] });
-    const module = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0]!.text).toString('base64'));
-    await module.saveBackendSession({ accessToken: 'synthetic-access', refreshToken: 'synthetic-refresh' });
+    const handlerModule = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0]!.text).toString('base64'));
+    await handlerModule.saveBackendSession({ accessToken: 'synthetic-access', refreshToken: 'synthetic-refresh' });
     const request = () => new Request('http://localhost/api/admin/pricing', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ organizationId: 'synthetic-org', pricingPlanId: 'synthetic-plan', customRate: 0 }) });
     for (const freshness of [false, undefined]) {
       state.fresh = freshness;
-      const response = await module.POST(request());
+      const response = await handlerModule.POST(request());
       assert.equal(response.status, 403);
       assert.equal((await response.json()).error.code, 'MFA_REAUTH_REQUIRED');
       assert.equal(state.writes, 0);
     }
     state.fresh = true;
-    assert.equal((await module.POST(request())).status, 201);
+    assert.equal((await handlerModule.POST(request())).status, 201);
     assert.equal(state.writes, 1);
   } finally {
     globalThis.fetch = originalFetch;
