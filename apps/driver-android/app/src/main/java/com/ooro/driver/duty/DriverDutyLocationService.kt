@@ -40,6 +40,12 @@ class DriverDutyLocationService : Service() {
     private fun startTracking() {
         if (callback != null) return
         val fine = hasFineLocationPermission()
+        val interval = when {
+            !com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED && fine -> 30_000L
+            !com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED -> 60_000L
+            fine -> LocationSamplingPolicy.MOVING_INTERVAL_MILLIS
+            else -> LocationSamplingPolicy.COARSE_INTERVAL_MILLIS
+        }
         callback = object : LocationCallback() { override fun onLocationResult(result: LocationResult) { val id = sessionId ?: return; val db = DriverDatabase.get(this@DriverDutyLocationService); val store = SecureSessionStore(this@DriverDutyLocationService); val owner = sessionOwner; if (owner == null || store.get()?.driverId != owner) { stopTracking(); stopSelf(); return }; val producer = com.ooro.driver.pulse.DriverInstallation.id(this@DriverDutyLocationService); scope.launch { result.locations.forEach { fix ->
                     val observedAt = capturedOnPhoneClock(fix)
                     db.dutyLocations().add(com.ooro.driver.data.DutyLocationEntity(UUID.randomUUID().toString(), id, observedAt.toString(), fix.latitude, fix.longitude, fix.accuracy, if (fix.hasSpeed()) fix.speed else null, if (fix.hasBearing()) fix.bearing else null))
@@ -51,9 +57,9 @@ class DriverDutyLocationService : Service() {
                         }.onFailure { pulseSettings.stop(owner) }
                         com.ooro.driver.pulse.PulseNative(db, pulseSettings).capture(owner, { store.get()?.driverId }, id, producer, fix, observedAt)
                     }
-                    updateSampling(fix, fine)
+                    if (com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED) updateSampling(fix, fine)
                 } } } }
-        updateLocationRequest(if (fine) LocationSamplingPolicy.MOVING_INTERVAL_MILLIS else LocationSamplingPolicy.COARSE_INTERVAL_MILLIS, fine)
+        updateLocationRequest(interval, fine, com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED)
         trackingSessionId = sessionId
     }
     private fun hasFineLocationPermission() = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -66,16 +72,17 @@ class DriverDutyLocationService : Service() {
         }
         lastFix = android.location.Location(fix)
         val interval = LocationSamplingPolicy.intervalMillis(finePermission, if (fix.hasSpeed()) fix.speed else null, inferredSpeed)
-        if (interval != requestedIntervalMillis) updateLocationRequest(interval, finePermission)
+        if (interval != requestedIntervalMillis) updateLocationRequest(interval, finePermission, true)
     }
     @SuppressLint("MissingPermission")
     @Synchronized
-    private fun updateLocationRequest(intervalMillis: Long, finePermission: Boolean) {
+    private fun updateLocationRequest(intervalMillis: Long, finePermission: Boolean, locationEngineEnabled: Boolean) {
         if (callback == null || intervalMillis == requestedIntervalMillis) return
-        val priority = if (finePermission) Priority.PRIORITY_HIGH_ACCURACY else Priority.PRIORITY_BALANCED_POWER_ACCURACY
+        val highAccuracy = locationEngineEnabled && finePermission
+        val priority = if (highAccuracy) Priority.PRIORITY_HIGH_ACCURACY else Priority.PRIORITY_BALANCED_POWER_ACCURACY
         val request = LocationRequest.Builder(priority, intervalMillis)
-            .setMinUpdateIntervalMillis(if (finePermission) minOf(500L, intervalMillis) else intervalMillis / 2)
-            .setMaxUpdateDelayMillis(if (intervalMillis <= LocationSamplingPolicy.MOVING_INTERVAL_MILLIS) 2_000L else intervalMillis * 2)
+            .setMinUpdateIntervalMillis(if (highAccuracy) minOf(500L, intervalMillis) else intervalMillis / 2)
+            .setMaxUpdateDelayMillis(if (highAccuracy && intervalMillis <= LocationSamplingPolicy.MOVING_INTERVAL_MILLIS) 2_000L else intervalMillis * 2)
             .build()
         val client = LocationServices.getFusedLocationProviderClient(this)
         callback?.let { active -> client.removeLocationUpdates(active); client.requestLocationUpdates(request, active, mainLooper) }
