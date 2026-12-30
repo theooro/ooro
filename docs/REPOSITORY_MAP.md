@@ -55,13 +55,18 @@ Team means engineering area, not a named person.
 | Screen Player | `apps/screen-android` | `MainActivity.kt`, `ScreenViewModel.kt` | `apps/screen-android/app/src/test` | device API | Android |
 | DeviceOS agent | `apps/deviceos-android` | `SyncWorker.kt` | `apps/deviceos-android/app/src/test` | DeviceOS API | DeviceOS |
 | DeviceOS API | `apps/deviceos-api` | `src/standalone.ts` | `apps/deviceos-api/src` | PostgreSQL, S3 | DeviceOS |
-| GPS | `apps/screen-android/app/src/main/java/com/ooro/screenplayer/location` | `LocationReporter.kt`; `apps/api/src/domain/display-location.ts` | `apps/api/src/domain/display-location.test.ts` | permissions | Android |
+| GPS | Driver duty sampling in `apps/driver-android/app/src/main/java/com/ooro/driver/duty/DriverDutyLocationService.kt` and `location/LocationSamplingPolicy.kt`; screen-reported location in `apps/screen-android/app/src/main/java/com/ooro/screenplayer/location/LocationReporter.kt`; API validation in `apps/api/src/domain/display-location.ts` | Fused sampling policy unit tests and `apps/api/src/domain/display-location.test.ts` | permissions | Android |
 | Device pairing | `apps/api/src/domain/display-pairing-state.ts` | admin Screens pages | `apps/api/src/display-recovery.integration.test.ts` | player | Backend, Android |
 | Device provisioning | `apps/screen-android/app/src/main/java/com/ooro/screenplayer/kiosk` | `OoroDeviceAdminReceiver.kt` | `apps/screen-android/app/src/test` | hardware | Hardware |
 | OTA updates | `apps/api/src/domain/deviceos-deployment.ts`, `apps/deviceos-android/app/src/main/java/com/ooro/deviceagent/install` | admin DeviceOS page | `apps/api/src/deviceos-release.integration.test.ts` | signing | DeviceOS |
 | Media playback | `apps/screen-android/app/src/main/java/com/ooro/screenplayer/player` | `Media3CreativePlayer.kt` | `apps/screen-android/app/src/test` | manifest | Android |
 | Layout Studio | `apps/api/src/domain/layout-studio.ts`, `components/admin/layout-studio.tsx` | `app/admin/(protected)/layout-studio` | `tests/layout-studio` | player | Backend, Frontend |
 | Live layout delivery and brightness | `apps/api/src/live-layout.ts`, `components/admin/layout-delivery-control.tsx`, `apps/screen-android/app/src/main/java/com/ooro/screenplayer/LiveLayout.kt`, `apps/screen-android/app/src/main/java/com/ooro/screenplayer/Brightness.kt` | `apps/api/src/live-layout.ts` | `apps/api/src/live-layout.integration.test.ts` | Layout Studio, Screen Player | Backend, Android |
+| Screen OS configuration | `apps/api/src/screen-os.ts`, `apps/api/src/domain/screen-os*.ts`, `apps/api/src/domain/screen-widget-publishing.ts` | `components/admin/screen-os-configuration.tsx` on screen detail; approved snapshots for screens/reviewed groups, technician provisioning and update controls | `apps/api/src/screen-os.integration.test.ts`, `apps/api/src/screen-widget-cohorts.integration.test.ts`, `tests/screen-os` | PostgreSQL, authenticated player | Backend, Frontend |
+| Screen capability profiles | `apps/api/src/domain/screen-capabilities.ts` | Campaign publication and live layout assignment validate reported resolution | `apps/api/src/domain/screen-capabilities.test.ts`, campaign publish integration | DeviceOS reports | Backend |
+| Passenger support QR | `apps/api/src/domain/passenger-links.ts`, `apps/api/src/assignments.ts` | `app/passenger`, `app/api/passenger`, `components/passenger` | Screen OS integration and browser contracts | approved widgets, optional driver shift | Backend, Frontend |
+| Support and safety cases | `apps/api/src/support-cases.ts`, `components/admin/support-cases.tsx` | `app/admin/(protected)/support`; also lists passenger requests | `apps/api/src/support-cases.integration.test.ts` | PostgreSQL | Backend, Frontend |
+| Backup and restore | `scripts/backup` | `backup.sh`, `restore-verify.sh`; daily dump, not point-in-time | `apps/api/src/backup-restore.integration.test.ts` | PostgreSQL, GnuPG | Infra |
 | Proof of play | `apps/api/src/domain/proof-policy.ts` | `ProofOfPlayRepository.kt` | `apps/api/src/domain/proof-policy.test.ts` | manifest | Backend, Android |
 | Analytics | `app/api/analytics`, `components/admin/campaign-analytics.tsx` | `app/(app)/analytics` | — | proofs | Backend |
 | Notifications | `apps/api/src/domain/transactional-email.ts`, `apps/api/src/domain/otp-delivery.ts` | Email and OTP | `apps/api/src/domain/otp-delivery.test.ts` | providers | Backend |
@@ -72,6 +77,7 @@ Team means engineering area, not a named person.
 | Deployment config | `Dockerfile.api`, `Dockerfile.web`, `apps/deviceos-api/Dockerfile`, `nixpacks.toml` | Container builds | — | Coolify | Infra |
 | CI/CD | `.github/workflows` | Pull request checks and availability probe | — | — | Infra, QA |
 | Environment variables | `.env.example`, `apps/api/.env.example` | Names and placeholders | `apps/api/src/startup-config.test.ts` | — | Infra |
+| Individual developer database | `scripts/developer-db` | Synthetic PostgreSQL provisioning, permission audit, rotation/revocation; SSH policy example and read-only staging audit | `scripts/developer-db/manage_test.py` (`pnpm test:developer-db`) | Docker, psql, API migrations | Infra |
 
 ## Kinds of files
 
@@ -83,3 +89,29 @@ Team means engineering area, not a named person.
 | Local generated files | `.next`, `node_modules`, `test-results`, Gradle `build` folders | No |
 | Deployment secrets | Coolify secret store; local `.env` files | No |
 | Release artifacts and signing keys | Approved release storage | No |
+
+Pulse pilot: `apps/api/src/pulse-ingest.ts`, `pulse-routes.ts`, `domain/pulse*.ts`,
+`apps/api/prisma/migrations/20261231092000_pulse`; tests in `pulse.integration.test.ts`
+and `domain/pulse.test.ts`. The gated admin view is `components/admin/pulse-dashboard.tsx`
+at `app/admin/(protected)/pulse`, with browser coverage in `tests/screen-os/pulse-dashboard.spec.ts`.
+Link backend: `apps/api/src/link-routes.ts`, `link-runtime.ts`, `domain/link-policy.ts`;
+additive `20261231093200_link_backend` migration and `link.integration.test.ts` cover
+authenticated enrollment, assignment grants, receipts and bounded diagnostics. Wire protocol:
+`apps/api/src/domain/link-protocol.ts`; shared native outbox and receipt
+verification: `packages/link-android`, included in both Android apps. Driver legacy queue
+quarantine is an additive Room migration in `data/DriverDatabase.kt`.
+Finance reconciliation inventories: `apps/api/scripts/preflight-money-workflow.sql` and
+`preflight-cancelled-earnings.sql`; immutable reaccrual and cancellation boundary regressions
+live beside their domain modules.
+
+Versioned private KYC quarantine: `apps/api/src/domain/document-guardduty.ts`,
+`document-format.ts`, `document-storage.ts`, and `apps/api/src/document-scan-worker.ts`.
+The optional GuardDuty worker polls exact S3 versions; configuration and IAM acceptance
+are documented in Architecture. Bucket policy example: `ops/private-documents/`.
+
+H616 bench provisioning lives in `scripts/board/h616-provision.py` (audit by default,
+`--apply` for allowlisted user-0 changes). Pass `--serial` and a fresh ignored
+`--output` directory. It records original package/settings/Home states and writes
+`restore.sh`; run that file with `sh` to restore. `h616-monitor.py` collects read-only
+health samples; collection alone does not verify playback. Neither tool clears OORO
+data, provisions Device Owner, alters firmware, or contacts production services.

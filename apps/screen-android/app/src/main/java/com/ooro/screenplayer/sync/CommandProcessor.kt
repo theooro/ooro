@@ -74,13 +74,17 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
                 process(command, credentials)
                 if (store.credentials() == null) return
             }
-            receipts.forDevice(credentials.deviceId).forEach { receipt ->
-                when (receiptRecovery(receipt.phase, commandIsExpired(receipt.expiresAt, Instant.now()))) {
-                    ReceiptRecovery.RETRY_ACK -> receipt.result?.let { acknowledge(credentials, receipt, it) }
-                    ReceiptRecovery.FAIL_INTERRUPTED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_INTERRUPTED", "Previous execution was interrupted; action was not repeated"))
-                    ReceiptRecovery.FAIL_EXPIRED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_EXPIRED", "Command expired before execution or player resume"))
-                    ReceiptRecovery.WAIT_FOR_RESUME, ReceiptRecovery.NONE -> Unit
-                    ReceiptRecovery.REPLAY_NOT_STARTED -> process(com.ooro.screenplayer.api.DeviceCommand(receipt.commandId, receipt.commandType, null, receipt.expiresAt), credentials)
+            // Under the same lock as execution: another poll's command that is still running looks
+            // exactly like one a dead process left behind. The journal is read after the lock is held.
+            processingMutex.withLock {
+                receipts.forDevice(credentials.deviceId).forEach { receipt ->
+                    when (receiptRecovery(receipt.phase, commandIsExpired(receipt.expiresAt, Instant.now()))) {
+                        ReceiptRecovery.RETRY_ACK -> receipt.result?.let { acknowledge(credentials, receipt, it) }
+                        ReceiptRecovery.FAIL_INTERRUPTED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_INTERRUPTED", "Previous execution was interrupted; action was not repeated"))
+                        ReceiptRecovery.FAIL_EXPIRED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_EXPIRED", "Command expired before execution or player resume"))
+                        ReceiptRecovery.WAIT_FOR_RESUME, ReceiptRecovery.NONE -> Unit
+                        ReceiptRecovery.REPLAY_NOT_STARTED -> processLocked(com.ooro.screenplayer.api.DeviceCommand(receipt.commandId, receipt.commandType, null, receipt.expiresAt), credentials)
+                    }
                 }
             }
         } catch (error: Throwable) {
@@ -216,6 +220,11 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
             }
             Log.i("OoroScreen", "command acknowledged type=${result.status} commandId=${result.commandId}")
         } catch (error: Exception) {
+            if (ackRefusedForGood(receipt.commandType, (error as? com.ooro.screenplayer.api.DeviceApiException)?.code)) {
+                receipts.put(receipt.copy(phase = CommandReceiptPhase.ACKED, result = result, updatedAt = System.currentTimeMillis()))
+                Log.w("OoroScreen", "command acknowledgement refused; not retrying commandId=${result.commandId}", error)
+                return
+            }
             Log.w("OoroScreen", "command acknowledgement retry pending commandId=${result.commandId}", error)
         }
     }
@@ -251,16 +260,22 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
         val previousServerTime = previousEntity?.authorizationServerTimeUtcMillis
         check(com.ooro.screenplayer.serverTimeDoesNotRollback(previousServerTime, authorization.serverTimeUtcMillis)) { "authenticated server time moved backwards; previous authorization retained" }
         val required = manifest.items.filter { it.url.isNotBlank() }
-        val cached = required.mapNotNull { assets.ensure(it) }
-        manifest.sponsoredItem?.let { sponsor -> runCatching { assets.ensure(sponsor) } }
-        check(com.ooro.screenplayer.canCommitDownloadedManifest(required.size, cached.size)) { "required assets are unavailable" }
+        // The player re-reads the manifest when asked, so a withdrawal is announced straight away.
+        val cached = com.ooro.screenplayer.revokeThenStage(db, previousEntity, null, manifest, publish = { ManifestRefreshBus.request() }) {
+            val downloaded = required.mapNotNull { assets.ensure(it) }
+            manifest.sponsoredItem?.let { sponsor -> runCatching { assets.ensure(sponsor) } }
+            downloaded
+        }
+        com.ooro.screenplayer.validateLiveLayout(manifest)
+        val previous = previousEntity?.let { runCatching { com.ooro.screenplayer.api.ManifestCodec.parse(it.json) }.getOrNull() }
+        check(com.ooro.screenplayer.canCommitDownloadedManifest(required.size, cached.size, com.ooro.screenplayer.revokesContent(previous, manifest))) { "required assets are unavailable" }
         check(com.ooro.screenplayer.offlineAuthorizationRemainingMillis(authorization, credentials.screenId, SystemClock.elapsedRealtime(), runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrNull()) > 0L) { "manifest authorization expired while assets were prepared" }
         db.withTransaction {
             (manifest.items + listOfNotNull(manifest.sponsoredItem)).mapNotNull { it.deliveryQuota }.distinctBy { it.id }.forEach { quota ->
                 val campaignId = manifest.items.firstOrNull { it.deliveryQuota?.id == quota.id }?.campaignId ?: manifest.sponsoredItem?.takeIf { it.deliveryQuota?.id == quota.id }?.campaignId.orEmpty()
                 db.deliveryQuotaDao().mergeIncoming(com.ooro.screenplayer.data.DeliveryQuotaEntity(quota.id, campaignId, quota.revision, quota.remainingPlays, quota.unlimited))
             }
-            db.manifestDao().put(ManifestEntity(version = manifest.version, timezone = manifest.timezone, validUntil = manifest.validUntil?.toString(), json = com.ooro.screenplayer.api.ManifestCodec.encode(manifest), authorizationReceivedElapsedMillis = authorization.receivedElapsedMillis, authorizationBootCount = authorization.bootCount, authorizationDurationMillis = authorization.durationMillis, authorizationScreenId = authorization.screenId, authorizationServerTimeUtcMillis = authorization.serverTimeUtcMillis))
+            check(com.ooro.screenplayer.commitIfNewest(db, ManifestEntity(version = manifest.version, timezone = manifest.timezone, validUntil = manifest.validUntil?.toString(), json = com.ooro.screenplayer.api.ManifestCodec.encode(manifest), authorizationReceivedElapsedMillis = authorization.receivedElapsedMillis, authorizationBootCount = authorization.bootCount, authorizationDurationMillis = authorization.durationMillis, authorizationScreenId = authorization.screenId, authorizationServerTimeUtcMillis = authorization.serverTimeUtcMillis))) { "a newer playlist is already stored" }
         }
         recordManifestSync(context)
         ManifestRefreshBus.request()
@@ -275,3 +290,6 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
 }
 
 private fun Long.toInstant(): Instant = Instant.ofEpochMilli(this)
+
+/** The command expired, was cancelled or is unknown. Unpair keeps retrying: it decides what may still play. */
+internal fun ackRefusedForGood(commandType: String, code: String?) = commandType != "UNPAIR" && code in setOf("COMMAND_EXPIRED", "COMMAND_CLOSED", "NOT_FOUND")

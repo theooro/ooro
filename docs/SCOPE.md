@@ -29,7 +29,7 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 ## 4. Campaign management — IMPLEMENTED
 - **Core:** drafts, review, funding state, screen assignment, eligibility. Staff can create for a verified brand or business; Finance or a Super Admin records an offline payment on the Payments page, after which the advertiser can no longer edit the campaign. A client's files can only be used on that client's campaigns. A sponsored ad cannot go live on a screen without a free sponsored slot. Clients see their booked vehicles, their status and verified plays, without location or driver data. Screens are chosen exactly; an empty selection never means the fleet. Any number of matching screens can be added by a background job that fixes the list when requested.
 - **Rules:** activation needs `ACTIVE` state, approval, recognized funding, approved verified asset, assignment and a capable player. Nothing is auto-activated. Delivery runs between inclusive start and end dates (Asia/Kolkata); daily time windows are retired. Clients can edit only before approval.
-- **Limitations:** no inventory capacity, reservation or overbooking control; no saved screen groups for campaigns; no invoices or payment gateway; the recorded amount is not checked against a quote; Operations cannot upload or approve creatives; screen, vehicle, driver and creative lists still load every row; Layout Studio assigns at most 200 screens at a time and lists 500; no heartbeat or location retention; completed rides do not yet create driver earnings; agency campaigns cannot be created by staff.
+- **Limitations:** no inventory capacity, reservation or overbooking control; no saved screen groups for campaigns; no invoices or payment gateway; payments are checked against an agreed amount only when staff set one; Operations cannot upload or approve creatives; screen, vehicle, driver and creative lists still load every row; Layout Studio assigns at most 200 screens at a time and lists 500; no heartbeat or location retention; agency campaigns cannot be created by staff.
 
 ## 5. Creative management — IMPLEMENTED
 - **Users:** verified Brands, approved Agencies, admin reviewers.
@@ -77,6 +77,7 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 
 ## 13. Infrastructure and security — PARTIALLY IMPLEMENTED
 - **Core:** CI, container builds, health checks, role enforcement, private storage.
+- **Developer access:** isolated local PostgreSQL for the developer with synthetic UI fixtures, explicit read/write allowlist, actual-account permission tests, rotation and revocation. Staging read-only grants, approved remote tunnel/private network, live production denial verification and secure credential delivery remain pending approved infrastructure and identity details; see Architecture.
 - **Limitations:** live Coolify, Cloudflare, backup restore and alerting are unverified. The development dependency audit reports moderate advisories; production dependencies audit clean at the last run.
 - **Remaining:** verify staging end to end before any production release.
 
@@ -104,12 +105,12 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 | Duty sessions and duty location | Implemented, not verified | |
 | Ride detection | Partially implemented | Opt-in notification reading only; needs privacy review. No manual start, stop or platform choice |
 | Trip capture | Partially implemented | Per-ride capture API is not used by the app |
-| Earnings and payouts | Partially implemented | Balances and history shown; no payout request or dispute screen |
+| Earnings and payouts | Partially implemented | Plan-based pay, Finance verification, manual payouts and reconciliation in OORO Control; no dispute flow, no money transfer; rates and policies await approval |
 | Brightness request | Implemented, not verified on a device or panel | Needs a screen shift and a calibrated `dim-floor-N` tag |
 | Emergency assistance | Not implemented | No SOS or direct emergency call |
 | Road-rage and accident assistance | Not implemented | |
 | Breakdown and screen repair | Partially implemented | General support categories only |
-| Support tickets | Partially implemented | Creation only; no status tracking |
+| Support tickets | Partially implemented | Creation only; failed submissions retain the draft; no status tracking endpoint |
 
 ## Other open gaps
 
@@ -120,3 +121,36 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 | Passenger widgets: polls, scores, music, nearby listings | Per widget | Not confirmed | Needs a widget inventory audit |
 
 Pairing method, launch languages, field permissions, eligibility approval, billing events, location thresholds, emergency response model and data retention still need product decisions.
+
+## Unified Screen OS backend — PARTIALLY IMPLEMENTED
+
+- **Baseline:** private unified APK 0.3.5-rc.10 (version code 21); release signing approval, thermal and physical acceptance gates remain open.
+- **Verified on an emulator against this backend:** pairing and enrollment, technician code, widget delivery, passenger links, campaign withdrawal, offline proof reconciliation, and a silent update from a debug-signed install to the rotated production signer through to HEALTHY. None of this is physical-device or staging acceptance.
+- **Implemented:** backward-compatible unified management enrollment, per-screen technician provisioning and audited authorization, source-approved snapshot delivery and freshness, twelve-type Web/Admin configuration with atomic reviewed screen-group targeting, passenger support pages, resolution checks, explicit sponsor withdrawal, per-device OTA pause/windows, and interrupted-proof health reporting. Existing command journaling, acknowledgements, release approval, health gates, campaign authorization windows and proof reconciliation are retained.
+- **Provider boundary:** no live provider is configured or implied. Content needs source approval and valid timestamps; provider polling and reward/poll transactional rules need separately approved integrations. Source failure never triggers a provider request on the ad manifest path.
+- **Verification boundary:** protocol capability is not physical certification. rc.6 does not automatically consume bearer-based management enrollment or upload technician audits. Live staging connectivity, Coolify/Traefik/PostgreSQL/R2 configuration, live APK sync, physical QR scanning, signed OTA on physical hardware and final acceptance must be verified before field release. Production deployment remains prohibited before physical acceptance.
+
+## Pulse and Link continuation (disabled pilots)
+
+Pulse now has additive PostgreSQL schema, quality aggregation, authenticated device/duty-bound
+batch ingestion, independent consent, durable deduplication and receipts, summary APIs, retention
+and a gated admin dashboard. Native sampling, approved privacy wording, PostGIS-enabled acceptance
+and road trials remain open. Link has protocol primitives and a shared native durable outbox with
+backend receipt verification; BLE transport, backend relay authorization/ingestion, failover and
+physical acceptance remain open. Neither feature is approved for activation.
+
+Commercial policy: cancelled rides receive no completed-ride compensation. Separate cancellation
+compensation needs a separately approved policy. Valid advertisements before cancellation count
+as delivery; approved duty earnings survive cancellation. Existing incorrect earnings are retained
+and flagged for Finance reconciliation. No automatic correction or deletion is authorized.
+
+Credential exposure in deployed versions remains unverified pending release identity and retained
+log review. Trusted proxy configuration has source-level spoofing tests; deployed forwarding and
+network isolation still require operator evidence. GuardDuty, bundled OCR and Firebase integration
+remain incomplete. Pinned nonroot Docker sources have not yet passed image build/runtime acceptance.
+
+
+The private-document GuardDuty implementation is an OFF-by-default pilot: exact-version quarantine,
+bounded PNG/JPEG decoding and clean-version review are implemented, but real AWS/IAM acceptance is
+unverified. PDF decoding, on-device OCR and Firebase integration remain incomplete; no cloud OCR or
+new telemetry is enabled by this pilot. R2 and current scanners retain their existing scope.

@@ -1,3 +1,4 @@
+import { playTotals } from "@/apps/api/src/domain/proof-totals";
 import { byDisplay, latestCampaignCommandIds, latestCampaignProofIds } from "@/apps/api/src/domain/latest-per-display";
 import { PAYMENT_ROLES } from "@/apps/api/src/domain/campaign-payment";
 import { assertSponsoredPlacement } from "@/apps/api/src/domain/campaign-guards";
@@ -14,12 +15,13 @@ import { campaignDateInTimezone, campaignDateWindow, DEFAULT_CAMPAIGN_TIMEZONE }
 import { THREE_ZONE_AD_SPONSOR_QR_V1 } from "@/apps/api/src/domain/presentation-layout";
 import { isDeepStrictEqual } from "node:util";
 import { applyCampaignScreens, CampaignPublishError } from "@/apps/api/src/domain/campaign-publish";
+import { canBecome } from "@/apps/api/src/domain/campaign-status";
 
 export const dynamic = "force-dynamic";
 const offerSchema = z.object({ brandName: z.string().trim().max(120).optional(), offerTitle: z.string().trim().max(160).optional(), offerSubtitle: z.string().trim().max(240).optional(), offerValue: z.string().trim().max(120).optional(), ctaType: z.string().trim().max(40).optional(), ctaLabel: z.string().trim().max(80).optional(), ctaUrl: z.string().trim().max(2048).optional() }).strict();
 const updateSchema = z.object({ name: z.string().trim().min(1).max(160).optional(), status: z.enum(["DRAFT", "APPROVED", "REJECTED", "ACTIVE", "PAUSED", "STOPPED", "COMPLETED"]).optional(), deliverySlot: z.enum(["MAIN", "SPONSORED"]).optional(), layout: z.enum(["FULLSCREEN_AD", "FOUR_ZONE", "FOUR_ZONE_V3", "SPLIT_50_25_25", THREE_ZONE_AD_SPONSOR_QR_V1]).nullable().optional(), screenIds: z.array(z.string().uuid()).max(1000).optional(), addScreenIds: z.array(z.string().uuid()).max(1000).optional(), removeScreenIds: z.array(z.string().uuid()).max(1000).optional(), expected: z.object({ status: z.string().max(40).optional(), screenIds: z.array(z.string().uuid()).max(1000).optional() }).strict().optional(), startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), timezone: z.literal(DEFAULT_CAMPAIGN_TIMEZONE).optional(), offer: offerSchema.optional() }).strict();
 const safe = (value: unknown) => JSON.parse(JSON.stringify(value, (_key, item) => typeof item === "bigint" ? Number(item) : item));
-function errorResponse(error: unknown) { if (error instanceof CampaignPublishError) return NextResponse.json({ error: { code: error.code, message: error.message, rejected: error.rejected } }, { status: error.code === "CAMPAIGN_CHANGED" ? 409 : 422 }); const status = error instanceof AdminAuthError ? error.status : 500; return NextResponse.json({ error: { message: status === 500 ? "Admin campaign service unavailable" : "Admin access required" } }, { status }); }
+function errorResponse(error: unknown) { if (error instanceof CampaignPublishError) return NextResponse.json({ error: { code: error.code, message: error.message, rejected: error.rejected } }, { status: error.code === "CAMPAIGN_CHANGED" ? 409 : 422 }); const status = error instanceof AdminAuthError ? error.status : 500; return NextResponse.json({ error: { code: error instanceof AdminAuthError ? error.code : "CAMPAIGN_UPDATE_FAILED", message: status === 500 ? "Admin campaign service unavailable" : "Admin access required" } }, { status }); }
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const admin = await getAuthenticatedAdmin();
@@ -51,7 +53,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     ]);
     const latestCommands = byDisplay(commandRows), latestProofs = byDisplay(proofRows);
     const [completedPlays, qrScans] = await Promise.all([
-      webPrisma.proofOfPlay.count({ where: { campaignId: id, playbackCompleted: true, status: "VALID" } }),
+      playTotals(webPrisma, { campaignId: id, completed: true, status: "VALID" }).then(total => total.plays),
       webPrisma.qrScan.count({ where: { campaignId: id } }),
     ]);
     const assignments = campaign.assignments.map(assignment => ({ ...assignment, display: { ...assignment.display, commands: latestCommands.get(assignment.displayId) ?? [], proofs: latestProofs.get(assignment.displayId) ?? [], connectivity: getDisplayConnectivity(assignment.display.lastHeartbeatAt ?? undefined) } }));
@@ -67,6 +69,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (input.status === "APPROVED" || input.status === "REJECTED") await requireAdminPermission("campaign:approve");
     if (["ACTIVE", "PAUSED", "STOPPED", "COMPLETED"].includes(input.status ?? "")) await requireAdminPermission("campaign:schedule");
     if (input.deliverySlot) await requireAdminPermission("campaign:schedule");
+    const stopsOnly = ["PAUSED", "STOPPED"].includes(input.status ?? "") && Object.keys(input).every(key => key === "status");
+    if (!stopsOnly) await requireAdminPermission("campaign:update", { freshMfa: true });
     const campaign = await webPrisma.campaign.findUnique({ where: { id }, include: { creatives: { where: { status: "APPROVED" }, select: { type: true, asset: { select: { active: true, url: true, checksum: true } } } } } }); if (!campaign) return NextResponse.json({ error: { message: "Campaign not found" } }, { status: 404 }); if (campaign.status === "ARCHIVED") return NextResponse.json({ error: { code: "CAMPAIGN_ARCHIVED", message: "Archived campaigns are read-only." } }, { status: 409 });
     const deliverySlot = input.deliverySlot ?? campaign.deliverySlot;
     const timezone = DEFAULT_CAMPAIGN_TIMEZONE;
@@ -81,7 +85,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     }
     if (deliverySlot === "SPONSORED" && (!campaign.creatives.length || campaign.creatives.some(creative => creative.type.toUpperCase() !== "IMAGE"))) return NextResponse.json({ error: { code: "SPONSOR_IMAGE_REQUIRED", message: "A sponsored slot requires an approved image creative; video is not supported in this fixed slot." } }, { status: 422 });
     const hasDeliverableCreative = campaign.creatives.some(creative => creative.asset?.active && Boolean(creative.asset.url) && /^[a-f0-9]{64}$/i.test(creative.asset.checksum ?? ""));
-    if (input.status === "ACTIVE") { if (!(["APPROVED", "ACTIVE", "PAUSED"].includes(campaign.status))) return NextResponse.json({error:{code:"CAMPAIGN_APPROVAL_REQUIRED",message:"Only an approved campaign can enter delivery."}},{status:409}); if (!hasDeliverableCreative) return NextResponse.json({error:{code:"APPROVED_CREATIVE_REQUIRED",message:"An approved creative with an active, checksummed asset is required before delivery."}},{status:409}); if (!["INTERNAL_TEST", "PAID", "FUNDED"].includes(campaign.commercialFundingStatus)) return NextResponse.json({error:{code:"CAMPAIGN_PAYMENT_REQUIRED",message:"Campaign funding must be verified before delivery."}},{status:409}); }
+    if (input.status === "ACTIVE") { if (!canBecome(campaign.status, "ACTIVE")) return NextResponse.json({error:{code:"CAMPAIGN_APPROVAL_REQUIRED",message:"Only an approved campaign can enter delivery."}},{status:409}); if (!hasDeliverableCreative) return NextResponse.json({error:{code:"APPROVED_CREATIVE_REQUIRED",message:"An approved creative with an active, checksummed asset is required before delivery."}},{status:409}); if (!["INTERNAL_TEST", "PAID", "FUNDED"].includes(campaign.commercialFundingStatus)) return NextResponse.json({error:{code:"CAMPAIGN_PAYMENT_REQUIRED",message:"Campaign funding must be verified before delivery."}},{status:409}); }
+    if (input.status === "PAUSED" && !canBecome(campaign.status, "PAUSED")) return NextResponse.json({ error: { code: "CAMPAIGN_NOT_DELIVERING", message: "Only an active campaign can be paused." } }, { status: 409 });
     const current = (campaign.metadata && typeof campaign.metadata === "object" ? campaign.metadata : {}) as Record<string, unknown>; const requestedScreenIds = input.screenIds ? [...new Set(input.screenIds)] : undefined;
     // Stopping delivery and nothing else: a publish running in the background must not be able to refuse it.
     const stopOnly = (input.status === "PAUSED" || input.status === "STOPPED") && Object.keys(input).every(key => key === "status");

@@ -25,8 +25,7 @@ import org.junit.runner.RunWith
 class OfferPanelScreenshotTest {
     @Test fun capturesRequestedOfferAndFallbackStatesAt1280Landscape() {
         val cases = listOf(
-            // The current four-zone offer pane cannot reserve a scan-safe QR
-            // and keep its copy/CTA inside the short 20% × 50% region.
+            // The full card does not fit the short 20% × 50% region, so it uses the QR-first arrangement.
             "OFFER_BRAND" to true,
             "OFFER_LONG_BRAND" to true,
             "OFFER_LONG_TITLE" to true,
@@ -45,16 +44,16 @@ class OfferPanelScreenshotTest {
                 scenario,
                 brandOffer,
                 "offer-$scenario-1280x720.png",
-                expectUnsupportedQr = brandOffer && scenario != "OFFER_MINIMAL_FIELDS",
+                compactPane = brandOffer && scenario != "OFFER_MINIMAL_FIELDS",
             )
         }
     }
 
     @Test fun v1ManifestUsesSharedBrandedOfferCardInLegacyGeometry() =
-        capture("OFFER_V1_LEGACY", true, "offer-v1-legacy-1280x720.png", expectedLegacy = true, expectUnsupportedQr = true)
+        capture("OFFER_V1_LEGACY", true, "offer-v1-legacy-1280x720.png", expectedLegacy = true, compactPane = true)
 
     @Test fun v2ManifestUsesSharedBrandedOfferCardInV3Geometry() =
-        capture("OFFER_V2_LEGACY", true, "offer-v2-legacy-1280x720.png", expectedLegacy = true, expectedSidebar80 = true, expectUnsupportedQr = true)
+        capture("OFFER_V2_LEGACY", true, "offer-v2-legacy-1280x720.png", expectedLegacy = true, expectedSidebar80 = true, compactPane = true)
 
     @Test fun adaptsOfferCardAndLongTextToSmallerLandscapeResolution() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -65,7 +64,7 @@ class OfferPanelScreenshotTest {
         try {
             device.executeShellCommand("wm size 854x480")
             android.os.SystemClock.sleep(900)
-            capture("OFFER_LONG_TITLE", true, "offer-OFFER_LONG_TITLE-854x480.png", expectUnsupportedQr = true)
+            capture("OFFER_LONG_TITLE", true, "offer-OFFER_LONG_TITLE-854x480.png", compactPane = true)
             capture("OFFER_FALLBACK", false, "offer-OFFER_FALLBACK-854x480.png")
         } finally {
             device.executeShellCommand("wm size ${oldWidth}x${oldHeight}")
@@ -88,7 +87,7 @@ class OfferPanelScreenshotTest {
         assertEquals(destination, decoded.text)
     }
 
-    private fun capture(scenario: String, expectedBrandOffer: Boolean, fileName: String, expectedLegacy: Boolean = false, expectedSidebar80: Boolean = false, expectUnsupportedQr: Boolean = false) {
+    private fun capture(scenario: String, expectedBrandOffer: Boolean, fileName: String, expectedLegacy: Boolean = false, expectedSidebar80: Boolean = false, compactPane: Boolean = false) {
         assumeDisposableEmulator()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -109,18 +108,15 @@ class OfferPanelScreenshotTest {
             }
             assertTrue("offer state missing for $scenario", device.wait(Until.hasObject(By.desc(state)), 10_000))
             if (expectedBrandOffer) {
-                if (expectUnsupportedQr) {
-                    assertTrue("undersized QR must explain the limitation", device.wait(Until.hasObject(By.textContains("Use split 50/25/25 for QR")), 10_000))
-                    assertTrue("unsupported QR must recommend split layout", device.hasObject(By.textContains("Use split 50/25/25")))
-                } else {
-                    assertTrue("brand QR missing for $scenario", device.wait(Until.hasObject(By.desc("Brand offer QR code")), 10_000))
-                }
+                val code = device.wait(Until.findObject(By.desc("Brand offer QR code")), 10_000)
+                assertTrue("brand QR missing for $scenario", code != null)
+                if (compactPane) assertTrue("compact code is too small to read: ${code.visibleBounds}", minOf(code.visibleBounds.width(), code.visibleBounds.height()) >= 160)
             } else {
                 if (scenario in setOf("OFFER_FALLBACK", "OFFER_EXPIRED")) {
                     assertTrue("OORO fallback headline missing for $scenario", device.wait(Until.hasObject(By.text("Advertise your business here")), 5_000))
                     if (scenario == "OFFER_FALLBACK") assertTrue("OORO advertising contact is incorrect", device.hasObject(By.text("+91 7981399132")))
                 } else {
-                    assertTrue("missing QR destination must be clear", device.wait(Until.hasObject(By.text("Offer link unavailable")), 5_000))
+                    assertTrue("passengers must not see link errors", device.findObject(By.textContains("unavailable")) == null)
                 }
                 assertTrue("fallback must not invent a QR", device.findObject(By.desc("Brand offer QR code")) == null)
             }

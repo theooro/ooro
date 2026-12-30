@@ -20,33 +20,6 @@ export function validateAdminPassword(password: string) {
   if (password.length < adminPasswordMinLength || password.length > 128) throw new ApiError('WEAK_PASSWORD', `Password must be ${adminPasswordMinLength}–128 characters`, 422)
 }
 
-const rateLimitError = () => new ApiError('LOGIN_RATE_LIMITED', 'Too many sign-in attempts. Please try again later.', 429)
-async function consumeRateLimit(key: string) {
-  const now = new Date()
-  const current = await prisma.adminLoginAttempt.findUnique({ where: { key } })
-  if (!current) {
-    try { await prisma.adminLoginAttempt.create({ data: { key, attempts: 1, windowStartedAt: now } }) } catch (error) { if (!isPrismaUniqueError(error)) throw error }
-    return
-  }
-  if (current.blockedUntil && current.blockedUntil > now) throw rateLimitError()
-  if (now.getTime() - current.windowStartedAt.getTime() >= config.adminLoginWindowSeconds * 1000) {
-    await prisma.adminLoginAttempt.update({ where: { id: current.id }, data: { attempts: 1, windowStartedAt: now, blockedUntil: null } })
-    return
-  }
-  const attempts = current.attempts + 1
-  await prisma.adminLoginAttempt.update({ where: { id: current.id }, data: { attempts, blockedUntil: attempts >= config.adminLoginMaxAttempts ? new Date(now.getTime() + config.adminLoginLockSeconds * 1000) : undefined } })
-  if (attempts >= config.adminLoginMaxAttempts) throw rateLimitError()
-}
-
-export async function enforceAdminLoginRateLimit(email: string, ip: string) {
-  await consumeRateLimit(`email:${email}`)
-  await consumeRateLimit(`ip:${ip}`)
-}
-
-export async function clearAdminLoginRateLimit(email: string) {
-  await prisma.adminLoginAttempt.updateMany({ where: { key: `email:${email}` }, data: { attempts: 0, blockedUntil: null, windowStartedAt: new Date() } })
-}
-
 export async function issuePasswordSetup(userId: string, email: string, name: string | null) {
   const token = createPasswordToken()
   await prisma.user.update({ where: { id: userId }, data: { passwordSetupTokenHash: passwordTokenHash(token), passwordSetupTokenExpiresAt: new Date(Date.now() + config.adminPasswordSetupTtlSeconds * 1000) } })

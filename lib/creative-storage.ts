@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { hasExpectedCreativeSignature } from "@/lib/creative-validation";
+import { requireCleanCreative } from "@/lib/creative-scan";
 
 const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const r2Config = () => ({
@@ -72,6 +73,8 @@ export async function storeCreative(bytes: Buffer, fileName: string, mimeType: s
   const config = r2Config();
   const state = creativeStorageReadiness();
   if (!state.ready) throw new Error("OBJECT_STORAGE_NOT_CONFIGURED");
+  // Every creative reaches storage through here, so nothing unscanned can.
+  await requireCleanCreative(bytes);
 
   if (state.provider === "r2") {
     const objectName = `uploads/${storageKey}`;

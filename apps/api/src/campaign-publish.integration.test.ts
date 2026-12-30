@@ -87,3 +87,39 @@ test('publishing reaches exactly the chosen screens', { skip: !enabled }, async 
     await prisma.display.deleteMany({ where: { id: { in: screens } } })
   }
 })
+
+test('offer QR publication validates actual per-screen resolution and refuses the complete change atomically', { skip: !enabled }, async () => {
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic resolution ${randomUUID()}`, status: 'APPROVED', metadata: { presentationLayout: 'FOUR_ZONE_V3' } } })
+  const displays = await prisma.display.createManyAndReturn({ data: [1280, 1024].map(width => ({ deviceId: randomUUID(), name: `Synthetic ${width}`, state: 'READY', supportsDeliveryQuota: true, supportsSponsoredSlot: true })) })
+  try {
+    for (const [index, display] of displays.entries()) await prisma.managedDevice.create({ data: { displayId: display.id, enrollmentStatus: 'ENROLLED', capabilities: { display: { widthPx: index === 0 ? 1280 : 1024, heightPx: index === 0 ? 720 : 600, densityDpi: 160 } }, lastSeenAt: new Date() } })
+    const publish = (ids: string[], live = true) => prisma.$transaction(tx => applyCampaignScreens(tx, { campaignId: campaign.id, screenIds: ids, activating: live, live, contentChanged: true }))
+    await assert.rejects(publish(displays.map(display => display.id)), (error: unknown) => error instanceof CampaignPublishError && error.rejected.some(row => row.id === displays[1]!.id && row.reason === 'OFFER_QR_RESOLUTION_UNSUPPORTED'))
+    assert.equal(await prisma.displayCampaignAssignment.count({ where: { campaignId: campaign.id } }), 0)
+    await publish([displays[0]!.id])
+    await prisma.managedDevice.update({ where: { displayId: displays[0]!.id }, data: { lastSeenAt: new Date(Date.now() - 16 * 60000) } })
+    await assert.rejects(publish([displays[0]!.id]), (error: unknown) => error instanceof CampaignPublishError && error.rejected[0]?.reason === 'RESOLUTION_REPORT_STALE')
+    await publish([], false) // A stale device never prevents removing delivery.
+  } finally {
+    await prisma.campaign.delete({ where: { id: campaign.id } })
+    await prisma.display.deleteMany({ where: { id: { in: displays.map(display => display.id) } } })
+  }
+})
+
+test('raw manifest sync insertion stores UTC timestamps on a non-UTC database connection', { skip: !enabled }, async () => {
+  const display = await prisma.display.create({ data: { deviceId: randomUUID(), name: 'Synthetic timezone check', state: 'READY', supportsDeliveryQuota: true } })
+  const campaign = await prisma.campaign.create({ data: { name: `Synthetic timezone ${randomUUID()}`, status: 'APPROVED' } })
+  try {
+    await prisma.displayCampaignAssignment.create({ data: { displayId: display.id, campaignId: campaign.id } })
+    const before = Date.now()
+    await prisma.$transaction(async tx => {
+      await tx.$executeRaw`SET LOCAL TIME ZONE 'Asia/Kolkata'`
+      await applyCampaignScreens(tx, { campaignId: campaign.id, activating: false, live: false, contentChanged: true })
+    })
+    const command = await prisma.displayCommand.findFirstOrThrow({ where: { displayId: display.id, commandType: 'SYNC_MANIFEST' }, orderBy: { createdAt: 'desc' } })
+    assert.ok(command.createdAt.getTime() >= before - 1000 && command.createdAt.getTime() <= Date.now() + 1000, 'a sync command must be eligible now in UTC, not delayed by the session timezone')
+  } finally {
+    await prisma.campaign.delete({ where: { id: campaign.id } })
+    await prisma.display.delete({ where: { id: display.id } })
+  }
+})

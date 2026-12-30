@@ -43,7 +43,7 @@ html[data-theme] .ooro-app-shell.ooro-admin {
 .ooro-app-shell.ooro-admin main :is(.border-neutral-100,.border-neutral-200,.border-neutral-300):not(.admin-preview-surface *) { border-color: #dfe3d9 !important; }
 .ooro-app-shell.ooro-admin main :is(.text-neutral-100,.text-neutral-200,.text-neutral-300,.text-neutral-700,.text-neutral-800,.text-neutral-900):not(.admin-preview-surface *) { color: #090b0a !important; }
 .ooro-app-shell.ooro-admin main :is(.text-neutral-400,.text-neutral-500,.text-neutral-600):not(.admin-preview-surface *) { color: #60665d !important; }
-.ooro-app-shell.ooro-admin main :is(.text-\[\#dfff00\],.text-white):not(.admin-preview-surface *):not(.bg-black):not([class*="bg-red-"]):not([class*="bg-[#dfff00]"]):not([class*="bg-[#111611]"]) { color: #465313 !important; }
+.ooro-app-shell.ooro-admin main :is(.text-\[\#dfff00\],.text-white):not(.admin-preview-surface *):not(.bg-black):not(.bg-neutral-900):not([class*="bg-red-"]):not([class*="bg-[#dfff00]"]):not([class*="bg-[#111611]"]) { color: #465313 !important; }
 .ooro-app-shell.ooro-admin main :is(.hover\:bg-neutral-50,.hover\:bg-neutral-100,.hover\:bg-neutral-200):hover { background-color: #f3f5ef !important; }
 .ooro-app-shell.ooro-admin main :is(.divide-neutral-100,.divide-neutral-200) > :not([hidden]) ~ :not([hidden]) { border-color: #dfe3d9 !important; }
 .ooro-app-shell.ooro-admin main :is(.bg-red-50,[class*="bg-red-400/"]) { background-color: #fff1ef !important; }

@@ -1,3 +1,4 @@
+import { consentHash } from './domain/driver-consent.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -19,6 +20,7 @@ async function makeAdmin() {
 async function makeDriver() {
   const driver = await db.driver.create({ data: { onboardingStatus: 'APPROVED', user: { create: { accountStatus: 'ACTIVE' } } } })
   const vehicle = await db.vehicle.create({ data: { driverId: driver.id, type: 'AUTO', registrationNumber: randomUUID(), manufacturer: 'A', model: 'B', status: 'ACTIVE' } })
+  await db.driverConsentEvent.createMany({ data: (['LOCATION', 'DATA_PROCESSING'] as const).map(purpose => ({ driverId: driver.id, purpose, version: 1, locale: 'en', contentHash: consentHash(purpose, 'en'), action: 'GRANTED', source: 'TEST' })) })
   return { driverId: driver.id, vehicle, token: (await issueTokens(driver.userId, 'DRIVER', driver.id)).accessToken }
 }
 /** A screen whose player is already paired and running, not yet on any vehicle. */

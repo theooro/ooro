@@ -6,17 +6,18 @@ plugins {
 
 kapt { correctErrorTypes = true }
 
-android { namespace = "com.ooro.screenplayer"; compileSdk = 35
+android {
+    sourceSets["main"].java.srcDir(rootProject.file("../../packages/link-android/src/main/kotlin"))
+    namespace = "com.ooro.screenplayer"; compileSdk = 35
     sourceSets["test"].resources.srcDir("../../../packages/shared-types/fixtures")
-    defaultConfig { applicationId = "com.ooro.screenplayer"; minSdk = 26; targetSdk = 35; versionCode = 11; versionName = "0.3.5-rc.2"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { buildConfigField("boolean", "PULSE_ENABLED", "false"); buildConfigField("boolean", "LINK_ENABLED", "false"); applicationId = "com.ooro.screenplayer"; minSdk = 26; targetSdk = 35; versionCode = 21; versionName = "0.3.5-rc.10"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
 
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.15" }
-    val configuredRepairAccessCode = (project.findProperty("repairAccessCode")?.toString()
-        ?: System.getenv("OORO_REPAIR_ACCESS_CODE"))?.trim().orEmpty()
-    val debugRepairAccessCode = configuredRepairAccessCode
+    // Debug builds only: a bench technician secret. Production access comes from the server per device.
+    val technicianTestSecret = project.findProperty("technicianTestSecret")?.toString().orEmpty()
     val releaseApiUrl = (project.findProperty("deviceApiBaseUrl")?.toString() ?: System.getenv("OORO_DEVICE_API_URL"))?.trim()?.trimEnd('/').orEmpty()
     val mapStyleUrl = (project.findProperty("mapStyleUrl")?.toString() ?: System.getenv("OORO_MAP_STYLE_URL"))?.trim().orEmpty()
     val signingStore = System.getenv("OORO_ANDROID_SIGNING_STORE_FILE")?.trim().orEmpty()
@@ -57,8 +58,10 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
             manifestPlaceholders["allowCleartext"] = true
             buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
             buildConfigField("boolean", "USE_MOCK_BACKEND", useMockBackend.toString())
+            buildConfigField("boolean", "PULSE_ENABLED", (providers.gradleProperty("ooroScreenPulsePilot").orNull == "true").toString())
+            buildConfigField("boolean", "LINK_ENABLED", (providers.gradleProperty("ooroLinkPilot").orNull == "true").toString())
             buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "true")
-            buildConfigField("String", "REPAIR_ACCESS_CODE", "\"$debugRepairAccessCode\"")
+            buildConfigField("String", "TECHNICIAN_TEST_SECRET", "\"$technicianTestSecret\""); buildConfigField("boolean", "TECHNICIAN_UNGATED", (project.findProperty("technicianUngated") == "true").toString())
             buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\"")
             buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15")
             buildConfigField("String", "MAP_STYLE_URL", "\"${mapStyleUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
@@ -67,15 +70,15 @@ android { namespace = "com.ooro.screenplayer"; compileSdk = 35
                 ?: "90").toIntOrNull()?.coerceIn(5, 300) ?: 90
             buildConfigField("int", "SYNC_INTERVAL_SECONDS", syncIntervalSeconds.toString())
         }
-        release { if (signingStore.isNotBlank()) signingConfig = signingConfigs.getByName("ooroRelease"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")); manifestPlaceholders["allowCleartext"] = false; buildConfigField("String", "API_BASE_URL", "\"$releaseApiUrl\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "false"); buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "false"); buildConfigField("String", "REPAIR_ACCESS_CODE", "\"$configuredRepairAccessCode\""); buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\""); buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15"); buildConfigField("int", "SYNC_INTERVAL_SECONDS", "90"); buildConfigField("String", "MAP_STYLE_URL", "\"${mapStyleUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"") }
+        release { if (signingStore.isNotBlank()) signingConfig = signingConfigs.getByName("ooroRelease"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")); manifestPlaceholders["allowCleartext"] = false; buildConfigField("String", "API_BASE_URL", "\"$releaseApiUrl\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "false"); buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "false"); buildConfigField("String", "TECHNICIAN_TEST_SECRET", "\"\""); buildConfigField("boolean", "TECHNICIAN_UNGATED", "false"); buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\""); buildConfigField("int", "HEARTBEAT_INTERVAL_MINUTES", "15"); buildConfigField("int", "SYNC_INTERVAL_SECONDS", "90"); buildConfigField("String", "MAP_STYLE_URL", "\"${mapStyleUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"") }
 
         create("staging") {
             initWith(getByName("release"))
             matchingFallbacks += listOf("release")
             isMinifyEnabled = false
             isShrinkResources = false
-            // Without the existing authorized key this is explicitly a test artifact.
-            signingConfig = if (signingStore.isNotBlank()) signingConfigs.getByName("ooroRelease") else signingConfigs.getByName("debug")
+            // Staging is a test artifact and never uses the production key, whatever the environment holds.
+            signingConfig = signingConfigs.getByName("debug")
             manifestPlaceholders["allowCleartext"] = false
         }
     }
@@ -104,6 +107,8 @@ dependencies {
     implementation("org.maplibre.gl:android-sdk:11.5.1")
     implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
+    testImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("org.json:json:20240303")
     testImplementation("androidx.test:core:1.6.1")
     testImplementation("androidx.room:room-testing:2.6.1")

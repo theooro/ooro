@@ -1,3 +1,4 @@
+import { consentHash } from './domain/driver-consent.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID, createHmac } from 'node:crypto'
@@ -110,6 +111,7 @@ test(
         ...pair,
         driverId: d.driverId,
       })
+      await db.driverConsentEvent.createMany({ data: (['LOCATION', 'DATA_PROCESSING'] as const).map(purpose => ({ driverId: d.driverId, purpose, version: 1, locale: 'en', contentHash: consentHash(purpose, 'en'), action: 'GRANTED', source: 'TEST' })) })
       const shift = await call(d.token, '/api/v1/driver/switch', {
         accessId: access.id,
         expectedShiftId: null,
@@ -185,14 +187,18 @@ test(
       await db.displayCommand.count({ where: { displayId: pair.displayId } }),
       0,
     )
-    await db.driverPermissionGrant.createMany({
-      data: ['LOCATION', 'DATA_PROCESSING'].map((permission) => ({
+    const consent = (action: string) => db.driverConsentEvent.createMany({
+      data: ['LOCATION', 'DATA_PROCESSING'].map((purpose) => ({
         driverId: first.driverId,
-        permission,
-        granted: true,
-        grantedAt: new Date(),
+        purpose,
+        version: 1,
+        locale: 'en',
+        contentHash: consentHash(purpose as 'LOCATION' | 'DATA_PROCESSING', 'en'),
+        action,
+        source: 'TEST',
       })),
     })
+    await consent('GRANTED')
     const schedule = { displayId: pair.displayId, requestId: randomUUID(), day: 75, night: 45, start: 360, end: 1080 }
     const brightness = '/api/admin/v1/brightness'
     await call(ops, brightness, { ...schedule, night: 39 }, 409)
@@ -251,16 +257,14 @@ test(
     const outcomes = await db.auditLog.findMany({ where: { action: 'BRIGHTNESS_ACKNOWLEDGED', entityId: dimCommand.displayId } })
     assert.equal(outcomes.length, 1)
     assert.deepEqual(outcomes[0]!.after, { commandId: queued.id, commandType: 'WINDOW_SCHEDULE' })
-    await db.driverPermissionGrant.updateMany({
-      where: { driverId: first.driverId },
-      data: { revokedAt: new Date() },
-    })
+    await consent('WITHDRAWN')
     assert.equal(
       (await call(first.token, '/api/v1/driver/sync', batch)).trackingAllowed,
       false,
     )
     assert.equal((await call(ops, summaryUrl)).phoneGps.status, 'MISSING')
     assert.equal(await db.rideLocation.count({ where: { rideId: ride.id } }), 1)
+    await db.driverConsentEvent.createMany({ data: (['LOCATION', 'DATA_PROCESSING'] as const).map(purpose => ({ driverId: second.driverId, purpose, version: 1, locale: 'en', contentHash: consentHash(purpose, 'en'), action: 'GRANTED', source: 'TEST' })) })
     const access = await call(ops, '/api/admin/v1/access', {
       ...pair,
       driverId: second.driverId,

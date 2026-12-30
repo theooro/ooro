@@ -1,3 +1,4 @@
+import { playsBy } from "@/apps/api/src/domain/proof-totals";
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { webPrisma } from "@/lib/web-prisma";
@@ -27,15 +28,16 @@ export async function GET() {
     });
     const campaignIds = campaigns.map(campaign => campaign.id);
     const [verifiedProofs, completedProofs, scans] = campaignIds.length ? await Promise.all([
-      webPrisma.proofOfPlay.groupBy({ by: ["campaignId", "creativeId"], where: { campaignId: { in: campaignIds }, creativeId: { not: null }, status: "VALID" }, _count: { _all: true } }),
-      webPrisma.proofOfPlay.groupBy({ by: ["campaignId", "creativeId"], where: { campaignId: { in: campaignIds }, creativeId: { not: null }, status: { in: ["VALID", "PARTIAL"] }, playbackCompleted: true }, _count: { _all: true } }),
+      playsBy(webPrisma, ["campaignId", "creativeId"], { campaignId: { in: campaignIds }, status: "VALID" }),
+      playsBy(webPrisma, ["campaignId", "creativeId"], { campaignId: { in: campaignIds }, status: { in: ["VALID", "PARTIAL"] }, completed: true }),
       webPrisma.qrScan.groupBy({ by: ["campaignId", "creativeId"], where: { campaignId: { in: campaignIds } }, _count: { _all: true } }),
     ]) : [[], [], []];
 
     const key = (campaignId: string, creativeId: string) => `${campaignId}:${creativeId}`;
     const countMap = (rows: Array<{ campaignId: string | null; creativeId: string | null; _count: { _all: number } }>) => new Map(rows.flatMap(row => row.campaignId && row.creativeId ? [[key(row.campaignId, row.creativeId), row._count._all] as const] : []));
-    const verifiedByCreative = countMap(verifiedProofs);
-    const completedByCreative = countMap(completedProofs);
+    const playMap = (rows: Array<{ campaignId: string | null; creativeId: string | null; plays: number }>) => new Map(rows.flatMap(row => row.campaignId && row.creativeId ? [[key(row.campaignId, row.creativeId), row.plays] as const] : []));
+    const verifiedByCreative = playMap(verifiedProofs);
+    const completedByCreative = playMap(completedProofs);
     const scansByCreative = countMap(scans);
     const rows = campaigns.map(campaign => {
       const creatives = campaign.creatives.map(creative => ({

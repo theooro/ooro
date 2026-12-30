@@ -1,9 +1,12 @@
 package com.ooro.driver
 
+import androidx.compose.ui.test.assertCountEquals
+
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
@@ -119,6 +122,7 @@ class OnboardingInstrumentationTest {
         composeRule.onNode(hasText("Company-Owned Display").and(hasClickAction())).performClick()
         waitForText("Connect an OORO display")
         composeRule.onNode(hasText("Continue without pairing").and(hasClickAction())).performClick()
+        reviewConsentAndContinue()
         waitForText("Connect your ride tools.")
         val toggles = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState))
         // Only acknowledge the first checkbox. Leave provider-specific switches untouched.
@@ -157,6 +161,7 @@ class OnboardingInstrumentationTest {
         composeRule.onNode(hasText("My Own OORO Display").and(hasClickAction())).performClick()
         waitForText("Connect an OORO display")
         composeRule.onNode(hasText("Continue without pairing").and(hasClickAction())).performClick()
+        reviewConsentAndContinue()
         waitForText("Connect your ride tools.")
         val toggles = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState))
         // Only acknowledge the first checkbox. Leave provider-specific switches untouched.
@@ -176,6 +181,17 @@ class OnboardingInstrumentationTest {
         waitForText("Driver profile")
         composeRule.onNode(hasText("Log out").and(hasClickAction())).performClick()
         waitForText("Drive with confidence.")
+    }
+
+    private fun reviewConsentAndContinue() {
+        waitForText("Your consent")
+        composeRule.onNodeWithText("DRAFT wording. Not yet approved by legal review.").assertIsDisplayed()
+        composeRule.onNodeWithText("Location while on duty").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Processing your data").performScrollTo().assertIsDisplayed()
+        // Synthetic accounts start with both consents given. Do not skip the review
+        // or grant anything on behalf of the driver to make the journey pass.
+        composeRule.onAllNodesWithText("I agree").assertCountEquals(0)
+        composeRule.onNode(hasText("Continue").and(hasClickAction())).performScrollTo().assertIsEnabled().performClick()
     }
 
     private fun enterPhoneAndRequestOtp() {
@@ -208,5 +224,21 @@ class OnboardingInstrumentationTest {
             throw AssertionError("Timed out waiting for [$value]", error)
         }
         composeRule.onNodeWithText(value).assertIsDisplayed()
+    }
+
+    @Test fun consentCanBeWithdrawnAndGivenAgainFromTheProfile() {
+        composeRule.activity.seedSyntheticAuthenticatedScenario("APPROVED")
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("Profile").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText("Profile").performClick()
+        composeRule.onNodeWithText("Privacy and consent").performClick()
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("Your consent").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText("DRAFT wording. Not yet approved by legal review.").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Withdraw consent")[0].performScrollTo().performClick()
+        composeRule.onAllNodesWithText("Withdraw consent").let { buttons -> buttons[buttons.fetchSemanticsNodes().size - 1].performClick() }
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("I agree").fetchSemanticsNodes().size == 1 }
+        composeRule.onNodeWithText("Continue").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithText("I agree").performScrollTo().performClick()
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("I agree").fetchSemanticsNodes().isEmpty() }
+        composeRule.onNodeWithText("Continue").performScrollTo().assertIsEnabled()
     }
 }

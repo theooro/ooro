@@ -56,12 +56,12 @@ class OfflinePersistenceIntegrationTest {
         legacy.close()
 
         val migrated = Room.databaseBuilder(context, OoroDatabase::class.java, name)
-            .addMigrations(OoroDatabase.MIGRATION_1_2, OoroDatabase.MIGRATION_2_3, OoroDatabase.MIGRATION_3_4, OoroDatabase.MIGRATION_4_5, OoroDatabase.MIGRATION_5_6)
+            .addMigrations(OoroDatabase.MIGRATION_1_2, OoroDatabase.MIGRATION_2_3, OoroDatabase.MIGRATION_3_4, OoroDatabase.MIGRATION_4_5, OoroDatabase.MIGRATION_5_6, OoroDatabase.MIGRATION_6_7, OoroDatabase.MIGRATION_7_8)
             .allowMainThreadQueries().build()
         db = migrated
         migrated.openHelper.writableDatabase
 
-        assertEquals(6, migrated.openHelper.readableDatabase.version)
+        assertEquals(8, migrated.openHelper.readableDatabase.version)
         assertEquals(17L, migrated.manifestDao().active()?.version)
         assertEquals(1, migrated.proofDao().pendingCount())
         assertTrue(migrated.deliveryQuotaDao().all().isEmpty())
@@ -84,12 +84,12 @@ class OfflinePersistenceIntegrationTest {
         legacy.close()
 
         val migrated = Room.databaseBuilder(context, OoroDatabase::class.java, name)
-            .addMigrations(OoroDatabase.MIGRATION_1_2, OoroDatabase.MIGRATION_2_3, OoroDatabase.MIGRATION_3_4, OoroDatabase.MIGRATION_4_5, OoroDatabase.MIGRATION_5_6)
+            .addMigrations(OoroDatabase.MIGRATION_1_2, OoroDatabase.MIGRATION_2_3, OoroDatabase.MIGRATION_3_4, OoroDatabase.MIGRATION_4_5, OoroDatabase.MIGRATION_5_6, OoroDatabase.MIGRATION_6_7, OoroDatabase.MIGRATION_7_8)
             .allowMainThreadQueries().build()
         db = migrated
         val opened = migrated.openHelper.writableDatabase
 
-        assertEquals(6, opened.version)
+        assertEquals(8, opened.version)
         assertNotEquals("stale-version-five-identity", opened.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use { cursor -> cursor.moveToFirst(); cursor.getString(0) })
         assertEquals(12L, migrated.manifestDao().active()?.version)
         assertEquals("screen-preserved", migrated.manifestDao().active()?.authorizationScreenId)

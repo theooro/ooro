@@ -3,8 +3,11 @@ package com.ooro.driver
 import com.ooro.driver.network.HttpDriverApi
 import com.ooro.driver.network.ShiftOption
 import com.ooro.driver.network.autoShiftChoice
+import com.ooro.driver.domain.NormalizedRideEvent
+import com.ooro.driver.domain.RideEventType
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.junit.Assert.assertFalse
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -18,6 +21,7 @@ import kotlin.concurrent.thread
 /** Drives the real HTTP client against a stub that answers like the API. */
 class HttpDriverApiShiftTest {
     private val requests = mutableListOf<Pair<String, String>>()
+    private val requestHeaders = mutableListOf<Pair<String, String>>()
     private val replies = mutableMapOf<String, String>()
     private val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
 
@@ -32,7 +36,12 @@ class HttpDriverApiShiftTest {
         fun line() = buildString { while (true) { val c = input.read(); if (c < 0 || c == '\n'.code) break; if (c != '\r'.code) append(c.toChar()) } }
         val (method, path) = line().split(" ")
         var length = 0
-        while (true) { val header = line(); if (header.isEmpty()) break; if (header.startsWith("Content-Length:", true)) length = header.substringAfter(':').trim().toInt() }
+        while (true) {
+            val header = line()
+            if (header.isEmpty()) break
+            if (header.startsWith("Content-Length:", true)) length = header.substringAfter(':').trim().toInt()
+            if (header.startsWith("X-Ooro-Event-Ownership:", true)) requestHeaders += "X-Ooro-Event-Ownership" to header.substringAfter(':').trim()
+        }
         val body = ByteArray(length).also { var read = 0; while (read < length) read += input.read(it, read, length - read) }
         val key = "$method $path"
         requests += key to String(body)
@@ -55,6 +64,12 @@ class HttpDriverApiShiftTest {
         val body = JSONObject(requests.single().second)
         assertEquals("v1", body.getString("vehicleId"))
         assertEquals("abcd2345", body.getString("pairingCode"))
+    }
+
+    @Test fun rideEventUploadDeclaresCapturedOwnershipCapability() = runBlocking {
+        replies["POST /api/mobility/events"] = """{"data":[]}"""
+        api.sendRideEvents(listOf(NormalizedRideEvent(provider = "UBER", eventType = RideEventType.RIDE_ACCEPTED, confidence = 0.9)))
+        assertEquals("snapshot-v1", requestHeaders.last { it.first == "X-Ooro-Event-Ownership" }.second)
     }
 
     @Test fun startingAShiftNamesTheShiftItReplaces() = runBlocking {
@@ -85,5 +100,32 @@ class HttpDriverApiShiftTest {
         assertNull(autoShiftChoice(listOf(one, two)))
         assertNull(autoShiftChoice(listOf(one.copy(mine = true))))
         assertNull(autoShiftChoice(emptyList()))
+    }
+
+    @Test fun consentWordingStateAndHistoryAreReadFromTheApi() = runBlocking {
+        replies["GET /api/driver/consent?locale=kn"] = """{"data":{"locale":"kn","labels":{"heading":"h","draft":"d","agree":"a","withdraw":"w","granted":"g","missing":"m","withdrawn":"x","outdated":"o","unavailable":"u","continue":"c","history":"y"},
+            "items":[{"purpose":"LOCATION","state":"MISSING","changedAt":null,"version":1,"draft":true,"collectable":true,"title":"t","body":"b","contentHash":"abc"},
+                     {"purpose":"DATA_PROCESSING","state":"GRANTED","changedAt":"2026-12-27T04:05:06.000Z","version":1,"draft":true,"collectable":true,"title":"t2","body":"b2","contentHash":"def"}]}}"""
+        replies["GET /api/driver/consent/history"] = """{"data":[{"purpose":"DATA_PROCESSING","version":1,"locale":"kn","contentHash":"def","action":"GRANTED","source":"DRIVER_APP","createdAt":"2026-12-27T04:05:06.000Z"}]}"""
+        replies["POST /api/driver/consent"] = """{"data":{}}"""
+        val view = api.consent("kn")
+        assertEquals(listOf("MISSING", "GRANTED"), view.items.map { it.state })
+        assertNull(view.items[0].changedAt)
+        assertEquals("c", view.labels.continueLabel)
+        assertEquals(1, view.history.size)
+        api.grantConsent(view.items[0], "kn")
+        val sent = JSONObject(requests.last { it.first == "POST /api/driver/consent" }.second)
+        assertEquals("abc", sent.getString("contentHash"))
+        assertEquals("LOCATION", sent.getString("purpose"))
+    }
+
+    @Test fun consentThatCannotYetBeGivenDoesNotStopDuty() = runBlocking {
+        val item = { purpose: String, blocks: Boolean -> """{"purpose":"$purpose","state":"MISSING","changedAt":null,"version":1,"draft":true,"collectable":false,"blocksDuty":$blocks,"title":"t","body":"b","contentHash":"h"}""" }
+        val labels = """"labels":{"heading":"h","draft":"d","agree":"a","withdraw":"w","granted":"g","missing":"m","withdrawn":"x","outdated":"o","unavailable":"u","continue":"c","history":"y"}"""
+        replies["GET /api/driver/consent/history"] = """{"data":[]}"""
+        replies["GET /api/driver/consent?locale=en"] = """{"data":{"locale":"en",$labels,"items":[${item("LOCATION", false)},${item("DATA_PROCESSING", false)}]}}"""
+        assertTrue(api.consent("en").mayProceed)
+        replies["GET /api/driver/consent?locale=en"] = """{"data":{"locale":"en",$labels,"items":[${item("LOCATION", true)},${item("DATA_PROCESSING", false)}]}}"""
+        assertFalse(api.consent("en").mayProceed)
     }
 }

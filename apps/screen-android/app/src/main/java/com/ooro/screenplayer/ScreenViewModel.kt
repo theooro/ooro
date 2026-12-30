@@ -19,9 +19,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
-import com.ooro.screenplayer.repository.ProofOfPlayRepository
 import com.ooro.screenplayer.player.ProofPolicy
 import com.ooro.screenplayer.player.PlaybackStateTracker
 import com.ooro.screenplayer.sync.CommandProcessor
@@ -39,6 +39,8 @@ import java.time.Instant
 
 sealed interface ScreenState { data object Preparing : ScreenState; data class Setup(val message: String? = null, val repair: Boolean = false) : ScreenState; data class AuthRecovery(val kind: DeviceFailureKind, val message: String, val reconnecting: Boolean = false, val cachedManifest: DeviceManifest? = null) : ScreenState; data class Player(val manifest: DeviceManifest) : ScreenState; data class Admin(val manifest: DeviceManifest?) : ScreenState }
 internal fun shouldEnqueueProofSync(pendingProofCount: Int): Boolean = pendingProofCount > 0
+
+private const val PLAYBACK_CHECKPOINT_MILLIS = 5_000L
 
 class ScreenViewModel(private val context: Context, private val store: DeviceStore, private val api: DeviceApi, private val db: OoroDatabase, private val assets: AssetManager) : ViewModel() {
     private val _pairedScreenId = MutableStateFlow(store.credentials()?.screenId)
@@ -69,14 +71,29 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     fun refreshLocationPermission() {
         val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED || androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (granted) location.start() else location.stop()
+        if (!granted) viewModelScope.launch { com.ooro.screenplayer.pulse.ScreenPulse(context, db).withdrawLocally(store.credentials()?.screenId.orEmpty()) }
         _location.value = location.current()
         if (_location.value == null && granted) _diagnostic.value = "Location fix unavailable · playback is unaffected"
         else if (!granted) _diagnostic.value = "Location permission unavailable for live screen tracking · playback is unaffected"
     }
+    fun withdrawPulseLocally() {
+        viewModelScope.launch {
+            runCatching { com.ooro.screenplayer.pulse.ScreenPulse(context, db).withdrawLocally(store.credentials()?.screenId.orEmpty()) }
+        }
+    }
+    fun allowPulseLocally() {
+        val credentials = store.credentials() ?: return
+        if (!BuildConfig.PULSE_ENABLED) return
+        viewModelScope.launch {
+            runCatching { com.ooro.screenplayer.pulse.ScreenPulse(context, db).allowLocally(credentials, api) }
+                .onFailure { Log.w("OoroPulse", "Screen-local Pulse permission could not be confirmed") }
+        }
+    }
     var online = false; private set
     private var active: DeviceManifest? = null
-    private val scheduler = ScheduleEngine(); private val proof = ProofOfPlayRepository(db); private val playback = PlaybackStateTracker(); private val session get() = playback.current
+    private val scheduler = ScheduleEngine(); private val journal = PlaybackJournal(db); private val playback = PlaybackStateTracker(); private val session get() = playback.current
     private var playbackPositionMs: Long? = null
+    private var playbackStartedElapsed = 0L
     private val location = LocationReporter(context)
     private val _location = MutableStateFlow<LocationSnapshot?>(null)
     val latestLocation: StateFlow<LocationSnapshot?> = _location
@@ -106,6 +123,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     private var trustedTimeFailureMessage: String? = null
     private var technicianSnapshotJob: Job? = null
     private var reconnectAttempt = 0
+    private var recoveryJob: Job? = null
     private var lastNetworkRecoveryAt = 0L
     @Volatile private var networkRecoveryReady = false
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
@@ -136,11 +154,18 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             lastNetworkRecoveryAt = now
             reconnectJob?.cancel()
             reconnectJob = null
-            sync()
+            // Its own job: a heartbeat that happens to succeed first must not cancel the schedule refresh.
+            recoveryJob?.cancel()
+            recoveryJob = viewModelScope.launch {
+                delay(recoverySyncDelayMillis())
+                sync()
+            }
     }
     private fun isValidated(network: Network): Boolean = runCatching { connectivityManager?.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true }.getOrDefault(false)
     @Volatile private var repairMode = false
     private val syncMutex = Mutex()
+    private val pulseSyncMutex = Mutex()
+    private val syncQueued = AtomicBoolean(false)
     private val _validatedInternet = MutableStateFlow(networkInfo(context).internet)
     val validatedInternet: StateFlow<Boolean> = _validatedInternet.asStateFlow()
     // The first network heartbeat can fail immediately after a reboot. Do not
@@ -151,12 +176,38 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
         location.start()
         viewModelScope.launch {
+            while (true) {
+                delay(PLAYBACK_CHECKPOINT_MILLIS)
+                session?.let { current -> runCatching { journal.checkpoint(current.eventId, SystemClock.elapsedRealtime() - playbackStartedElapsed) } }
+            }
+        }
+        viewModelScope.launch {
             cachedStartupReady.await()
             while (true) {
                 val pairedScreenId = store.credentials()?.screenId
                 _scheduleClock.value = trustedScheduleTime(activeAuthorization, pairedScreenId, SystemClock.elapsedRealtime(), currentBootCount())
                     ?: Instant.EPOCH
                 delay(1_000L)
+            }
+        }
+        // Refresh consent separately from the 90 second manifest cycle. The server lease
+        // is 20 seconds; while online, an explicit withdrawal normally reaches this loop
+        // within 5 seconds. Offline devices stop capture when their lease expires.
+        viewModelScope.launch {
+            cachedStartupReady.await()
+            while (true) {
+                val credentials = store.credentials()
+                if (credentials == null || !BuildConfig.PULSE_ENABLED) {
+                    com.ooro.screenplayer.pulse.ScreenPulseAuthorization.clear()
+                } else if (hasValidatedInternet()) {
+                    val collector = com.ooro.screenplayer.pulse.ScreenPulse(context, db)
+                    if (collector.localCollectionAllowed()) {
+                        val refreshed = runCatching { pulseSyncMutex.withLock { collector.refreshAuthorization(credentials, api) } }.isSuccess
+                        delay(if (refreshed) 5_000L else 30_000L)
+                        continue
+                    }
+                }
+                delay(5_000L)
             }
         }
         viewModelScope.launch {
@@ -180,6 +231,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                                 current?.let { "PLAYING" } ?: "IDLE", current?.startedAt,
                                 if (current != null) playbackPositionMs else null, current?.expectedDurationMs)))
                     }.onSuccess {
+                        // The server answers again after failures: queued history need not sit out its backoff.
+                        if (reconnectAttempt > 0 && db.proofDao().pendingCount() > 0) ProofSyncScheduler.enqueue(context, "server-recovered", recoveryProofDelayMillis(), replacePending = true)
                         if (online) {
                             reconnectAttempt = 0
                             reconnectJob?.cancel()
@@ -193,12 +246,31 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                         if (error is DeviceApiException && error.kind.requiresRepair()) showRecovery(error)
                         else { keepCachedPlayback(); scheduleReconnect() }
                     }
-                    if (hasValidatedInternet()) runCatching { CommandProcessor(context, api, store).poll() }
                     delay(BuildConfig.SYNC_INTERVAL_SECONDS * 1_000L)
                 } else {
                     _pairedScreenId.first { it != null }
                     delay(1000)
                 }
+            }
+        }
+        // Commands have their own short cycle: the heartbeat above is too slow to carry a pause.
+        viewModelScope.launch {
+            cachedStartupReady.await()
+            var failures = 0
+            while (true) {
+                delay(commandPollDelayMillis(failures))
+                if (repairMode || store.credentials() == null || !hasValidatedInternet()) continue
+                failures = runCatching { CommandProcessor(context, api, store).poll() }
+                    .fold({ 0 }, { (failures + 1).coerceAtMost(8) })
+            }
+        }
+        // Device management has its own loop and error boundary; it never delays playback or commands.
+        viewModelScope.launch {
+            cachedStartupReady.await()
+            val management = com.ooro.screenplayer.manage.ManagementSync(context)
+            while (true) {
+                delay(com.ooro.screenplayer.manage.MANAGEMENT_COMMAND_INTERVAL_MILLIS)
+                if (management.enrolled && hasValidatedInternet()) management.commands()
             }
         }
         // Keep playback local and uninterrupted. Check the server for a newer
@@ -220,6 +292,9 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             }
         }
         viewModelScope.launch {
+            // Before anything can play again, account for what a restart cut off.
+            runCatching { if (journal.recover(currentBootCount()) > 0) ProofSyncScheduler.enqueue(context, "playback-recovered") }
+                .onFailure { Log.e("OoroScreen", "playback recovery failed; records kept for the next start", it) }
             try {
                 val revocation = retryAuthorizationRevocation(store) { db.manifestDao().invalidateAuthorization() }
                 if (revocation is AuthorizationRevocationAttempt.Pending) {
@@ -383,7 +458,18 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         val credentials = store.credentials() ?: return
         viewModelScope.launch { runCatching { api.acknowledgeLayout(credentials, manifest, "APPLIED") } }
     }
-    fun sync() { viewModelScope.launch { cachedStartupReady.await(); syncMutex.withLock { syncInternal() } } }
+    /** At most one sync runs and one waits: callers that arrive meanwhile are served by the waiting one. */
+    fun sync() {
+        if (!syncQueued.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                cachedStartupReady.await()
+                syncMutex.withLock { syncQueued.set(false); syncInternal() }
+            } finally {
+                syncQueued.set(false)
+            }
+        }
+    }
     private fun hasValidatedInternet(): Boolean = runCatching {
         val network = connectivityManager?.activeNetwork ?: return false
         connectivityManager.getNetworkCapabilities(network)
@@ -534,10 +620,17 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 ?: error("authenticated offline authorization lease is missing, expired, or invalid")
             val currentlyPlayingItems = active?.items.orEmpty().filter { it.id == session?.itemId }
             val required = incoming.items.filter { it.url.isNotBlank() }
-            val cachedMainIds = required.mapNotNull { item -> assets.ensure(item)?.let { item.id } }.toSet()
-            val sponsorCached = incoming.sponsoredItem?.let { item -> runCatching { assets.ensure(item) }.getOrNull() != null } == true
+            // Asked before the withdrawal is applied, which would make the answer "no".
+            val revokes = revokesContent(active, incoming)
+            val (cachedMainIds, sponsorCached) = revokeThenStage(db, sameIdentityAuthorization, active, incoming, publish = { reduced ->
+                active = reduced
+                _state.value = stateAfterSync(_state.value, repairMode, reduced)
+            }) {
+                required.mapNotNull { item -> assets.ensure(item)?.let { item.id } }.toSet() to
+                    (incoming.sponsoredItem?.let { item -> runCatching { assets.ensure(item) }.getOrNull() != null } == true)
+            }
             val cachedIds = cachedMainIds + if (sponsorCached) setOfNotNull(incoming.sponsoredItem?.id) else emptySet()
-            if (!canCommitDownloadedManifest(required.size, cachedMainIds.size)) error("required assets are unavailable")
+            if (!canCommitDownloadedManifest(required.size, cachedMainIds.size, revokes)) error("required assets are unavailable")
             if (offlineAuthorizationRemainingMillis(authorization, c.screenId, SystemClock.elapsedRealtime(), currentBootCount()) <= 0L) error("manifest authorization expired while assets were prepared")
             failureStage = "ACTIVATE_MANIFEST"
             attempt = attempt.copy(failureStage = failureStage)
@@ -546,11 +639,12 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 (incoming.items + listOfNotNull(incoming.sponsoredItem)).mapNotNull { it.deliveryQuota }.distinctBy { it.id }.forEach { quota ->
                     db.deliveryQuotaDao().mergeIncoming(DeliveryQuotaEntity(quota.id, incoming.items.firstOrNull { it.deliveryQuota?.id == quota.id }?.campaignId ?: incoming.sponsoredItem?.takeIf { it.deliveryQuota?.id == quota.id }?.campaignId.orEmpty(), quota.revision, quota.remainingPlays, quota.unlimited))
                 }
-                db.manifestDao().put(ManifestEntity(version=incoming.version,timezone=incoming.timezone,validUntil=incoming.validUntil?.toString(),json=ManifestCodec.encode(incoming),authorizationReceivedElapsedMillis=authorization.receivedElapsedMillis,authorizationBootCount=authorization.bootCount,authorizationDurationMillis=authorization.durationMillis,authorizationScreenId=authorization.screenId,authorizationServerTimeUtcMillis=authorization.serverTimeUtcMillis))
+                check(commitIfNewest(db, ManifestEntity(version=incoming.version,timezone=incoming.timezone,validUntil=incoming.validUntil?.toString(),json=ManifestCodec.encode(incoming),authorizationReceivedElapsedMillis=authorization.receivedElapsedMillis,authorizationBootCount=authorization.bootCount,authorizationDurationMillis=authorization.durationMillis,authorizationScreenId=authorization.screenId,authorizationServerTimeUtcMillis=authorization.serverTimeUtcMillis))) { "a newer playlist is already stored" }
                 hydrateDeliveryQuotas(incoming)
             }
             recordManifestSync(context)
             active=quotaHydrated
+            incoming.technicianAccess?.let { technician.provision(it) }
             if (incoming.layoutDelivery?.let { org.json.JSONObject(it).optString("assignmentId") } == renderedLayoutAssignmentId && renderedLayoutAssignmentId != null) {
                 acknowledgeRenderedLayout(quotaHydrated)
             }
@@ -568,6 +662,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 retainedItems.mapNotNull { it.checksum?.takeIf { checksum -> checksum.matches(Regex("[0-9a-fA-F]{64}")) } }.toSet(),
             )
             online=true
+            if (reconnectAttempt > 0 && db.proofDao().pendingCount() > 0) ProofSyncScheduler.enqueue(context, "server-recovered", recoveryProofDelayMillis(), replacePending = true)
             reconnectAttempt = 0
             reconnectJob?.cancel(); reconnectJob = null
             scheduleManifestRefresh(incoming)
@@ -607,7 +702,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             if (error is DeviceApiException && error.kind.requiresRepair()) showRecovery(error) else { keepCachedPlayback(c); trustedTimeFailureMessage?.let { _diagnostic.value = it }; scheduleReconnect() }
             Log.w("OoroManifestSync", "manifest unavailable clientRequestId=$clientRequestId requestId=${attempt.requestId ?: "unavailable"} status=${attempt.httpStatus ?: "unknown"} contentType=${attempt.contentType ?: "unavailable"} failureClass=${attempt.failureClass} serverInstanceId=${attempt.serverInstanceId ?: "unavailable"}")
         }
-        if (_state.value !is ScreenState.AuthRecovery) _state.value = ScreenState.Player(active ?: fallback(c))
+        _state.value = stateAfterSync(_state.value, repairMode, active ?: fallback(c))
         runCatching {
             Log.w("OoroScreen", "heartbeat sending displayId=${c.screenId} tokenPresent=true paired=true")
             val current = session
@@ -620,6 +715,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         }
         runCatching { CommandProcessor(context, api, store).poll() }
             .onFailure { error -> Log.w("OoroScreen", "command poll failed displayId=${c.screenId}", error) }
+        // Optional analytics runs after manifests, heartbeat and commands and never changes ad authority.
+        runCatching { pulseSyncMutex.withLock { com.ooro.screenplayer.pulse.ScreenPulse(context, db).sync(c, api) } }
     }
     private fun keepCachedPlayback(credentials: DeviceCredentials? = store.credentials()) {
         val timeAuthorized = !store.authorizationRevocationPending() && credentials != null && active != null && currentOfflineAuthorizationRemainingMillis() > 0L
@@ -629,7 +726,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             else -> trustedTimeFailureMessage ?: trustedTimeUnavailableDiagnostic()
         }
         _cachedPlaybackAllowed.value = timeAuthorized
-        if (_state.value !is ScreenState.AuthRecovery && credentials != null) _state.value = ScreenState.Player(active ?: fallback(credentials))
+        if (credentials != null) _state.value = stateAfterSync(_state.value, repairMode, active ?: fallback(credentials))
     }
     private fun trustedTimeUnavailableDiagnostic(): String = trustedTimeUnavailableMessage(
         activeAuthorization,
@@ -686,7 +783,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         if (reconnectJob?.isActive == true || store.credentials() == null) return
         reconnectJob = viewModelScope.launch {
             reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(8)
-            delay(syncRetryDelayMillis(reconnectAttempt, Random.nextLong(0, 1_000)))
+            delay(syncRetryDelayMillis(reconnectAttempt, Random.nextDouble()))
             if (store.credentials() != null) sync()
         }
     }
@@ -749,14 +846,16 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 // Keep bounded legacy quota accounting, but never reserve or
                 // decrement plays for an unmetered grant.
                 val requiresReservation = requiresLocalQuotaReservation(quota)
-                val consumed = !requiresReservation || db.deliveryQuotaDao().consumeOnce(quota.id, quota.revision, playbackSession.eventId)
-                if (!consumed) {
+                val screenId = store.credentials()?.screenId ?: return@launch
+                val started = proofForPlayback(playbackSession, screenId, deviceId, playbackSession.startedAt, 0L, false, "STARTED", BuildConfig.VERSION_NAME)
+                if (!journal.begin(started, currentBootCount(), requiresReservation)) {
                     _diagnostic.value = "Authorized delivery quota exhausted · waiting for a new server grant"
                     _playbackOffset.value += 1
                     return@launch
                 }
                 if (requiresReservation) refreshPersistedQuotas()
-                if (!playback.start(playbackSession)) return@launch
+                if (!playback.start(playbackSession)) { journal.abandon(playbackSession.eventId); return@launch }
+                playbackStartedElapsed = SystemClock.elapsedRealtime()
                 scheduler.recordStarted(item)
                 _currentCreative.value = item
                 playbackPositionMs = 0
@@ -764,14 +863,18 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             } finally { startingItems.remove(item.id) }
         }
     }
+    /** A video that never started has no session to close; skip it instead of holding the playlist. */
+    fun videoFailed(item: ManifestItem, positionMs: Long, reason: String?) {
+        if (session?.itemId == item.id) creativeFinished(item, positionMs, false, reason) else markAssetUnavailable(item.id)
+    }
     fun creativePosition(item: ManifestItem, positionMs: Long) { if (session?.itemId == item.id) playbackPositionMs = positionMs.coerceAtLeast(0) }
-    private suspend fun persistPlayback(event: ProofOfPlay) {
+    private suspend fun finishPlayback(event: ProofOfPlay) {
         com.ooro.screenplayer.sync.recordProofThenSchedule(
-            record = { proof.record(event) },
+            record = { journal.finish(event); refreshPersistedQuotas() },
             schedule = { ProofSyncScheduler.enqueue(context, "playback-recorded") },
         )
     }
-    fun creativeFinished(item: ManifestItem, actualMs: Long, success: Boolean, reason: String? = null) { val s = playback.finish(item.id) ?: return; val accepted = success && (item.type != CreativeType.VIDEO || ProofPolicy().videoSuccess(s.expectedDurationMs, actualMs)); val authenticatedEnd = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount()); reportPlayback(item, if (accepted) "IDLE" else "FAILED", actualMs); playbackPositionMs = null; if (_currentCreative.value?.id == item.id) _currentCreative.value = null; _playbackOffset.value = _playbackOffset.value + 1; viewModelScope.launch { persistPlayback(ProofOfPlay(eventId = s.eventId, manifestVersion = s.manifestVersion, screenId = store.credentials()?.screenId ?: "", deviceId = deviceId, campaignId = s.campaignId, creativeId = s.creativeId, scheduleItemId = s.itemId, startedAt = s.startedAt, endedAt = authenticatedEnd ?: Instant.now(), expectedDurationMs = s.expectedDurationMs, actualPlayedMs = actualMs, success = accepted, failureReason = reason ?: if (!accepted) "PLAYBACK_BELOW_COMPLETION_POLICY" else null, appVersion = BuildConfig.VERSION_NAME, assetId = s.assetId, deliveryGrantId = item.deliveryQuota?.id, deliveryQuotaRevision = item.deliveryQuota?.revision, timingVerified = s.timingVerified && authenticatedEnd != null)) } }
+    fun creativeFinished(item: ManifestItem, actualMs: Long, success: Boolean, reason: String? = null) { val s = playback.finish(item.id) ?: return; val accepted = success && (item.type != CreativeType.VIDEO || ProofPolicy().videoSuccess(s.expectedDurationMs, actualMs)); val authenticatedEnd = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount()); reportPlayback(item, if (accepted) "IDLE" else "FAILED", actualMs); playbackPositionMs = null; if (_currentCreative.value?.id == item.id) _currentCreative.value = null; _playbackOffset.value = _playbackOffset.value + 1; viewModelScope.launch { finishPlayback(ProofOfPlay(eventId = s.eventId, manifestVersion = s.manifestVersion, screenId = store.credentials()?.screenId ?: "", deviceId = deviceId, campaignId = s.campaignId, creativeId = s.creativeId, scheduleItemId = s.itemId, startedAt = s.startedAt, endedAt = authenticatedEnd ?: Instant.now(), expectedDurationMs = s.expectedDurationMs, actualPlayedMs = actualMs, success = accepted, failureReason = reason ?: if (!accepted) "PLAYBACK_BELOW_COMPLETION_POLICY" else null, appVersion = BuildConfig.VERSION_NAME, assetId = s.assetId, deliveryGrantId = item.deliveryQuota?.id, deliveryQuotaRevision = item.deliveryQuota?.revision, timingVerified = s.timingVerified && authenticatedEnd != null)) } }
     fun sponsoredDisplayCompleted(item: ManifestItem, displayedMs: Long) {
         val credentials = store.credentials() ?: return
         if (displayedMs < 1_000L || item.type != CreativeType.IMAGE) return
@@ -780,21 +883,61 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         val sponsorManifest = active?.version
         viewModelScope.launch {
             val requiresReservation = requiresLocalQuotaReservation(quota)
-            if (requiresReservation && !db.deliveryQuotaDao().consumeOnce(quota.id, quota.revision, eventId)) {
+            val authenticatedEnd = trustedScheduleTime(activeAuthorization, credentials.screenId, SystemClock.elapsedRealtime(), currentBootCount())
+            val endedAt = authenticatedEnd ?: Instant.now()
+            val proofShown = ProofOfPlay(eventId = eventId, manifestVersion = sponsorManifest, screenId = credentials.screenId, deviceId = deviceId, campaignId = item.campaignId, creativeId = item.creativeId, scheduleItemId = item.id, startedAt = endedAt.minusMillis(displayedMs), endedAt = endedAt, expectedDurationMs = item.durationSeconds * 1_000L, actualPlayedMs = displayedMs, success = true, appVersion = BuildConfig.VERSION_NAME, assetId = item.assetId, slot = "SPONSORED", deliveryGrantId = quota.id, deliveryQuotaRevision = quota.revision, timingVerified = authenticatedEnd != null)
+            if (!journal.recordShown(proofShown, currentBootCount(), requiresReservation)) {
                 Log.w("OoroPlayback", "sponsored delivery withheld: authorized quota unavailable campaignId=${item.campaignId} creativeId=${item.creativeId}")
                 return@launch
             }
             if (requiresReservation) refreshPersistedQuotas()
-            val authenticatedEnd = trustedScheduleTime(activeAuthorization, credentials.screenId, SystemClock.elapsedRealtime(), currentBootCount())
-            val endedAt = authenticatedEnd ?: Instant.now()
-            persistPlayback(ProofOfPlay(eventId = eventId, manifestVersion = sponsorManifest, screenId = credentials.screenId, deviceId = deviceId, campaignId = item.campaignId, creativeId = item.creativeId, scheduleItemId = item.id, startedAt = endedAt.minusMillis(displayedMs), endedAt = endedAt, expectedDurationMs = item.durationSeconds * 1_000L, actualPlayedMs = displayedMs, success = true, appVersion = BuildConfig.VERSION_NAME, assetId = item.assetId, slot = "SPONSORED", deliveryGrantId = quota.id, deliveryQuotaRevision = quota.revision, timingVerified = authenticatedEnd != null))
+            ProofSyncScheduler.enqueue(context, "playback-recorded")
         }
     }
     fun setNavigationState(state: NavigationState) { _navigation.value = state.copy(currentLatitude = _location.value?.latitude, currentLongitude = _location.value?.longitude) }
     fun reportMapHealth(rendered: Boolean, error: String? = null) { _mapTilesRendered.value = rendered; _mapTileError.value = error }
     private fun reportPlayback(item: ManifestItem, state: String, positionMs: Long? = null) { viewModelScope.launch { if (hasValidatedInternet()) store.credentials()?.let { credentials -> runCatching { api.heartbeat(credentials, if (state == "PLAYING") PlayerStatus.PLAYING else if (state == "FAILED") PlayerStatus.ERROR else PlayerStatus.READY, db.manifestDao().active()?.version ?: 0, withDeviceHealth(HeartbeatTelemetry(location.current(), item.campaignId, item.creativeId, item.assetId, state, session?.startedAt, positionMs, item.durationSeconds * 1000L))) } } } }
     suspend fun localFile(item: ManifestItem): String? = assets.ensure(item)?.absolutePath
+    private val technician = com.ooro.screenplayer.technician.TechnicianStore(context)
+    private val _staffChallenge = MutableStateFlow<String?>(null)
+    /** Non-null while the code dialog is open; the text explains the last refusal. */
+    val staffChallenge: StateFlow<String?> = _staffChallenge
+    private var technicianSessionJob: Job? = null
+    /** Authenticated server time, or null when it cannot be established. */
+    fun trustedNow(): Instant? = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount())
     fun showAdmin() {
+        if (BuildConfig.TECHNICIAN_UNGATED) { openAdmin(); return }
+        _staffChallenge.value = if (technicianGrant() == null) "Technician access is not set up for this screen. Contact OORO support." else ""
+    }
+    private fun technicianGrant() = BuildConfig.TECHNICIAN_TEST_SECRET.takeIf { it.isNotBlank() }
+        ?.let { com.ooro.screenplayer.technician.TechnicianGrant(it.toByteArray(), emptyList()) } ?: technician.grant()
+    fun submitStaffCode(code: String) {
+        val trusted = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount())
+            ?: BuildConfig.TECHNICIAN_TEST_SECRET.takeIf { it.isNotBlank() }?.let { Instant.now() }
+        val (result, state) = com.ooro.screenplayer.technician.verifyTechnician(code, technicianGrant(), technician.state(), trusted?.epochSecond, SystemClock.elapsedRealtime(), currentBootCount() ?: 0)
+        technician.save(state)
+        technician.audit("ACCESS_${result.name}")
+        when (result) {
+            com.ooro.screenplayer.technician.TechnicianResult.GRANTED -> { _staffChallenge.value = null; openAdmin(); expireTechnicianSession() }
+            com.ooro.screenplayer.technician.TechnicianResult.LOCKED -> _staffChallenge.value = "Too many attempts. Wait before trying again."
+            com.ooro.screenplayer.technician.TechnicianResult.REFUSED -> _staffChallenge.value = "That code was not accepted."
+            com.ooro.screenplayer.technician.TechnicianResult.NOT_CONFIGURED -> _staffChallenge.value = "Technician access is not set up for this screen. Contact OORO support."
+        }
+    }
+    fun cancelStaffCode() { _staffChallenge.value = null }
+    private fun expireTechnicianSession() {
+        val opened = SystemClock.elapsedRealtime()
+        technicianSessionJob?.cancel()
+        technicianSessionJob = viewModelScope.launch {
+            while (_state.value is ScreenState.Admin) {
+                if (com.ooro.screenplayer.technician.technicianSessionExpired(opened, SystemClock.elapsedRealtime())) {
+                    technician.audit("SESSION_EXPIRED"); closeAdmin(); break
+                }
+                delay(5_000)
+            }
+        }
+    }
+    private fun openAdmin() {
         _state.value = ScreenState.Admin(active)
         // Entering technician mode should not start an unrequested network probe.
         // Populate local cache/proof counts first; the visible Refresh action performs
@@ -811,10 +954,12 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 missingAssets = counts.second,
                 proofQueued = queued,
                 recentErrors = recentErrors,
+                manifestLastSyncAt = lastManifestSyncAt(context),
             )
         }
     }
     fun closeAdmin() {
+        technicianSessionJob?.cancel()
         val credentials = store.credentials()
         _state.value = when {
             active != null -> ScreenState.Player(active!!)
@@ -843,7 +988,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 val localAuthorizationRevoked = cleanup is AuthorizationRevocationAttempt.Cleared || cleanup is AuthorizationRevocationAttempt.NotPending
                 store.clear()
                 clearInMemoryAuthorizationAfterUnpair()
-                _state.value = ScreenState.Setup(if (localAuthorizationRevoked) "Unpair acknowledged · pair this device again before playback." else "OORO acknowledged unpair · local authorization cleanup was incomplete. Pair again while online to refresh safely.", true)
+                technician.clear(); _state.value = ScreenState.Setup(if (localAuthorizationRevoked) "Unpair acknowledged · pair this device again before playback." else "OORO acknowledged unpair · local authorization cleanup was incomplete. Pair again while online to refresh safely.", true)
                 if (cleanup is AuthorizationRevocationAttempt.Pending) _diagnostic.value = cleanup.diagnostic
             }.onFailure { error ->
                 _state.value = ScreenState.Setup("Unpair acknowledgement is unavailable · local credentials are retained. Reconnect and check pairing status before retrying.", true)

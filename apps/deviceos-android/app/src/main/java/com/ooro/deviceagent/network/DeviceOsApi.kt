@@ -27,7 +27,7 @@ class DeviceOsApi {
         val targets = data.optJSONArray("targets") ?: JSONArray()
         return (0 until targets.length()).map { index ->
             val item = targets.getJSONObject(index); val campaign = item.getJSONObject("campaign"); val releaseJson = campaign.getJSONObject("release")
-            DeploymentTarget(item.getString("id"), item.getString("state"), campaign.optString("state", "ACTIVE"), item.optInt("attemptCount", 0) + 1, item.optString("nextAttemptAt").takeIf { it.isNotBlank() }, campaign.optString("maintenanceWindowStart").takeIf { it.isNotBlank() }, campaign.optString("maintenanceWindowEnd").takeIf { it.isNotBlank() }, Release(releaseJson.getString("id"), releaseJson.getString("packageName"), releaseJson.getString("versionCode").toLong(), releaseJson.getString("versionName"), releaseJson.getInt("minSdk"), releaseJson.getInt("targetSdk"), releaseJson.getString("sha256"), releaseJson.getString("certificateSha256"), releaseJson.getString("sizeBytes").toLong()))
+            DeploymentTarget(item.getString("id"), item.getString("state"), campaign.optString("state", "ACTIVE"), item.optInt("attemptCount", 0) + 1, item.optString("nextAttemptAt").takeIf { it.isNotBlank() }, campaign.textOrNull("maintenanceWindowStart"), campaign.textOrNull("maintenanceWindowEnd"), Release(releaseJson.getString("id"), releaseJson.getString("packageName"), releaseJson.getString("versionCode").toLong(), releaseJson.getString("versionName"), releaseJson.getInt("minSdk"), releaseJson.getInt("targetSdk"), releaseJson.getString("sha256"), releaseJson.getString("certificateSha256"), releaseJson.getString("sizeBytes").toLong()))
         }
     }
     fun heartbeat(credentials: DeviceCredentials, inventory: JSONArray, capabilities: JSONObject) { request("/api/deviceos/heartbeat", "POST", credentials.token, JSONObject().put("requestId", java.util.UUID.randomUUID().toString()).put("agentVersionName", BuildConfig.VERSION_NAME).put("agentVersionCode", BuildConfig.VERSION_CODE).put("androidVersion", Build.VERSION.RELEASE).put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL).put("capabilities", capabilities).put("inventory", inventory)) }
@@ -45,7 +45,8 @@ class DeviceOsApi {
         request("/api/deviceos/commands/$commandId/ack", "POST", credentials.token, body)
     }
     fun report(credentials: DeviceCredentials, targetId: String, state: String, idempotencyKey: String, fields: JSONObject = JSONObject()) { request("/api/deviceos/targets/$targetId/events", "POST", credentials.token, fields.put("state", state).put("idempotencyKey", idempotencyKey)) }
-    fun download(credentials: DeviceCredentials, releaseId: String, destination: File, expectedBytes: Long): Long {
+    fun download(credentials: DeviceCredentials, releaseId: String, destination: File, expectedBytes: Long): Long = transport { fetch(credentials, releaseId, destination, expectedBytes) }
+    private fun fetch(credentials: DeviceCredentials, releaseId: String, destination: File, expectedBytes: Long): Long {
         require(releaseId.matches(Regex("^[0-9a-fA-F-]{36}$"))) { "RELEASE_ID_INVALID" }
         var existing = if (destination.exists()) destination.length() else 0L
         if (existing > expectedBytes) { destination.delete(); existing = 0L }
@@ -60,7 +61,8 @@ class DeviceOsApi {
         val mode = if (existing > 0) "rw" else "rw"
         RandomAccessFile(destination, mode).use { file -> file.seek(existing); connection.inputStream.use { input -> val buffer = ByteArray(64 * 1024); var total = existing; while (true) { val read = input.read(buffer); if (read < 0) break; file.write(buffer, 0, read); total += read }; if (total != expectedBytes) error("DOWNLOAD_SIZE_MISMATCH"); return total } }
     }
-    private fun request(path: String, method: String, token: String?, body: JSONObject?): JSONObject { val connection = open(path, method, token); if (body != null) { connection.doOutput = true; connection.outputStream.use { it.write(body.toString().toByteArray()) } }; val status = connection.responseCode; val text = (if (status in 200..299) connection.inputStream else connection.errorStream).bufferedReader().use { it.readText() }; if (status !in 200..299) error("API_$status:${runCatching { JSONObject(text).optJSONObject("error")?.optString("code") }.getOrNull()}"); return JSONObject(text) }
+    private fun request(path: String, method: String, token: String?, body: JSONObject?): JSONObject = transport { exchange(path, method, token, body) }
+    private fun exchange(path: String, method: String, token: String?, body: JSONObject?): JSONObject { val connection = open(path, method, token); if (body != null) { connection.doOutput = true; connection.outputStream.use { it.write(body.toString().toByteArray()) } }; val status = connection.responseCode; val text = (if (status in 200..299) connection.inputStream else connection.errorStream).bufferedReader().use { it.readText() }; if (status !in 200..299) error("API_$status:${runCatching { JSONObject(text).optJSONObject("error")?.optString("code") }.getOrNull()}"); return JSONObject(text) }
     private fun open(path: String, method: String, token: String?): HttpURLConnection = (URL(base + path).openConnection() as HttpURLConnection).apply { requestMethod = method; connectTimeout = 15_000; readTimeout = 30_000; setRequestProperty("Accept", "application/json"); if (bodyMethod(method)) setRequestProperty("Content-Type", "application/json"); if (token != null) setRequestProperty("Authorization", "Bearer $token") }
     private fun openAbsolute(url: String, rangeStart: Long): HttpURLConnection {
         var current = secureReleaseDownloadUrl(url)
@@ -143,3 +145,10 @@ fun validateDownloadedArtifact(file: File, expectedBytes: Long, expectedSha256: 
     if (!expectedSha256.matches(Regex("^[0-9a-fA-F]{64}$"))) error("RELEASE_SHA256_INVALID")
     if (!sha256(file).equals(expectedSha256, ignoreCase = true)) error("APK_SHA256_MISMATCH")
 }
+
+/** The server or the network could not be reached. Says nothing about the release being installed. */
+class TransportException(cause: java.io.IOException) : java.io.IOException(cause.message, cause)
+private inline fun <T> transport(call: () -> T): T = try { call() } catch (failure: java.io.IOException) { throw TransportException(failure) }
+
+/** Android's optString turns a JSON null into the text "null". */
+private fun JSONObject.textOrNull(key: String): String? = if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }

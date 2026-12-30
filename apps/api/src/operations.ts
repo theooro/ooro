@@ -24,7 +24,7 @@ export const auditEntityTypesByCategory = {
  SCREENS: ['Display', 'DisplayCommand', 'DisplaySponsorSlotAuthorization', 'ScreenGroup', 'DisplayZoneConfig', 'NewsAnnouncement'],
  PRICING: ['ForecastSetting', 'OrganizationPricingOverride', 'PricingPlan'],
  HIRING: ['HiringApplication', 'HiringHrGrant', 'HiringJob'],
- PEOPLE: ['DriverAccess', 'PassengerAction', 'BankBeneficiary', 'Driver', 'DriverConsent', 'DriverPermissionGrant', 'KycDocument', 'MobilityIntegration', 'SupportTicket', 'DriverShift', 'FleetRequest', 'Organization'],
+ PEOPLE: ['DriverAccess', 'PassengerAction', 'BankBeneficiary', 'Driver', 'DriverConsent', 'DriverConsentEvent', 'DriverPermissionGrant', 'KycDocument', 'MobilityIntegration', 'SupportTicket', 'DriverShift', 'FleetRequest', 'Organization'],
  DEVICEOS: ['ApplicationRelease', 'DeploymentCampaign', 'DeploymentTarget', 'DeviceCredential', 'DeviceOsCommand', 'ManagedApplication', 'ManagedDevice'],
  ADMIN: ['PartnerLocationGrant', 'DocumentUploadSession', 'LayoutRevision', 'LayoutTemplate', 'LayoutAssignment', 'User', 'PartnerClientCredential', 'PartnerEventReceipt', 'PartnerOrganization', 'PartnerWebhookDelivery'],
 } as const

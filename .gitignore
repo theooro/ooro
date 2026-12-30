@@ -51,6 +51,8 @@ Desktop.ini
 .vscode/
 *.swp
 *.swo
+__pycache__/
+*.py[cod]
 *~
 .vercel/
 
@@ -80,9 +82,15 @@ lighthouse-report*
 *.orig
 *.dump
 *.sql.gz
+*.dump.gpg
+*.manifest.gpg
 
 # Local AI tool state
 .agents/
 .codex/
 .aws/
 .impeccable/
+
+# Local Python test bytecode
+__pycache__/
+*.pyc

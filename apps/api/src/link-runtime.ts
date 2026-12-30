@@ -1,0 +1,222 @@
+import { randomUUID } from 'node:crypto'
+import type { LinkGrant, LinkProducerKey, Prisma } from '@prisma/client'
+import { decodeProtectedHeader } from 'jose'
+import { z, ZodError } from 'zod'
+import { prisma } from './prisma.js'
+import { ApiError, forbidden } from './errors.js'
+import { takeToken } from './domain/rate-limit.js'
+import { assertLinkEnabled, validateLinkTiming } from './domain/link-policy.js'
+import { contentDigest, envelopeSchema, LINK_LIMITS, LINK_MESSAGE_TYPES, LINK_TYP, linkServerKeys, parseDeviceKey, sealedSchema, signJws, unseal, verifyJws, type LinkServerKeys } from './domain/link-protocol.js'
+import { ingestPulseBatch } from './pulse-ingest.js'
+
+export type LinkActor = { type: 'DRIVER_PHONE' | 'SCREEN'; ownerId: string; deviceBinding: string; userId?: string }
+type Tx = Prisma.TransactionClient
+let cachedKeys: { configuration: string; keys: Promise<LinkServerKeys> } | null = null
+
+export function configuredLinkKeys() {
+  assertLinkEnabled()
+  const signing = process.env.OORO_LINK_SIGNING_PRIVATE_JWK ?? ''
+  const sealing = process.env.OORO_LINK_SEALING_PRIVATE_JWK ?? ''
+  const configuration = `${signing}\n${sealing}`
+  if (!cachedKeys || cachedKeys.configuration !== configuration) cachedKeys = {
+    configuration,
+    keys: linkServerKeys(signing, sealing).catch(() => { throw new ApiError('LINK_NOT_CONFIGURED', 'Link server keys are not configured', 503) }),
+  }
+  return cachedKeys.keys
+}
+
+export async function linkKeyConfiguration() {
+  const keys = await configuredLinkKeys()
+  return {
+    version: 1,
+    signing: { kid: keys.signing.kid, spki: keys.signing.spki },
+    sealing: { kid: keys.sealing.kid, jwk: keys.sealing.publicKey.export({ format: 'jwk' }) },
+    limits: LINK_LIMITS,
+    allowedTypes: LINK_MESSAGE_TYPES,
+  }
+}
+
+export async function validateActor(tx: Tx, actor: LinkActor) {
+  if (actor.type === 'DRIVER_PHONE') {
+    const device = await tx.driverDevice.findFirst({ where: { driverId: actor.ownerId, installationId: actor.deviceBinding, revokedAt: null, driver: { userId: actor.userId, user: { accountStatus: 'ACTIVE', role: 'DRIVER', deactivatedAt: null } } }, select: { id: true } })
+    if (!device) throw forbidden('The driver installation is not active')
+  } else {
+    const display = await tx.display.findFirst({ where: { id: actor.ownerId, deviceId: actor.deviceBinding, pairingStatus: 'PAIRED' }, select: { id: true } })
+    if (!display) throw forbidden('The screen is not paired')
+  }
+}
+
+const registration = z.object({ keyId: z.uuid(), publicSpki: z.string().min(32).max(1024), proof: z.string().min(1).max(4096) }).strict()
+export async function enrollLinkKey(actor: LinkActor, body: unknown) {
+  await configuredLinkKeys()
+  const input = registration.parse(body)
+  const publicKey = parseDeviceKey(input.publicSpki)
+  if (!publicKey) throw new ApiError('LINK_KEY_INVALID', 'A supported device public key is required', 422)
+  let proof: unknown
+  try {
+    if (decodeProtectedHeader(input.proof).kid !== input.keyId) throw new Error('key mismatch')
+    proof = await verifyJws(input.proof, publicKey, LINK_TYP.key)
+  } catch { throw new ApiError('LINK_KEY_PROOF_REQUIRED', 'The device must prove possession of this key', 403) }
+  const expected = z.object({ v: z.literal(1), kid: z.uuid(), deviceBinding: z.string().min(1).max(160) }).strict().parse(proof)
+  if (expected.kid !== input.keyId || expected.deviceBinding !== actor.deviceBinding) throw forbidden('This key proof belongs to another installation')
+  return prisma.$transaction(async tx => {
+    await validateActor(tx, actor)
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`link-owner:${actor.type}:${actor.ownerId}:${actor.deviceBinding}`}, 0))`
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`link-key:${input.keyId}`}, 0))`
+    const existing = await tx.linkProducerKey.findUnique({ where: { id: input.keyId } })
+    if (existing) {
+      if (existing.ownerType !== actor.type || existing.ownerId !== actor.ownerId || existing.deviceBinding !== actor.deviceBinding || existing.publicSpki !== input.publicSpki || existing.revokedAt) throw forbidden('The key id cannot be reused')
+      return { keyId: existing.id, createdAt: existing.createdAt }
+    }
+    if (await tx.linkProducerKey.count({ where: { ownerType: actor.type, ownerId: actor.ownerId, deviceBinding: actor.deviceBinding, revokedAt: null } }) >= 4) throw new ApiError('LINK_KEY_LIMIT', 'Revoke an unused key before enrolling another', 429)
+    const key = await tx.linkProducerKey.create({ data: { id: input.keyId, ownerType: actor.type, ownerId: actor.ownerId, deviceBinding: actor.deviceBinding, publicSpki: input.publicSpki } })
+    await tx.auditLog.create({ data: { actorId: actor.userId ?? null, actorRole: actor.type === 'SCREEN' ? 'DEVICE' : 'DRIVER', action: 'LINK_KEY_ENROLLED', entityType: 'LinkProducerKey', entityId: key.id, after: { ownerType: actor.type, ownerId: actor.ownerId } } })
+    return { keyId: key.id, createdAt: key.createdAt }
+  })
+}
+
+async function currentAssignment(tx: Tx, grant: Pick<LinkGrant, 'shiftId' | 'driverId' | 'displayId' | 'phoneKeyId' | 'screenKeyId'>) {
+  await tx.$queryRaw`SELECT id FROM "DriverShift" WHERE id = ${grant.shiftId}::uuid FOR SHARE`
+  await tx.$queryRaw`SELECT id FROM "LinkProducerKey" WHERE id IN (${grant.phoneKeyId}::uuid, ${grant.screenKeyId}::uuid) ORDER BY id FOR SHARE`
+  const shift = await tx.driverShift.findFirst({ where: { id: grant.shiftId, driverId: grant.driverId, displayId: grant.displayId, endedAt: null } })
+  if (!shift) throw forbidden('The Link assignment has ended')
+  const [access, display, phone, screen] = await Promise.all([
+    tx.driverAccess.findFirst({ where: { id: shift.accessId, driverId: shift.driverId, displayId: shift.displayId, vehicleId: shift.vehicleId, revokedAt: null } }),
+    tx.display.findFirst({ where: { id: shift.displayId, vehicleId: shift.vehicleId, pairingStatus: 'PAIRED' }, select: { id: true, deviceId: true } }),
+    tx.linkProducerKey.findUnique({ where: { id: grant.phoneKeyId } }),
+    tx.linkProducerKey.findUnique({ where: { id: grant.screenKeyId } }),
+  ])
+  if (!access || !display || !phone || !screen || phone.revokedAt || screen.revokedAt
+    || phone.ownerType !== 'DRIVER_PHONE' || phone.ownerId !== shift.driverId
+    || screen.ownerType !== 'SCREEN' || screen.ownerId !== shift.displayId || screen.deviceBinding !== display.deviceId) throw forbidden('The Link assignment is no longer authorized')
+  const driver = await tx.driver.findFirst({ where: { id: shift.driverId, user: { accountStatus: 'ACTIVE', role: 'DRIVER', deactivatedAt: null } }, select: { userId: true } })
+  if (!driver) throw forbidden('The driver is not active')
+  await validateActor(tx, { type: 'DRIVER_PHONE', ownerId: shift.driverId, userId: driver.userId, deviceBinding: phone.deviceBinding })
+  return { shift, phone, screen, userId: driver.userId }
+}
+
+function actorInGrant(actor: LinkActor, phone: LinkProducerKey, screen: LinkProducerKey) {
+  const expected = actor.type === 'DRIVER_PHONE' ? phone : screen
+  if (expected.ownerType !== actor.type || expected.ownerId !== actor.ownerId || expected.deviceBinding !== actor.deviceBinding) throw forbidden('This Link grant belongs to another peer')
+}
+
+const grantRequest = z.object({ shiftId: z.uuid(), phoneKeyId: z.uuid(), screenKeyId: z.uuid() }).strict()
+export async function issueLinkGrant(actor: LinkActor, body: unknown) {
+  const keys = await configuredLinkKeys(), input = grantRequest.parse(body)
+  return prisma.$transaction(async tx => {
+    await validateActor(tx, actor)
+    const shift = await tx.driverShift.findFirst({ where: { id: input.shiftId, endedAt: null } })
+    if (!shift) throw forbidden('An active shift is required')
+    const binding = { ...input, driverId: shift.driverId, displayId: shift.displayId }
+    const assignment = await currentAssignment(tx, binding)
+    actorInGrant(actor, assignment.phone, assignment.screen)
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`link-grant:${input.shiftId}`}, 0))`
+    const now = Date.now()
+    const existing = await tx.linkGrant.findFirst({ where: { ...binding, revokedAt: null, expiresAt: { gt: new Date(now + 60_000) } }, orderBy: { createdAt: 'desc' } })
+    const grant = existing ?? await tx.linkGrant.create({ data: { ...binding, expiresAt: new Date(now + LINK_LIMITS.grantSeconds * 1000) } })
+    const payload = { v: 1, gid: grant.id, epoch: shift.id, sid: shift.id, driver: shift.driverId, screen: shift.displayId, phoneKey: { kid: assignment.phone.id, spki: assignment.phone.publicSpki }, screenKey: { kid: assignment.screen.id, spki: assignment.screen.publicSpki }, types: LINK_MESSAGE_TYPES, iat: +grant.createdAt, exp: +grant.expiresAt, maxMessages: LINK_LIMITS.maxGrantMessages, maxBytes: LINK_LIMITS.maxGrantBytes }
+    return { grant: await signJws(payload, keys.signing.privateKey, LINK_TYP.grant, keys.signing.kid), grantId: grant.id, expiresAt: grant.expiresAt, assignmentEpoch: shift.id }
+  })
+}
+
+export async function revokeLinkKey(actor: LinkActor, keyId: string) {
+  assertLinkEnabled()
+  z.uuid().parse(keyId)
+  return prisma.$transaction(async tx => {
+    await validateActor(tx, actor)
+    const key = await tx.linkProducerKey.findFirst({ where: { id: keyId, ownerType: actor.type, ownerId: actor.ownerId, deviceBinding: actor.deviceBinding } })
+    if (!key) throw forbidden()
+    const now = new Date()
+    await tx.linkProducerKey.update({ where: { id: keyId }, data: { revokedAt: key.revokedAt ?? now } })
+    await tx.linkGrant.updateMany({ where: { revokedAt: null, OR: [{ phoneKeyId: keyId }, { screenKeyId: keyId }] }, data: { revokedAt: now } })
+    await tx.auditLog.create({ data: { actorId: actor.userId ?? null, actorRole: actor.type === 'SCREEN' ? 'DEVICE' : 'DRIVER', action: 'LINK_KEY_REVOKED', entityType: 'LinkProducerKey', entityId: keyId } })
+    return { keyId, revoked: true }
+  })
+}
+
+const heartbeat = z.object({ schemaVersion: z.literal(1), network: z.enum(['WIFI', 'CELLULAR', 'ETHERNET', 'OFFLINE', 'UNKNOWN']), appVersion: z.string().max(40).optional() }).strict()
+const signedReceipt = (keys: LinkServerKeys, source: string, event: string, digest: string, result: 'ACCEPTED' | 'REJECTED' | 'RETRY', code: string | null) =>
+  signJws({ v: 1, eid: event, src: source, dig: digest, res: result, code, iat: Date.now() }, keys.signing.privateKey, LINK_TYP.receipt, keys.signing.kid)
+
+export async function deliverLinkMessage(actor: LinkActor, token: string) {
+  const keys = await configuredLinkKeys()
+  if (Buffer.byteLength(token) > LINK_LIMITS.maxEventBytes) throw new ApiError('LINK_MESSAGE_TOO_LARGE', 'This message is too large', 413)
+  let keyId: string
+  try { keyId = z.uuid().parse(decodeProtectedHeader(token).kid) } catch { throw forbidden('Invalid producer key') }
+  const source = await prisma.linkProducerKey.findUnique({ where: { id: keyId } })
+  const publicKey = source && !source.revokedAt ? parseDeviceKey(source.publicSpki) : null
+  if (!source || !publicKey) throw forbidden('The producer key is not active')
+  let input: z.infer<typeof envelopeSchema>
+  try { input = envelopeSchema.parse(await verifyJws(token, publicKey, LINK_TYP.message)) } catch { throw new ApiError('LINK_MESSAGE_INVALID', 'Invalid signed Link message', 422) }
+  const digest = contentDigest(input)
+  const digestLock = `link-event:${source.id}:${input.eid}`
+  const admission = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${digestLock}, 0))`
+    await validateActor(tx, actor)
+    const grant = input.gid ? await tx.linkGrant.findUnique({ where: { id: input.gid } }) : null
+    if (!grant || grant.revokedAt) throw forbidden('A current Link grant is required')
+    const assignment = await currentAssignment(tx, grant)
+    actorInGrant(actor, assignment.phone, assignment.screen)
+    if (source.id !== assignment.phone.id && source.id !== assignment.screen.id) throw forbidden('The origin is outside this assignment')
+    validateLinkTiming(input, grant.expiresAt)
+    if (input.obs < +assignment.shift.startedAt - LINK_LIMITS.clockSkewMs) throw new ApiError('LINK_OUTSIDE_ASSIGNMENT', 'The observation predates this assignment', 409)
+    const existing = await tx.linkDelivery.findUnique({ where: { producerKeyId_eventId: { producerKeyId: source.id, eventId: input.eid } } })
+    if (existing?.digest !== undefined && existing.digest !== digest) throw new ApiError('LINK_EVENT_CONFLICT', 'This event id belongs to different content', 409)
+    if (existing?.receipt && existing.status !== 'RETRY') return { receipt: existing.receipt }
+    if (existing?.leaseUntil && +existing.leaseUntil > Date.now()) return { receipt: await signedReceipt(keys, source.id, input.eid, digest, 'RETRY', 'IN_PROGRESS') }
+    if (!existing) {
+      const sequence = await tx.linkDelivery.findUnique({ where: { producerKeyId_bootId_sequence: { producerKeyId: source.id, bootId: input.boot, sequence: BigInt(input.seq) } } })
+      if (sequence) throw new ApiError('LINK_SEQUENCE_CONFLICT', 'This producer sequence was already used', 409)
+      const admitted = await tx.linkGrant.updateMany({ where: { id: grant.id, messageCount: { lt: LINK_LIMITS.maxGrantMessages }, byteCount: { lte: LINK_LIMITS.maxGrantBytes - Buffer.byteLength(token) } }, data: { messageCount: { increment: 1 }, byteCount: { increment: Buffer.byteLength(token) } } })
+      if (!admitted.count) throw new ApiError('LINK_GRANT_FULL', 'This grant has reached its traffic allowance', 429)
+    }
+    const leaseUntil = new Date(Date.now() + 60_000)
+    const leaseToken = randomUUID()
+    const row = existing ? await tx.linkDelivery.update({ where: { id: existing.id }, data: { leaseUntil, leaseToken, status: 'PROCESSING' } })
+      : await tx.linkDelivery.create({ data: { producerKeyId: source.id, eventId: input.eid, digest, grantId: grant.id, bootId: input.boot, sequence: BigInt(input.seq), status: 'PROCESSING', leaseUntil, leaseToken } })
+    return { id: row.id, leaseToken, assignment }
+  })
+  if ('receipt' in admission) return { eventId: input.eid, receipt: admission.receipt }
+  let status: 'ACCEPTED' | 'REJECTED' | 'RETRY' = 'ACCEPTED', code: string | null = null
+  let result: Prisma.InputJsonValue | undefined
+  try {
+    const sealed = sealedSchema.parse(await unseal(input.sealed, keys.sealing.privateKey))
+    if (sealed.eid !== input.eid || sealed.kid !== source.id || sealed.typ !== input.typ) throw new ApiError('LINK_ORIGIN_MISMATCH', 'The sealed content does not match its origin', 422)
+    if (input.typ === 'HEARTBEAT') result = heartbeat.parse(sealed.body)
+    else if (input.typ === 'PULSE_BATCH') {
+      if (source.ownerType !== 'DRIVER_PHONE') throw new ApiError('LINK_SOURCE_UNSUPPORTED', 'This Pulse source is not available', 422)
+      const body = z.object({ batchId: z.uuid(), producer: z.object({ id: z.string() }), shiftId: z.uuid() }).passthrough().parse(sealed.body)
+      if (body.batchId !== input.eid || body.producer.id !== source.deviceBinding || body.shiftId !== admission.assignment.shift.id) throw new ApiError('LINK_ORIGIN_MISMATCH', 'Pulse origin or assignment does not match the grant', 422)
+      const receipt = await ingestPulseBatch({ driverId: source.ownerId, userId: admission.assignment.userId, via: actor.type === source.ownerType && actor.ownerId === source.ownerId ? 'DIRECT' : 'RELAY' }, sealed.body)
+      result = receipt as unknown as Prisma.InputJsonValue
+      if (receipt.counts.retry) { status = 'RETRY'; code = 'PULSE_RETRY' }
+    }
+  } catch (error) {
+    // A retry never authorizes origin deletion; configuration/availability errors remain retryable.
+    if (error instanceof ApiError) { status = error.statusCode >= 500 || error.statusCode === 429 || error.code === 'PULSE_DISABLED' ? 'RETRY' : 'REJECTED'; code = error.code }
+    else if (error instanceof ZodError) { status = 'REJECTED'; code = 'LINK_PAYLOAD_INVALID' }
+    else { status = 'RETRY'; code = 'LINK_PROCESSING_UNAVAILABLE' }
+  }
+  const receipt = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${digestLock}, 0))`
+    const row = await tx.linkDelivery.findUniqueOrThrow({ where: { id: admission.id } })
+    // Another lease can only finish after this one expires. Never replace terminal acceptance.
+    if (row.status === 'ACCEPTED' || row.status === 'REJECTED') return row.receipt!
+    if (row.leaseToken !== admission.leaseToken) return signedReceipt(keys, source.id, input.eid, digest, 'RETRY', 'IN_PROGRESS')
+    try {
+      const grant = await tx.linkGrant.findUniqueOrThrow({ where: { id: row.grantId } })
+      if (grant.revokedAt || grant.expiresAt <= new Date()) throw forbidden()
+      await validateActor(tx, actor)
+      await currentAssignment(tx, grant)
+    } catch { status = 'REJECTED'; code = 'LINK_ASSIGNMENT_ENDED' }
+    const signed = await signedReceipt(keys, source.id, input.eid, digest, status, code)
+    await tx.linkDelivery.update({ where: { id: row.id }, data: { status, code, receipt: signed, result, leaseUntil: null, leaseToken: null } })
+    return signed
+  })
+  return { eventId: input.eid, receipt }
+}
+
+export async function rateLimitLink(actor: LinkActor) {
+  if (!await takeToken(prisma, `link:${actor.type}:${actor.ownerId}:${actor.deviceBinding}`, { limit: LINK_LIMITS.requestsPerMinute, windowSeconds: 60, blockSeconds: 30 })) throw new ApiError('LINK_RATE_LIMITED', 'Too many Link requests', 429)
+}
+

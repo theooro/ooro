@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import Fastify from 'fastify'
+import Fastify, { type FastifyRequest } from 'fastify'
 import { Prisma } from '@prisma/client'
 import cors from '@fastify/cors'
 import helmet from '@fastify/helmet'
@@ -17,7 +17,15 @@ import { campaignHealthGate, createDeviceOsCampaign, deploymentTargetingModes, i
 import { isHealthyInstallationReportValid, retryDelayMs, validateDeviceOsEventTransition } from './domain/deviceos.js'
 
 
-const app = Fastify({ logger: true })
+const app = Fastify({
+  // Signed storage URLs are credentials. Keep query strings out of every default request log.
+  logger: { serializers: { req: (request: FastifyRequest) => ({ method: request.method, url: request.url.split('?')[0], host: request.host, remoteAddress: request.ip }) } },
+})
+app.setNotFoundHandler((request, reply) => {
+  const route = `Route ${request.method}:${request.url.split('?')[0]} not found`
+  request.log.info(route)
+  return reply.code(404).send({ message: route, error: 'Not Found', statusCode: 404 })
+})
 const deviceOsUploadBodyLimit = Math.ceil(config.deviceOsMaxApkBytes * 4 / 3) + 1024 * 1024
 app.register(cors, { origin: config.corsOrigins })
 app.register(helmet)
@@ -25,8 +33,9 @@ app.addHook('onRequest', async (request) => {
   request.log.info({ requestPath: request.raw.url?.split('?')[0] ?? request.url.split('?')[0] }, 'requestPath')
 })
 app.removeContentTypeParser('application/json')
+// The parser's own message quotes the body, which may hold a password or token, so it is dropped here.
 app.addContentTypeParser('application/json', { parseAs: 'string' }, (request, body, done) => {
-  try { (request as any).rawBody = body; done(null, JSON.parse(body as string)) } catch (error) { done(error as Error, undefined) }
+  try { (request as any).rawBody = body; done(null, JSON.parse(body as string)) } catch { done(new ApiError('INVALID_JSON', 'The request body is not valid JSON.', 400), undefined) }
 })
 app.addHook('preHandler', async (request) => {
   if ((request.routeOptions.url ?? request.url).startsWith('/api/admin/')) await requireRoles(request, adminRoles)

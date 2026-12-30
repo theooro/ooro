@@ -8,11 +8,17 @@ import javax.crypto.KeyGenerator
 import javax.crypto.spec.GCMParameterSpec
 
 data class Session(val accessToken: String, val refreshToken: String, val driverId: String)
-class SecureSessionStore(context: Context) {
+interface SessionHolder {
+    fun get(): Session?
+    fun save(session: Session)
+    fun clear()
+}
+
+class SecureSessionStore(context: Context) : SessionHolder {
     private val preferences = context.getSharedPreferences("ooro_driver_session", Context.MODE_PRIVATE); private val cipher = KeystoreCipher()
-    fun get(): Session? = preferences.getString("session", null)?.let { runCatching { val value = cipher.decrypt(it).split("|", limit = 3); Session(value[0], value[1], value[2]) }.getOrNull() }
-    fun save(session: Session) { preferences.edit().putString("session", cipher.encrypt(listOf(session.accessToken, session.refreshToken, session.driverId).joinToString("|"))).apply() }
-    fun clear() { preferences.edit().clear().apply() }
+    override fun get(): Session? = preferences.getString("session", null)?.let { runCatching { val value = cipher.decrypt(it).split("|", limit = 3); Session(value[0], value[1], value[2]) }.getOrNull() }
+    override fun save(session: Session) { preferences.edit().putString("session", cipher.encrypt(listOf(session.accessToken, session.refreshToken, session.driverId).joinToString("|"))).apply() }
+    override fun clear() { preferences.edit().clear().apply() }
 }
 private class KeystoreCipher {
     private val alias = "ooro-driver-session"

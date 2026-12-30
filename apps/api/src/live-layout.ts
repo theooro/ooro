@@ -1,3 +1,4 @@
+import { screenCapabilityProfile } from './domain/screen-capabilities.js'
 import type { FastifyInstance } from 'fastify'
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
@@ -35,10 +36,10 @@ export function registerLiveLayoutRoutes(app: FastifyInstance) {
       if (!revision || revision.template.state === 'ARCHIVED') throw new ApiError('NOT_FOUND', 'Published revision not found', 404)
       const delivery = standardLayoutDelivery({ id: '', revision, template: revision.template })
       if (!delivery) throw new ApiError('LAYOUT_UNSUPPORTED', 'Only validated native Standard V3 revisions can currently be assigned; custom certification remains required.', 422)
-      const targets = await tx.display.findMany({ where: input.displayIds ? { id: { in: input.displayIds } } : { vehicleId: { in: input.vehicleIds! } }, select: { id: true, name: true, vehicleId: true, tags: true, appVersion: true, supportsSponsoredSlot: true, supportsDeliveryQuota: true, pairingStatus: true, state: true } })
+      const targets = await tx.display.findMany({ where: input.displayIds ? { id: { in: input.displayIds } } : { vehicleId: { in: input.vehicleIds! } }, select: { id: true, name: true, vehicleId: true, tags: true, appVersion: true, supportsSponsoredSlot: true, supportsDeliveryQuota: true, deviceOsDevice: { select: { capabilities: true, lastSeenAt: true } }, pairingStatus: true, state: true } })
       if (input.vehicleIds && new Set(targets.map(d => d.vehicleId)).size !== new Set(input.vehicleIds).size) throw new ApiError('LAYOUT_TARGET_INVALID', 'Each requested vehicle must have a target screen', 422)
       if (!targets.length || targets.length > 200 || input.displayIds && targets.length !== new Set(input.displayIds).size) throw new ApiError('LAYOUT_TARGET_INVALID', 'Target screens not found or group exceeds 200 screens', 422)
-      const unsupported = targets.flatMap(d => { const unmet = layoutDeviceRequirements(d); return unmet.length ? [`${d.name}: ${unmet.map(item => item.label).join(', ')}`] : [] })
+      const unsupported = targets.flatMap(d => { const unmet = layoutDeviceRequirements(d); const profile = screenCapabilityProfile(d.deviceOsDevice?.capabilities, d.deviceOsDevice?.lastSeenAt); if (!profile.offerQr) unmet.push({ code: profile.offerQrReason!, label: 'Fresh landscape resolution of at least 1280x720 is required' }); return unmet.length ? [`${d.name}: ${unmet.map(item => item.label).join(', ')}`] : [] })
       if (unsupported.length) throw new ApiError('LAYOUT_DEVICE_UNSUPPORTED', `Every target must confirm native V3 capability and a compatible player version. ${unsupported.slice(0, 5).join('; ')}`, 409)
       const assignments = []
       for (const target of targets) {
@@ -58,12 +59,12 @@ export function registerLiveLayoutRoutes(app: FastifyInstance) {
     const contains = { contains: query.search ?? '', mode: 'insensitive' as const }
     const where: Prisma.DisplayWhereInput = { state: { not: 'DELETED' }, ...(query.search ? { OR: [{ name: contains }, { vehicle: { registrationNumber: contains } }, { vehicle: { city: contains } }] } : {}) }
     const total = await prisma.display.count({ where })
-    const rows = await prisma.display.findMany({ where, orderBy: [{ name: 'asc' }, { id: 'asc' }], skip: query.skip, take: SCREEN_PAGE, select: { id: true, name: true, state: true, pairingStatus: true, tags: true, appVersion: true, supportsSponsoredSlot: true, supportsDeliveryQuota: true, lastHeartbeatAt: true, vehicle: { select: { registrationNumber: true, city: true } }, layoutAssignments: { where: { state: 'ACTIVE', revokedAt: null }, orderBy: { assignedAt: 'desc' }, take: 1, select: { templateId: true, compatibility: true, template: { select: { name: true } }, revision: { select: { revision: true } } } } } })
+    const rows = await prisma.display.findMany({ where, orderBy: [{ name: 'asc' }, { id: 'asc' }], skip: query.skip, take: SCREEN_PAGE, select: { id: true, name: true, state: true, pairingStatus: true, tags: true, appVersion: true, supportsSponsoredSlot: true, supportsDeliveryQuota: true, deviceOsDevice: { select: { capabilities: true, lastSeenAt: true } }, lastHeartbeatAt: true, vehicle: { select: { registrationNumber: true, city: true } }, layoutAssignments: { where: { state: 'ACTIVE', revokedAt: null }, orderBy: { assignedAt: 'desc' }, take: 1, select: { templateId: true, compatibility: true, template: { select: { name: true } }, revision: { select: { revision: true } } } } } })
     const now = new Date()
     const screens = rows.map(row => {
       const active = row.layoutAssignments[0]
       const report = (active?.compatibility ?? {}) as { status?: string }
-      return { id: row.id, name: row.name, registrationNumber: row.vehicle?.registrationNumber ?? null, city: row.vehicle?.city ?? null, appVersion: row.appVersion, lastHeartbeatAt: row.lastHeartbeatAt, connectivity: getDisplayConnectivity(row.lastHeartbeatAt ?? undefined, now, config.heartbeatOnlineSeconds, config.heartbeatDegradedSeconds), unmet: layoutDeviceRequirements(row), current: active ? { layoutId: active.templateId, layoutName: active.template.name, revision: active.revision.revision, status: report.status ?? 'PENDING' } : null }
+      return { id: row.id, name: row.name, registrationNumber: row.vehicle?.registrationNumber ?? null, city: row.vehicle?.city ?? null, appVersion: row.appVersion, lastHeartbeatAt: row.lastHeartbeatAt, connectivity: getDisplayConnectivity(row.lastHeartbeatAt ?? undefined, now, config.heartbeatOnlineSeconds, config.heartbeatDegradedSeconds), capabilityProfile: screenCapabilityProfile(row.deviceOsDevice?.capabilities, row.deviceOsDevice?.lastSeenAt), unmet: [...layoutDeviceRequirements(row), ...(!screenCapabilityProfile(row.deviceOsDevice?.capabilities, row.deviceOsDevice?.lastSeenAt).offerQr ? [{ code: 'SCREEN_RESOLUTION', label: 'Fresh landscape resolution of at least 1280x720 is required' }] : [])], current: active ? { layoutId: active.templateId, layoutName: active.template.name, revision: active.revision.revision, status: report.status ?? 'PENDING' } : null }
     })
     return reply.send(response(request, { liveAssignmentEnabled: liveLayoutEnabled(), screens, total, pageSize: SCREEN_PAGE }))
   })

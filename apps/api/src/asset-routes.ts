@@ -2,10 +2,11 @@ import { requireDocumentUploads } from './document-uploads.js'
 import type { FastifyInstance } from 'fastify'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { prisma } from './prisma.js'
 import { requireRoles, response } from './http.js'
+import { documentScanner } from './domain/document-scanner.js'
 import { ApiError } from './errors.js'
 
 const assetCode = z.string().regex(/^[A-Z0-9-]{3,80}$/)
@@ -117,10 +118,25 @@ export function registerAssetRoutes(app: FastifyInstance) {
       contentType: z.enum(['application/pdf','image/png','image/jpeg'])
     }).strict().parse(request.body)
     if (!doc.key.startsWith(`asset-documents/${asset.id}/`)) throw new ApiError('DOCUMENT_KEY_INVALID','Invalid document key',403)
-    const file = await storage().send(new HeadObjectCommand({Bucket:bucket,Key:doc.key}))
+    const client = storage()
+    const file = await client.send(new HeadObjectCommand({Bucket:bucket,Key:doc.key}))
     if (!file.ContentLength || file.ContentLength > 10_000_000 || file.ContentType !== doc.contentType) throw new ApiError('DOCUMENT_INVALID','Uploaded document is invalid',422)
+    // The upload URL can replace the object after the size check, so ask for no more than one byte past the limit.
+    const uploaded = await client.send(new GetObjectCommand({Bucket:bucket,Key:doc.key,Range:'bytes=0-10000000'}))
+    const content = Buffer.from(await uploaded.Body!.transformToByteArray())
+    if (!content.length || content.length > 10_000_000) throw new ApiError('DOCUMENT_INVALID','Uploaded document is invalid',422)
+    const outcome = await documentScanner.scan(content)
+    if (outcome === 'INFECTED') {
+      await client.send(new DeleteObjectCommand({Bucket:bucket,Key:doc.key}))
+      throw new ApiError('DOCUMENT_INFECTED','The document failed the malware scan and was removed',422)
+    }
+    if (outcome !== 'CLEAN') throw new ApiError('DOCUMENT_SCAN_UNAVAILABLE','The document could not be scanned. Try again later.',503)
+    // The upload URL can still overwrite the pending key, so the scanned bytes move to a server-only one.
+    const objectKey = `asset-documents-reviewed/${asset.id}/${randomUUID()}`
+    await client.send(new PutObjectCommand({Bucket:bucket,Key:objectKey,Body:content,ContentType:doc.contentType}))
+    await client.send(new DeleteObjectCommand({Bucket:bucket,Key:doc.key}))
     const record = await prisma.assetDocument.create({
-      data:{assetId:asset.id,type:doc.type,filename:doc.filename,objectKey:doc.key,contentType:doc.contentType,sizeBytes:file.ContentLength,uploadedById:actor.userId},
+      data:{assetId:asset.id,type:doc.type,filename:doc.filename,objectKey,contentType:doc.contentType,sizeBytes:content.length,uploadedById:actor.userId},
       select:{id:true,type:true,filename:true,createdAt:true}
     })
     await event(asset.id,actor.userId,'DOCUMENT_ADDED')

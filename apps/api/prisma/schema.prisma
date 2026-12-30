@@ -145,6 +145,9 @@ model DriverAuthIdentity {
 }
 
 model Driver {
+  contactPhone      String?
+  contactEmail      String?
+  identityChanges   IdentityChange[]
   id                String                @id @default(uuid()) @db.Uuid
   userId            String                @unique @db.Uuid
   driverType        String                @default("INDIVIDUAL")
@@ -177,6 +180,7 @@ model Driver {
   activationReviews DriverActivationReview[]
   uploadSessions    DocumentUploadSession[]
   dutyLocations     DutyLocationEvent[]
+  consentEvents     DriverConsentEvent[]
   createdAt         DateTime              @default(now())
   updatedAt         DateTime              @updatedAt
 }
@@ -204,6 +208,14 @@ model KycDocument {
   maskedDocumentNumber String?
   status               String    @default("PENDING")
   scanStatus           String    @default("PENDING")
+  storageBucket        String?
+  storageVersionId     String?
+  contentSha256        String?
+  contentType          String?
+  sizeBytes            Int?
+  scanProvider         String?
+  formatValidated      Boolean   @default(false)
+  scanCheckedAt        DateTime?
   submittedAt          DateTime  @default(now())
   verifiedAt           DateTime?
   verifiedBy           String?
@@ -212,6 +224,7 @@ model KycDocument {
   driver               Driver    @relation(fields: [driverId], references: [id], onDelete: Cascade)
 
   @@index([driverId, status])
+  @@index([scanProvider, scanStatus, submittedAt])
 }
 
 model DriverDevice {
@@ -281,6 +294,7 @@ model DutySession {
   driver          Driver        @relation(fields: [driverId], references: [id], onDelete: Cascade)
   driverDevice    DriverDevice? @relation(fields: [driverDeviceId], references: [id])
   locations       DutyLocationEvent[]
+  pulseSessions   PulseSession[]
 
   @@index([driverId, status])
   @@index([driverId, startedAt])
@@ -386,6 +400,8 @@ model AdSchedule {
 }
 
 model Vehicle {
+  changeRequests     VehicleChangeRequest[]
+  rcDocumentId       String?         @unique @db.Uuid
   fleetOrganizationId String?         @db.Uuid
   fleetOrganization   Organization?   @relation("FleetVehicles", fields: [fleetOrganizationId], references: [id], onDelete: SetNull)
   id                 String          @id @default(uuid()) @db.Uuid
@@ -469,6 +485,10 @@ model Display {
   layoutAssignments         LayoutAssignment[]
 
   @@index([vehicleId, state])
+  screenOsConfiguration ScreenOsConfiguration?
+
+  passengerActions PassengerAction[]
+
 }
 
 model Campaign {
@@ -502,6 +522,7 @@ model Campaign {
   pricingSnapshot         Json?
   deliveryTier            String                      @default("STANDARD")
   commercialFundingStatus String                      @default("UNFUNDED")
+  agreedAmountPaise        BigInt?
   offlinePlaysPerDisplay  Int?
   unlimitedOfflineDelivery Boolean                    @default(false)
   createdAt               DateTime                    @default(now())
@@ -946,6 +967,10 @@ model DisplayHeartbeat {
   currentCreativeId  String?
   playbackState      String?
   screenState        String?
+  widthPx            Int?
+  heightPx           Int?
+  densityDpi         Int?
+  orientation        String?
   temperature        Float?
   latitude           Float?
   longitude          Float?
@@ -1249,6 +1274,13 @@ model EarningEntry {
   status            String           @default("PENDING")
   availableAt       DateTime?
   metadata          Json?
+  dutySessionId     String?          @db.Uuid
+  planId            String?          @db.Uuid
+  sourceKey         String?          @unique
+  workedAt          DateTime?
+  createdBy         String?          @db.Uuid
+  verifiedBy        String?          @db.Uuid
+  releasedBy        String?          @db.Uuid
   createdAt         DateTime         @default(now())
   driver            Driver           @relation(fields: [driverId], references: [id])
   ride              Ride?            @relation(fields: [rideId], references: [id])
@@ -1264,6 +1296,9 @@ model PayoutMethod {
   maskedValue String
   secretRef   String
   verified    Boolean  @default(false)
+  status      String   @default("PENDING")
+  reviewedBy  String?  @db.Uuid
+  reviewedAt  DateTime?
   createdAt   DateTime @default(now())
   driver      Driver   @relation(fields: [driverId], references: [id])
   payouts     Payout[]
@@ -1279,6 +1314,8 @@ model Payout {
   providerRef    String?
   idempotencyKey String       @unique
   failureReason  String?
+  reviewedBy     String?      @db.Uuid
+  approvedBy     String?      @db.Uuid
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
   driver         Driver       @relation(fields: [driverId], references: [id])
@@ -1298,6 +1335,8 @@ model SafetyIncident {
   occurredAt DateTime
   status     String   @default("OPEN")
   notes      String?
+  assigneeId     String?   @db.Uuid
+  resolutionNote String?
   driver     Driver   @relation(fields: [driverId], references: [id])
 
   @@index([driverId, status])
@@ -1314,6 +1353,8 @@ model RoadsideRequest {
   provider         String?
   estimatedArrival DateTime?
   createdAt        DateTime  @default(now())
+  assigneeId     String?   @db.Uuid
+  resolutionNote String?
   driver           Driver    @relation(fields: [driverId], references: [id])
 
   @@index([driverId, status])
@@ -1330,6 +1371,8 @@ model SupportTicket {
   status      String   @default("OPEN")
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  assigneeId     String?   @db.Uuid
+  resolutionNote String?
   driver      Driver   @relation(fields: [driverId], references: [id])
 }
 
@@ -2232,10 +2275,12 @@ model RadiusPermit {
 }
 
 model PassengerAction {
-  shift DriverShift @relation(fields: [shiftId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  shift DriverShift? @relation(fields: [shiftId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  display Display? @relation(fields: [displayId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  displayId String? @db.Uuid
   id String @id @default(uuid()) @db.Uuid
   tokenHash String @unique
-  shiftId String @db.Uuid
+  shiftId String? @db.Uuid
   action String
   createdAt DateTime @default(now())
   expiresAt DateTime
@@ -2244,6 +2289,7 @@ model PassengerAction {
   contact String?
   status String @default("ISSUED")
 
+  @@index([displayId, createdAt])
   @@index([shiftId, createdAt])
   @@index([status, submittedAt])
 }
@@ -2332,6 +2378,59 @@ model CampaignPublishTarget {
   @@index([jobId, state])
 }
 
+/// A driver replacing a verified login contact: a code proves the new one and another the old one.
+model IdentityChange {
+  id              String    @id @default(uuid()) @db.Uuid
+  driverId        String    @db.Uuid
+  kind            String
+  newValue        String
+  newCodeHash     String
+  currentValue    String
+  currentCodeHash String
+  attempts        Int       @default(0)
+  expiresAt       DateTime
+  consumedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  driver          Driver    @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([driverId, createdAt])
+}
+
+/// A verified vehicle's identity changes only when staff approve one of these.
+model VehicleChangeRequest {
+  id           String    @id @default(uuid()) @db.Uuid
+  vehicleId    String    @db.Uuid
+  requested    Json
+  reason       String
+  status       String    @default("PENDING")
+  requestedBy  String    @db.Uuid
+  decidedBy    String?   @db.Uuid
+  decisionNote String?
+  decidedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  vehicle      Vehicle   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([vehicleId, createdAt])
+}
+
+/// Append-only consent history. The latest row per purpose is the current state.
+model DriverConsentEvent {
+  id          String   @id @default(uuid()) @db.Uuid
+  sequence    Int      @default(autoincrement())
+  driverId    String   @db.Uuid
+  purpose     String
+  version     Int
+  locale      String
+  contentHash String
+  action      String
+  source      String
+  createdAt   DateTime @default(now())
+  driver      Driver   @relation(fields: [driverId], references: [id], onDelete: Restrict)
+
+  @@index([driverId, purpose, sequence])
+}
+
 // Alerts derived from current state. dedupeKey keeps one per event, or one open one per condition.
 model Notification {
   id             String             @id @default(uuid()) @db.Uuid
@@ -2364,4 +2463,332 @@ model NotificationRead {
 
   @@id([notificationId, readerId])
   @@index([readerId])
+}
+
+// One row per archived object of proofs and their playback events. See src/domain/proof-retention.ts.
+model ProofArchive {
+  id             String    @id @default(uuid()) @db.Uuid
+  day            DateTime  @db.Date
+  revision       Int
+  part           Int
+  objectKey      String
+  sha256         String
+  bytes          Int
+  proofCount     Int
+  eventCount     Int
+  actualSeconds  BigInt
+  createdAt      DateTime  @default(now())
+  verifiedAt     DateTime?
+  eventsPrunedAt DateTime?
+  eventsPruned   Int       @default(0)
+  proofsPrunedAt DateTime?
+  proofsPruned   Int       @default(0)
+
+  @@unique([day, revision, part])
+}
+
+model ProofHourlyAggregate {
+  hour          DateTime
+  displayId     String   @db.Uuid
+  campaignId    String
+  creativeId    String
+  status        String
+  plays         Int
+  completed     Int
+  actualSeconds BigInt
+
+  @@id([hour, displayId, campaignId, creativeId, status])
+  @@index([campaignId, hour])
+}
+
+// Written only by database triggers. A partial unique index allows one open window per screen and campaign.
+model DeliveryAuthorization {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  displayId  String    @db.Uuid
+  campaignId String    @db.Uuid
+  revision   Int
+  validFrom  DateTime
+  validUntil DateTime?
+  campaignStartsAt DateTime?
+  campaignEndsAt   DateTime?
+
+  @@index([displayId, campaignId])
+}
+
+// Append-only: a database trigger refuses updates and deletes.
+model CampaignLedgerEntry {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  campaignId  String   @db.Uuid
+  type        String
+  amountPaise BigInt
+  reference   String
+  actorId     String?
+  note        String?
+  createdAt   DateTime @default(now())
+
+  @@unique([type, reference])
+  @@index([campaignId])
+}
+
+// Pay rates agreed with drivers. Usable only once a Super Admin has approved them.
+model CompensationPlan {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name       String
+  rules      Json
+  createdBy  String    @db.Uuid
+  createdAt  DateTime  @default(now())
+  approvedBy String?   @db.Uuid
+  approvedAt DateTime?
+}
+
+model DriverCompensation {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  driverId       String    @db.Uuid
+  planId         String    @db.Uuid
+  effectiveFrom  DateTime
+  effectiveUntil DateTime?
+  createdBy      String    @db.Uuid
+  createdAt      DateTime  @default(now())
+  approvedBy     String?   @db.Uuid
+  approvedAt     DateTime?
+
+  @@index([driverId, effectiveFrom])
+}
+
+// Totals of proofs removed after archiving. Reports add these to the proofs still held.
+model ProofRollup {
+  day           DateTime
+  displayId     String    @db.Uuid
+  campaignId    String
+  creativeId    String
+  status        String
+  completed     Boolean
+  plays         Int
+  actualSeconds BigInt
+  lastStartedAt DateTime
+  lastEndedAt   DateTime?
+
+  @@id([day, displayId, campaignId, creativeId, status, completed])
+  @@index([campaignId, status])
+  @@index([displayId])
+}
+
+// md5 of each removed proofId, so a resend is recognised.
+model ArchivedProofKey {
+  key String @id @db.Uuid
+}
+
+model PaymentRequest {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  campaignId  String    @db.Uuid
+  amountPaise BigInt
+  reference   String
+  note        String?
+  override    Boolean   @default(false)
+  status      String    @default("PENDING")
+  requestedBy String    @db.Uuid
+  createdAt   DateTime  @default(now())
+  decidedBy   String?   @db.Uuid
+  decidedAt   DateTime?
+
+  @@index([status, createdAt])
+}
+
+model RefundRequest {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  campaignId  String    @db.Uuid
+  amountPaise BigInt
+  reference   String
+  note        String
+  status      String    @default("PENDING")
+  requestedBy String    @db.Uuid
+  createdAt   DateTime  @default(now())
+  decidedBy   String?   @db.Uuid
+  decidedAt   DateTime?
+
+  @@index([status, createdAt])
+}
+
+// Cached, source-approved widget snapshots; the manifest never calls a provider.
+model ScreenOsConfiguration {
+  displayId String @id @db.Uuid
+  widgets Json @default("[]")
+  technicianSecretCiphertext String?
+  technicianRecovery String[] @default([])
+  technicianUserIds String[] @default([])
+  revision Int @default(0)
+  sponsorWithdrawn Boolean @default(false)
+  updatesPaused Boolean @default(false)
+  maintenanceWindowStart DateTime?
+  maintenanceWindowEnd DateTime?
+  updatedAt DateTime @updatedAt
+  display Display @relation(fields: [displayId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model WidgetSource {
+  id String @id @default(uuid()) @db.Uuid
+  name String
+  sourceUrl String
+  permittedTypes String[]
+  approvalEvidence String
+  maxAgeSeconds Int @default(900)
+  approvedBy String @db.Uuid
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/// One sampling session: one duty session under one assignment. A shift change starts another.
+model PulseSession {
+  /// Native observation streams are summarised independently; never fuse unknown sources.
+  source           String            @default("PHONE")
+  id               String            @id @default(uuid()) @db.Uuid
+  driverId         String            @db.Uuid
+  dutySessionId    String            @db.Uuid
+  shiftId          String?           @db.Uuid
+  /// The shift id, or "duty" when the duty session has no screen shift.
+  assignmentKey    String
+  vehicleId        String?           @db.Uuid
+  displayId        String?           @db.Uuid
+  organizationId   String?           @db.Uuid
+  startedAt        DateTime
+  dirty            Boolean           @default(true)
+  samplesPurgedAt  DateTime?
+  createdAt        DateTime          @default(now())
+  dutySession      DutySession       @relation(fields: [dutySessionId], references: [id], onDelete: Cascade)
+  batches          PulseBatch[]
+  samples          PulseSample[]
+  summary          PulseTripSummary?
+
+  @@unique([dutySessionId, assignmentKey])
+  @@index([driverId, startedAt])
+  @@index([startedAt, id])
+  @@index([vehicleId, startedAt])
+  @@index([organizationId, startedAt])
+  @@index([dirty])
+}
+
+/// What was delivered, and the receipt given for it. Holds no location.
+model PulseBatch {
+  id           String       @id @default(uuid()) @db.Uuid
+  driverId     String       @db.Uuid
+  sessionId    String       @db.Uuid
+  batchId      String       @db.Uuid
+  payloadHash  String
+  producerId   String
+  producerType String
+  via          String
+  results      Json
+  complete     Boolean
+  receivedAt   DateTime     @default(now())
+  session      PulseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([driverId, batchId])
+  @@index([sessionId])
+  @@index([receivedAt])
+}
+
+model PulseSample {
+  id               String       @id @default(uuid()) @db.Uuid
+  driverId         String       @db.Uuid
+  sessionId        String       @db.Uuid
+  eventId          String       @db.Uuid
+  source           String
+  sequence         Int
+  observedAt       DateTime
+  receivedAt       DateTime     @default(now())
+  clockOffsetMs    Int          @default(0)
+  latitude         Float
+  longitude        Float
+  accuracyM        Float
+  speedMps         Float?
+  speedAccuracyMps Float?
+  bearingDeg       Float?
+  qualityFlags     String[]     @default([])
+  session          PulseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([driverId, eventId])
+  @@index([sessionId, observedAt])
+  @@index([observedAt])
+}
+
+/// Derived figures for one session. Null means unknown, never zero.
+model PulseTripSummary {
+  sessionId        String       @id @db.Uuid
+  algorithmVersion String
+  computedAt       DateTime
+  windowStart      DateTime
+  windowEnd        DateTime
+  final            Boolean
+  durationSeconds  Float
+  coveredSeconds   Float
+  coverage         Float
+  sampleCount      Int
+  usableCount      Int
+  distanceMeters   Float?
+  medianSpeedMps   Float?
+  p85SpeedMps      Float?
+  accelerations    Int?
+  brakings         Int?
+  turns            Int?
+  eventSeconds     Float
+  confidence       String
+  flags            String[]     @default([])
+  session          PulseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+}
+// Link records are separate from the financial ledger and never authorize paid delivery.
+model LinkProducerKey {
+  id String @id @db.Uuid
+  ownerType String
+  ownerId String @db.Uuid
+  deviceBinding String
+  publicSpki String
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  phoneGrants LinkGrant[] @relation("LinkPhoneKey")
+  screenGrants LinkGrant[] @relation("LinkScreenKey")
+  deliveries LinkDelivery[]
+  @@index([ownerType, ownerId, deviceBinding, revokedAt])
+}
+
+model LinkGrant {
+  id String @id @default(uuid()) @db.Uuid
+  shiftId String @db.Uuid
+  driverId String @db.Uuid
+  displayId String @db.Uuid
+  phoneKeyId String @db.Uuid
+  screenKeyId String @db.Uuid
+  expiresAt DateTime
+  revokedAt DateTime?
+  messageCount Int @default(0)
+  byteCount Int @default(0)
+  createdAt DateTime @default(now())
+  phoneKey LinkProducerKey @relation("LinkPhoneKey", fields: [phoneKeyId], references: [id])
+  screenKey LinkProducerKey @relation("LinkScreenKey", fields: [screenKeyId], references: [id])
+  deliveries LinkDelivery[]
+  @@index([driverId, expiresAt])
+  @@index([displayId, expiresAt])
+}
+
+model LinkDelivery {
+  id String @id @default(uuid()) @db.Uuid
+  producerKeyId String @db.Uuid
+  eventId String @db.Uuid
+  digest String
+  grantId String @db.Uuid
+  status String
+  code String?
+  receipt String?
+  result Json?
+  leaseUntil DateTime?
+  leaseToken String? @db.Uuid
+  bootId String @db.Uuid
+  sequence BigInt
+  receivedAt DateTime @default(now())
+  producerKey LinkProducerKey @relation(fields: [producerKeyId], references: [id])
+  grant LinkGrant @relation(fields: [grantId], references: [id])
+  @@unique([producerKeyId, eventId])
+  @@unique([producerKeyId, bootId, sequence])
+  @@index([receivedAt, id])
+  @@index([grantId, status])
 }

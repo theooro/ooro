@@ -1,0 +1,19 @@
+# Pending approved host and the developer's public key. Validate with sshd -t before reload.
+# Dedicated Unix account must have no sudo, Docker-group or application-file access.
+Match User ooro-dev-db
+    AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    AllowTcpForwarding local
+    AllowStreamLocalForwarding no
+    PermitOpen 127.0.0.1:15432
+    PermitListen none
+    GatewayPorts no
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitTTY no
+    PermitTunnel no
+    PermitUserRC no
+    MaxSessions 0
+Match all

@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { parseTrustedProxies } from './domain/client-ip.js'
 
 const bool = (value: string | undefined, fallback = false) => value === undefined ? fallback : value === 'true'
 const list = (value: string | undefined) => value?.split(',').map((item) => item.trim()).filter(Boolean) ?? []
@@ -74,6 +75,8 @@ export const config = {
   deviceOsMaxApkBytes: Number(process.env.DEVICEOS_MAX_APK_BYTES ?? 134217728),
   deviceOsAapt2Path: process.env.DEVICEOS_AAPT2_PATH ?? 'aapt2',
   deviceOsApksignerPath: process.env.DEVICEOS_APKSIGNER_PATH ?? 'apksigner',
+  // Certificates a release may rotate to, proven by the APK's signing lineage. Empty refuses every change.
+  deviceOsRotationCertificates: (process.env.DEVICEOS_ROTATION_APPROVED_CERT_SHA256 ?? '').split(',').map(value => value.trim().toLowerCase()).filter(value => /^[a-f0-9]{64}$/.test(value)),
   deviceOsStorageMode: process.env.DEVICEOS_STORAGE_MODE?.trim().toLowerCase() ?? 'local',
   deviceOsStorageDir: process.env.DEVICEOS_STORAGE_DIR ?? '/var/lib/ooro/deviceos-releases',
   deviceOsS3Bucket: process.env.DEVICEOS_S3_BUCKET ?? '',
@@ -83,6 +86,11 @@ export const config = {
   deviceOsS3SecretAccessKey: process.env.DEVICEOS_S3_SECRET_ACCESS_KEY ?? '',
   deviceOsDownloadBaseUrl: (process.env.DEVICEOS_DOWNLOAD_BASE_URL ?? '').replace(/\/$/, ''),
   deviceOsRequestReceiptRetentionDays: Number.isFinite(Number(process.env.DEVICEOS_REQUEST_RECEIPT_RETENTION_DAYS ?? 7)) ? Math.max(1, Math.floor(Number(process.env.DEVICEOS_REQUEST_RECEIPT_RETENTION_DAYS ?? 7))) : 7,
+  // Proxies whose X-Forwarded-For may be believed, as addresses or CIDR ranges. Empty trusts none.
+  trustedProxies: parseTrustedProxies(process.env.OORO_TRUSTED_PROXIES),
+  // Shared with the web server so it can name the visitor it is signing in.
+  internalProxyKey: process.env.OORO_INTERNAL_PROXY_KEY ?? '',
+  otpDailyBudget: Number(process.env.OTP_DAILY_BUDGET ?? 5000),
   documentStorageMode: process.env.DOCUMENT_STORAGE_MODE?.trim().toLowerCase() ?? 'local',
   documentStorageDir: process.env.DOCUMENT_STORAGE_DIR ?? '/var/lib/ooro/private-documents',
   documentStorageKey: process.env.DOCUMENT_STORAGE_KEY ?? 'development-only-document-key-change-me',
@@ -95,6 +103,10 @@ export const config = {
   documentStorageReadTtlSeconds: Math.min(300, Math.max(30, Number(process.env.DOCUMENT_STORAGE_READ_TTL_SECONDS ?? 120))),
   documentUploadsEnabled: process.env.DOCUMENT_UPLOADS_ENABLED?.trim().toLowerCase() !== 'false',
   documentScanMode: process.env.DOCUMENT_SCAN_MODE?.trim().toLowerCase() ?? 'local-dev',
+  documentGuardDutyEnabled: process.env.DOCUMENT_GUARDDUTY_ENABLED === 'true',
+  documentStorageOwnerAccountId: process.env.DOCUMENT_STORAGE_OWNER_ACCOUNT_ID?.trim() ?? '',
+  documentReviewAccessKeyId: process.env.DOCUMENT_REVIEW_ACCESS_KEY_ID ?? '',
+  documentReviewSecretAccessKey: process.env.DOCUMENT_REVIEW_SECRET_ACCESS_KEY ?? '',
   documentScannerHost: process.env.DOCUMENT_SCANNER_HOST?.trim() ?? '',
   documentScannerPort: Number(process.env.DOCUMENT_SCANNER_PORT ?? 3310),
   documentScannerTimeoutMs: Math.min(30_000, Math.max(1_000, Number(process.env.DOCUMENT_SCANNER_TIMEOUT_MS ?? 10_000))),
@@ -139,8 +151,12 @@ if (config.nodeEnv === 'production') {
   if (config.documentStorageKey === 'development-only-document-key-change-me' || config.documentStorageKey.length < 32) throw new Error('DOCUMENT_STORAGE_KEY must be configured in production')
   if (!config.documentStorageBucket || !config.documentStorageAccessKeyId || !config.documentStorageSecretAccessKey) throw new Error('Private document S3 credentials must be configured in production')
   if (config.documentUploadsEnabled) {
-    if (!config.documentScannerHost.trim() || !Number.isInteger(config.documentScannerPort) || config.documentScannerPort < 1 || config.documentScannerPort > 65535) throw new Error('DOCUMENT_SCANNER_HOST and valid DOCUMENT_SCANNER_PORT required in production')
-    if (config.documentScanMode !== 'remote') throw new Error('DOCUMENT_SCAN_MODE must be remote in production')
+    if (config.documentScanMode === 'guardduty') {
+      if (!config.documentGuardDutyEnabled || !/^\d{12}$/.test(config.documentStorageOwnerAccountId) || config.documentStorageRegion !== 'ap-south-1' || config.documentStorageEndpoint || !config.documentReviewAccessKeyId || !config.documentReviewSecretAccessKey || config.documentReviewAccessKeyId === config.documentStorageAccessKeyId) throw new Error('GuardDuty uploads require the pilot flag, AWS owner account, Mumbai region, native AWS endpoint and separate review credentials')
+    } else {
+      if (!config.documentScannerHost.trim() || !Number.isInteger(config.documentScannerPort) || config.documentScannerPort < 1 || config.documentScannerPort > 65535) throw new Error('DOCUMENT_SCANNER_HOST and valid DOCUMENT_SCANNER_PORT required in production')
+      if (config.documentScanMode !== 'remote') throw new Error('DOCUMENT_SCAN_MODE must be remote in production')
+    }
   }
 }
 

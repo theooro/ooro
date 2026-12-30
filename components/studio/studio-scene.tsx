@@ -179,7 +179,13 @@ function World(props: SceneProps) {
         gl.setClearAlpha(transparent ? 0 : 1);
         gl.setPixelRatio(Math.min(2048 / Math.max(width, height), 3));
         gl.setSize(width, height, false); gl.render(scene, camera);
-        return await new Promise<Blob>((resolve, reject) => gl.domElement.toBlob(blob => blob ? resolve(blob) : reject(new Error("Snapshot could not be captured.")), "image/png"));
+        return await new Promise<Blob>((resolve, reject) => {
+          const timeout = window.setTimeout(() => reject(new Error("Snapshot capture timed out.")), 15_000);
+          gl.domElement.toBlob(blob => {
+            window.clearTimeout(timeout);
+            if (blob) resolve(blob); else reject(new Error("Snapshot could not be captured."));
+          }, "image/png");
+        });
       } finally {
         if (floor.current) floor.current.visible = previousFloor;
         scene.background = previousBackground;

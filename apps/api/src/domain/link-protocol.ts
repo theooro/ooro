@@ -1,0 +1,101 @@
+/**
+ * OORO Link wire format. The protocol is specified in docs/ARCHITECTURE.md, "OORO Link".
+ * Grants, messages and receipts are JWS compact serialisations (ES256); payloads are sealed to the
+ * backend as JWE compact serialisations (ECDH-ES, A256GCM). The signed bytes are exactly the
+ * ASCII of `base64url(header).base64url(payload)`, so neither side canonicalises JSON.
+ */
+import { createHash, createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto'
+import { CompactEncrypt, CompactSign, calculateJwkThumbprint, compactDecrypt, compactVerify, type JWK } from 'jose'
+import { z } from 'zod'
+
+export const LINK_TYP = {
+  grant: 'ooro-link-grant+jws',
+  message: 'ooro-link-msg+jws',
+  receipt: 'ooro-link-receipt+jws',
+  key: 'ooro-link-key+jws',
+  sealed: 'ooro-link-sealed+jwe',
+} as const
+
+/** The closed list of message types. Anything else, including documents, media and money, is refused. */
+export const LINK_MESSAGE_TYPES = ['HEARTBEAT', 'PULSE_BATCH'] as const
+export type LinkMessageType = (typeof LINK_MESSAGE_TYPES)[number]
+
+export const LINK_LIMITS = {
+  grantSeconds: 3600,
+  clockSkewMs: 5 * 60_000,
+  maxEventBytes: 32 * 1024,
+  maxBatch: 20,
+  maxQueueBytes: 1024 * 1024,
+  maxGrantMessages: 1000,
+  maxGrantBytes: 4 * 1024 * 1024,
+  requestsPerMinute: 60,
+} as const
+
+const uuid = z.string().uuid()
+const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
+
+export const envelopeSchema = z.object({
+  v: z.literal(1),
+  eid: uuid,
+  typ: z.string().min(1).max(40),
+  obs: count,
+  exp: count,
+  seq: count,
+  boot: uuid,
+  gid: uuid.nullable(),
+  sealed: z.string().min(1).max(LINK_LIMITS.maxEventBytes),
+}).strict()
+export type LinkEnvelope = z.infer<typeof envelopeSchema>
+
+/** What the origin seals: repeating eid, key and type stops a relay re-signing the blob as its own. */
+export const sealedSchema = z.object({ eid: uuid, kid: uuid, typ: z.string(), body: z.unknown() }).strict()
+
+export const contentDigest = (m: LinkEnvelope) =>
+  createHash('sha256').update([m.eid, m.typ, m.obs, m.seq, m.boot, m.sealed].join('\n')).digest('base64url')
+
+/** A device's registered key: base64 X.509 SubjectPublicKeyInfo, as Android's `PublicKey.encoded`. */
+export function parseDeviceKey(spki: string): KeyObject | null {
+  try {
+    const key = createPublicKey({ key: Buffer.from(spki, 'base64'), format: 'der', type: 'spki' })
+    return key.asymmetricKeyType === 'ec' && key.asymmetricKeyDetails?.namedCurve === 'prime256v1' ? key : null
+  } catch { return null }
+}
+
+export const signJws = (payload: object, key: KeyObject, typ: string, kid: string) =>
+  new CompactSign(Buffer.from(JSON.stringify(payload))).setProtectedHeader({ alg: 'ES256', typ, kid }).sign(key)
+
+export async function verifyJws(token: string, key: KeyObject, typ: string): Promise<unknown> {
+  const { payload, protectedHeader } = await compactVerify(token, key, { algorithms: ['ES256'] })
+  if (protectedHeader.typ !== typ) throw new Error('LINK_WRONG_TYPE')
+  return JSON.parse(Buffer.from(payload).toString('utf8'))
+}
+
+export const seal = (payload: object, sealingPublicKey: KeyObject, kid: string) =>
+  new CompactEncrypt(Buffer.from(JSON.stringify(payload)))
+    .setProtectedHeader({ alg: 'ECDH-ES', enc: 'A256GCM', typ: LINK_TYP.sealed, kid })
+    .encrypt(sealingPublicKey)
+
+export async function unseal(sealed: string, sealingPrivateKey: KeyObject): Promise<unknown> {
+  // No zip header is honoured by jose, so a small message cannot expand into a large one.
+  const { plaintext } = await compactDecrypt(sealed, sealingPrivateKey, { keyManagementAlgorithms: ['ECDH-ES'], contentEncryptionAlgorithms: ['A256GCM'] })
+  return JSON.parse(Buffer.from(plaintext).toString('utf8'))
+}
+
+async function serverKey(privateJwk: string) {
+  const privateKey = createPrivateKey({ key: JSON.parse(privateJwk), format: 'jwk' })
+  if (privateKey.asymmetricKeyType !== 'ec' || privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw new Error('OORO Link server keys must be P-256')
+  const publicKey = createPublicKey(privateKey)
+  return {
+    privateKey,
+    publicKey,
+    kid: await calculateJwkThumbprint(publicKey.export({ format: 'jwk' }) as JWK),
+    spki: publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+  }
+}
+
+export async function linkServerKeys(signingJwk: string, sealingJwk: string) {
+  const [signing, sealing] = await Promise.all([serverKey(signingJwk), serverKey(sealingJwk)])
+  if (signing.kid === sealing.kid) throw new Error('OORO Link signing and sealing keys must differ')
+  return { signing, sealing }
+}
+export type LinkServerKeys = Awaited<ReturnType<typeof linkServerKeys>>

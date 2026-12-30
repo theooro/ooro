@@ -57,11 +57,20 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   expect((await patch(a, { status: "ACTIVE" })).status(), "an unreviewed creative must not go live").toBe(409);
   await data(await admin.request.patch("/api/admin/creatives", { headers, data: { creativeId: uploaded.creativeId, status: "APPROVED" } }));
   expect((await patch(a, { status: "ACTIVE" })).status(), "an unpaid campaign must not go live").toBe(409);
+  // Somebody other than whoever recorded it checks the money arrived.
+  const reconciliation = await browser.newContext();
+  await loginStaff(reconciliation, "FINANCE");
+  const confirmPayments = async (campaignIds: string[]) => {
+    const listed = await data<{ items: Array<{ id: string; campaignId: string }> }>(await reconciliation.request.get("/api/admin/finance/payments"));
+    for (const item of listed.items.filter(item => campaignIds.includes(item.campaignId))) await data(await reconciliation.request.post(`/api/admin/finance/payments/${item.id}/confirm`, { headers, data: {} }));
+  };
   const pay = (campaignId: string, reference: string) => admin.request.post(`/api/admin/campaigns/${campaignId}/payment`, { headers, data: { reference, amountRupees: "1500.00" } });
   await data(await pay(a, `UTR-A-${run}`));
   expect((await pay(b, `UTR-A-${run}`)).status(), "one payment cannot fund two campaigns").toBe(409);
   await data(await pay(b, `UTR-B-${run}`));
   await data(await pay(c, `UTR-C-${run}`));
+  expect((await patch(a, { status: "ACTIVE" })).status(), "a recorded but unconfirmed payment funds nothing").toBe(409);
+  await confirmPayments([a, b, c]);
 
   // 2. Reuse from the Creative Library: house assets go anywhere, a client's own assets stay theirs.
   const house = (await data(await admin.request.post("/api/admin/campaigns", { headers, data: { name: `House ${run}`, startDate: day(0), endDate: day(7) } }), 201)).id as string;
@@ -129,7 +138,7 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   const screen = fleet[0]!;
   const item = (await manifest(screen)).items.find(entry => entry.campaignId === a)!;
   const revision = (await prisma.displayCampaignAssignment.findUniqueOrThrow({ where: { displayId_campaignId: { displayId: screen.id, campaignId: a } } })).offlineQuotaRevision;
-  const proof = { eventId: id(), campaignId: a, creativeId: item.creativeId, assetId: item.assetId, scheduleItemId: item.id, deliveryGrantId: `${a}:${screen.id}`, deliveryQuotaRevision: revision, startedAt: new Date(Date.now() - 10_000).toISOString(), endedAt: new Date().toISOString(), expectedDuration: 10, actualDuration: 10, playbackCompleted: true };
+  const proof = { eventId: id(), campaignId: a, creativeId: item.creativeId, assetId: item.assetId, scheduleItemId: item.id, deliveryGrantId: `${a}:${screen.id}`, deliveryQuotaRevision: revision, startedAt: new Date().toISOString(), endedAt: new Date(Date.now() + 10_000).toISOString(), expectedDuration: 10, actualDuration: 10, playbackCompleted: true };
   for (let attempt = 0; attempt < 2; attempt++) await data(await admin.request.post(`${api}/api/device/proof-of-play`, { headers: { authorization: `Bearer ${screen.token}` }, data: { events: [proof] } }));
   const after = await delivery();
   expect(after.summary.verifiedPlays).toBe(1);
@@ -155,6 +164,7 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   await due.getByRole("button", { name: "Continue" }).click();
   await due.getByRole("button", { name: "Confirm ₹1500.00 received" }).click();
   await expect(desk.getByRole("status")).toContainText("Payment recorded");
+  await confirmPayments([paid]);
   expect((await brandA.context.request.patch(`/api/campaigns/${paid}`, { headers, data: { name: "Changed after payment" } })).status()).toBe(409);
 
   // 6. Pause, resume and cancel, with pages loaded before each change refused.
@@ -186,6 +196,7 @@ test("three overlapping campaigns over 100 vehicles, from upload to proof of pla
   await expect(editor.getByText("Last bulk publish: done, 100 added of 100.")).toBeVisible();
   expect((await assigned(bulk)).length).toBe(100);
   await data(await pay(bulk, `UTR-BULK-${run}`));
+  await confirmPayments([bulk]);
   await data(await patch(bulk, { status: "APPROVED" }));
   await data(await patch(bulk, { status: "ACTIVE", expected: { status: "APPROVED" } }));
   expect(await playing(fleet[99]!)).toContain(bulk);

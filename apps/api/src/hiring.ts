@@ -1,5 +1,5 @@
 import { requireDocumentUploads } from './document-uploads.js'
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { prisma } from './prisma.js'
@@ -8,6 +8,7 @@ import { ApiError, notFound } from './errors.js'
 import { privateDocumentStorage } from './domain/document-storage.js'
 import { documentScanner } from './domain/document-scanner.js'
 import { config } from './config.js'
+import { allowPublicRequest } from './domain/rate-limit.js'
 
 const resumeLimit = 5 * 1024 * 1024
 const publicApplication = z.object({
@@ -41,7 +42,7 @@ export function validateHiringResume(encoded: string) {
   return content
 }
 
-export function registerHiringRoutes(app: FastifyInstance) {
+export function registerHiringRoutes(app: FastifyInstance, visitorIp: (request: FastifyRequest) => string | null) {
   app.get('/api/public/careers/jobs', async (request, reply) => {
     const jobs = await prisma.hiringJob.findMany({
       where: { status: 'PUBLISHED', publishedAt: { not: null, lte: new Date() } },
@@ -70,6 +71,8 @@ export function registerHiringRoutes(app: FastifyInstance) {
     const content = validateHiringResume(input.resumeBase64)
     const job = await prisma.hiringJob.findFirst({ where: { slug: input.jobSlug, status: 'PUBLISHED', publishedAt: { not: null, lte: new Date() } }, select: { id: true } })
     if (!job) throw notFound('This role is no longer accepting applications.')
+    // Only an application that could be accepted is counted, before the malware scan and the storage write.
+    if (!await allowPublicRequest(prisma, 'careers', visitorIp(request))) throw new ApiError('RATE_LIMITED', 'Too many applications. Please try again later.', 429)
     const scan = await documentScanner.scan(content)
     if (scan === 'INFECTED') throw new ApiError('RESUME_REJECTED', 'The uploaded resume did not pass the security scan.', 422)
     if (scan !== 'CLEAN') throw new ApiError('RESUME_SCAN_UNAVAILABLE', 'Resume security scanning is temporarily unavailable.', 503)

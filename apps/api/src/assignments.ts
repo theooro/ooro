@@ -1,3 +1,4 @@
+import { passengerWebUrl } from './domain/passenger-links.js'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Prisma, DriverShift } from '@prisma/client'
 import { z } from 'zod'
@@ -12,6 +13,8 @@ import {
 } from './http.js'
 import { ApiError, forbidden, notFound } from './errors.js'
 import { getDisplayConnectivity } from './domain/display-health.js'
+import { expired } from './domain/driver-activation.js'
+import { lockDriver, missingConsents, trackingConsentedSince, onPhoneClock } from './domain/driver-consent.js'
 
 type Tx = Prisma.TransactionClient
 const uuid = z.string().uuid()
@@ -60,6 +63,8 @@ async function validate(
   })
   if (!d || !screen?.vehicle)
     throw forbidden('Approved driver and paired vehicle required')
+  const certificate = screen.vehicle.rcDocumentId ? await tx.kycDocument.findUnique({ where: { id: screen.vehicle.rcDocumentId } }) : null
+  if (screen.vehicle.rcDocumentId && (certificate?.status !== 'VERIFIED' || expired(certificate))) throw forbidden('The vehicle registration certificate is no longer valid')
   return screen
 }
 export async function validShift(tx: Tx, s: DriverShift | null) {
@@ -103,6 +108,13 @@ const auditShift = (tx: Tx, action: string, s: DriverShift, actor: Actor, reques
       requestId,
     },
   })
+const requireConsent = async (tx: Tx, driverId: string) => {
+  if ((await missingConsents(tx, driverId)).length) throw new ApiError('CONSENT_REQUIRED', 'Consent is required to go on duty and record rides', 403)
+}
+/** Takes the driver off any screen shift, cancelling its open rides. */
+export async function endDriverShifts(tx: Tx, driverId: string, actor: Actor, requestId: string) {
+  for (const shift of await tx.driverShift.findMany({ where: { driverId, endedAt: null } })) await close(tx, shift, new Date(), actor, requestId)
+}
 /** Ends shifts and withdraws grants when an administrator takes a screen or vehicle away. */
 export async function revokeDriverAccess(
   tx: Tx,
@@ -136,20 +148,16 @@ export function registerAssignments(app: FastifyInstance) {
       .parse(r.body)
     const token = randomSecret()
     const expiresAt = new Date(
-      Date.now() + (action === 'DIM_REQUEST' ? 120000 : 86400000),
+      Date.now() + (action === 'DIM_REQUEST' ? 120000 : 600000),
     )
     await prisma.$transaction(
       async (tx) => {
-        const s = await validShift(
-          tx,
-          await tx.driverShift.findFirst({
-            where: { displayId: screen.id, endedAt: null },
-          }),
-        )
+        const s = await tx.driverShift.findFirst({ where: { displayId: screen.id, endedAt: null } })
+        if (action === 'DIM_REQUEST') await validShift(tx, s)
         if (
           (await tx.passengerAction.count({
             where: {
-              shiftId: s.id,
+              displayId: screen.id,
               createdAt: { gt: new Date(Date.now() - 60000) },
             },
           })) >= 10
@@ -157,7 +165,8 @@ export function registerAssignments(app: FastifyInstance) {
           throw new ApiError('RATE_LIMIT', 'Too many requests', 429)
         await tx.passengerAction.create({
           data: {
-            shiftId: s.id,
+            displayId: screen.id,
+            shiftId: s?.id,
             tokenHash: hashSecret(token),
             action,
             expiresAt,
@@ -166,7 +175,7 @@ export function registerAssignments(app: FastifyInstance) {
       },
       { isolationLevel: 'Serializable' },
     )
-    return response(r, { token, action, expiresAt })
+    return response(r, { token, action, expiresAt, url: passengerWebUrl(token, action) })
   })
   app.post('/api/v1/passenger', async (r) => {
     const p = z
@@ -232,6 +241,7 @@ export function registerAssignments(app: FastifyInstance) {
           createdAt: true,
           submittedAt: true,
           shift: true,
+          displayId: true,
         },
       }),
     )
@@ -403,6 +413,10 @@ export function registerAssignments(app: FastifyInstance) {
           })
           if (!access) throw forbidden()
           const { vehicleId, displayId } = access
+          if (!p.offDuty) {
+            await lockDriver(tx, driverId)
+            await requireConsent(tx, driverId)
+          }
           const active = await tx.driverShift.findFirst({
             where: { vehicleId, endedAt: null },
           })
@@ -446,6 +460,8 @@ export function registerAssignments(app: FastifyInstance) {
       r,
       await prisma.$transaction(
         async (tx) => {
+          await lockDriver(tx, driverId)
+          await requireConsent(tx, driverId)
           const s = await validShift(
             tx,
             await tx.driverShift.findFirst({
@@ -497,20 +513,7 @@ export function registerAssignments(app: FastifyInstance) {
             tx,
             await tx.driverShift.findUnique({ where: { id: ride.shiftId } }),
           )
-          const permissions = await tx.driverPermissionGrant.findMany({
-            where: {
-              driverId,
-              permission: { in: ['LOCATION', 'DATA_PROCESSING'] },
-              granted: true,
-              revokedAt: null,
-            },
-          })
-          const grantedSince =
-            permissions.length === 2
-              ? Math.max(
-                  ...permissions.map((p) => +(p.grantedAt ?? p.updatedAt)),
-                )
-              : Infinity
+          const grantedSince = onPhoneClock(+((await trackingConsentedSince(tx, driverId)) ?? Infinity), r.headers['x-ooro-device-time'])
           const end = ride.completedAt ?? p.completedAt ?? new Date()
           if (
             end < ride.startedAt ||
@@ -718,15 +721,12 @@ export function registerAssignments(app: FastifyInstance) {
             orderBy: { occurredAt: 'desc' },
           })
         : null
-    const grants = active ? await prisma.driverPermissionGrant.findMany({
-      where: { driverId: active.driverId, permission: { in: ['LOCATION', 'DATA_PROCESSING'] }, granted: true, revokedAt: null },
-      select: { permission: true, grantedAt: true, updatedAt: true },
-    }) : []
+    const consented = active ? await trackingConsentedSince(prisma, active.driverId) : null
     const phone =
-      active && new Set(grants.map(g => g.permission)).size === 2 && screen?.vehicleId === active.vehicleId
+      active && consented && screen?.vehicleId === active.vehicleId
         ? await prisma.rideLocation.findFirst({
             where: { ride: { shiftId: active.id }, occurredAt: {
-              gte: new Date(Math.max(+active.startedAt, ...grants.map(g => +(g.grantedAt ?? g.updatedAt)))),
+              gte: new Date(Math.max(+active.startedAt, +consented)),
             } },
             orderBy: { occurredAt: 'desc' },
           })

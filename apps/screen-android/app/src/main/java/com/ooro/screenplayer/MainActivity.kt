@@ -3,6 +3,16 @@
 
 package com.ooro.screenplayer
 
+import androidx.compose.foundation.focusable
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import com.ooro.screenplayer.player.NeutralOoro
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -56,6 +66,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -84,6 +95,9 @@ import com.ooro.screenplayer.player.usesSidebar80
 import com.ooro.screenplayer.player.usesSponsoredLayout
 import com.ooro.screenplayer.player.shouldRenderNewsTicker
 import com.ooro.screenplayer.player.threeZoneQrSupported
+import com.ooro.screenplayer.player.ImageProofEffect
+import com.ooro.screenplayer.player.SponsorProofEffect
+import com.ooro.screenplayer.player.onPause
 import com.ooro.screenplayer.player.ThreeZoneResolutionNotice
 import com.ooro.screenplayer.player.PresentationPreference
 import com.ooro.screenplayer.player.PresentationPreferenceStore
@@ -238,7 +252,6 @@ internal fun backendEnvironment(): String = when {
     BuildConfig.API_BASE_URL.startsWith("https://") -> "PRODUCTION"
     else -> "UNKNOWN"
 }
-internal fun isRepairAccessCode(value: String, configuredCode: String = BuildConfig.REPAIR_ACCESS_CODE): Boolean = value.filter(Char::isDigit) == configuredCode && configuredCode.isNotBlank()
 internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): String = when {
     !granted -> "Not granted · live location features unavailable"
     fixAvailable -> "Available"
@@ -248,7 +261,20 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     colorScheme = darkColorScheme(primary = Yellow, onPrimary = Color(0xFF111316), background = Color(0xFF080A0D), onBackground = Color.White, surface = Panel, onSurface = Color.White, surfaceVariant = PanelRaised, onSurfaceVariant = Muted),
     content = content
 )
-@Composable private fun Root(vm: ScreenViewModel, locationGranted: Boolean, locationMessage: String?, locationState: OptionalLocationState, onRequestLocation: () -> Unit, onOpenAppSettings: () -> Unit, presentationPreference: PresentationPreference, onPresentationPreferenceChanged: (PresentationPreference) -> Unit) { SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.ROOT_COMPOSITION) }; val state by vm.state.collectAsState(); var taps by remember { mutableIntStateOf(0) }; var lastTap by remember { mutableLongStateOf(0L) }; Box(Modifier.fillMaxSize()) { when (state) { ScreenState.Preparing -> Message("Preparing screen…"); is ScreenState.Setup -> { val setup = state as ScreenState.Setup; Setup(vm, setup.message, setup.repair, locationGranted, locationMessage) }; is ScreenState.AuthRecovery -> AuthRecovery(vm, state as ScreenState.AuthRecovery, presentationPreference); is ScreenState.Player -> Player(vm, (state as ScreenState.Player).manifest, presentationPreference = presentationPreference); is ScreenState.Admin -> Admin(vm, (state as ScreenState.Admin).manifest, locationGranted, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged) }; Box(Modifier.size(96.dp).align(Alignment.TopStart).pointerInput(Unit) { detectTapGestures { val now = System.currentTimeMillis(); taps = if (now - lastTap < 2_500) taps + 1 else 1; lastTap = now; if (taps >= 7) { taps = 0; vm.showAdmin() } } }) } }
+@Composable private fun TechnicianCodeDialog(vm: ScreenViewModel, message: String) {
+    var code by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = vm::cancelStaffCode,
+        title = { Text("OORO technician access") },
+        text = { Column {
+            OutlinedTextField(code, { code = it.take(40) }, label = { Text("Technician or recovery code") }, singleLine = true)
+            if (message.isNotEmpty()) Text(message, Modifier.padding(top = 8.dp))
+        } },
+        confirmButton = { TextButton(onClick = { vm.submitStaffCode(code); code = "" }) { Text("Continue") } },
+        dismissButton = { TextButton(onClick = vm::cancelStaffCode) { Text("Cancel") } }
+    )
+}
+@Composable private fun Root(vm: ScreenViewModel, locationGranted: Boolean, locationMessage: String?, locationState: OptionalLocationState, onRequestLocation: () -> Unit, onOpenAppSettings: () -> Unit, presentationPreference: PresentationPreference, onPresentationPreferenceChanged: (PresentationPreference) -> Unit) { val staffChallenge by vm.staffChallenge.collectAsState(); staffChallenge?.let { TechnicianCodeDialog(vm, it) }; SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.ROOT_COMPOSITION) }; val state by vm.state.collectAsState(); var taps by remember { mutableIntStateOf(0) }; var lastTap by remember { mutableLongStateOf(0L) }; var staffView by rememberSaveable { mutableStateOf(false) }; LaunchedEffect(state) { if (state is ScreenState.Admin) staffView = true else if (state is ScreenState.Player) staffView = false }; if (!staffView && (state is ScreenState.AuthRecovery || (state as? ScreenState.Setup)?.repair == true)) { StaffGate { staffView = true }; return }; Box(Modifier.fillMaxSize()) { when (state) { ScreenState.Preparing -> NeutralOoro(Modifier.fillMaxSize()); is ScreenState.Setup -> { val setup = state as ScreenState.Setup; Setup(vm, setup.message, setup.repair, locationGranted, locationMessage) }; is ScreenState.AuthRecovery -> AuthRecovery(vm, state as ScreenState.AuthRecovery, presentationPreference); is ScreenState.Player -> Player(vm, (state as ScreenState.Player).manifest, presentationPreference = presentationPreference); is ScreenState.Admin -> Admin(vm, (state as ScreenState.Admin).manifest, locationGranted, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged) }; Box(Modifier.size(96.dp).align(Alignment.TopStart).pointerInput(Unit) { detectTapGestures { val now = System.currentTimeMillis(); taps = if (now - lastTap < 2_500) taps + 1 else 1; lastTap = now; if (taps >= 7) { taps = 0; vm.showAdmin() } } }) } }
 @Composable private fun Message(text: String) { Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { Text("OORO\n$text", color = Color.White, fontSize = 28.sp) } }
 @Composable private fun Setup(vm: ScreenViewModel, message: String?, repair: Boolean = false, locationGranted: Boolean, locationMessage: String?) {
     var code by remember { mutableStateOf("") }
@@ -366,7 +392,7 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
         vm?.currentItem(manifest, playbackOffset, verifiedAssetIds, allowCachedOffline = cachedPlaybackAllowed, now = scheduleClock)
     }
     val sponsorCandidate = manifest.sponsoredItem?.takeIf { it.id in verifiedAssetIds && it.type == CreativeType.IMAGE }
-    val sponsoredItem = remember(sponsorCandidate, verifiedAssetIds, manifest.layoutContractVersion, authorizationValid) { if (preview != null || authorizationValid) eligibleSponsoredItem(manifest, scheduleClock, verifiedAssetIds) else null }
+    val sponsoredItem = remember(sponsorCandidate, verifiedAssetIds, manifest.layoutContractVersion, authorizationValid, scheduleClock) { if (preview != null || authorizationValid) eligibleSponsoredItem(manifest, scheduleClock, verifiedAssetIds) else null }
     // The local setting affects presentation geometry only. Accepted manifest state and
     // explicit per-display quota authorize cached delivery; timestamps are audit metadata.
     val geometryVersion = if (manifest.layoutDelivery != null) 3 else geometryContractVersion(manifest.layoutContractVersion, manifest.layout, presentationPreference)
@@ -464,11 +490,11 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
             }
             Column(Modifier.weight((100 - adWidth).toFloat()).fillMaxHeight().clipToBounds()) {
                 Box(Modifier.weight(sidebarSplit.toFloat()).fillMaxWidth().clipToBounds().then(if (preview == null) Modifier else Modifier.semantics { contentDescription = "OoroV3Region:qr-offer" }.onSizeChanged { Log.i("OoroRenderTest", "region=qr-offer boundsPx=${it.width}x${it.height}") })) { OfferPanel(displayedOffer, Modifier.fillMaxSize()) }
-                Box(Modifier.weight((100 - sidebarSplit).toFloat()).fillMaxWidth().clipToBounds().then(if (preview == null) Modifier else Modifier.semantics { contentDescription = "OoroV3Region:navigation" }.onSizeChanged { Log.i("OoroRenderTest", "region=navigation boundsPx=${it.width}x${it.height}") })) { NavigationPanel(vm, preview, Modifier.fillMaxSize()) }
+                Box(Modifier.weight((100 - sidebarSplit).toFloat()).fillMaxWidth().clipToBounds().then(if (preview == null) Modifier else Modifier.semantics { contentDescription = "OoroV3Region:navigation" }.onSizeChanged { Log.i("OoroRenderTest", "region=navigation boundsPx=${it.width}x${it.height}") })) { SideSlot(vm, manifest, preview, Modifier.fillMaxSize()) }
             }
         } else if (manifest.layout == DisplayLayout.SPLIT_50_25_25) Row(Modifier.fillMaxSize().clipToBounds()) {
             Box(Modifier.weight(2f).fillMaxHeight().clipToBounds().testTag("split-main")) { PrimaryAdRegion(vm, Modifier.fillMaxSize(), item, playbackOffset, preview, emptyPlaybackMessage) }
-            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().testTag("split-navigation")) { NavigationPanel(vm, preview, Modifier.fillMaxSize()) }
+            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().testTag("split-navigation")) { SideSlot(vm, manifest, preview, Modifier.fillMaxSize()) }
             // This is a tall quarter-width column, not the legacy short horizontal offer strip.
             Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().testTag("split-offer")) { OfferPanel(displayedOffer, Modifier.fillMaxSize()) }
         } else PrimaryAdRegion(vm, Modifier.fillMaxSize().clipToBounds(), item, playbackOffset, preview, emptyPlaybackMessage)
@@ -551,12 +577,8 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
         // Compose can retain a recorded display list briefly after this node is disposed.
         // Do not recycle the backing bitmap here; let it be collected after Compose drops it.
         val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
-        LaunchedEffect(item.id, bitmap, lifecycleState) {
-            if (recordProof && vm != null && bitmap != null && lifecycleState == Lifecycle.State.RESUMED) {
-                val startedAt = SystemClock.elapsedRealtime()
-                kotlinx.coroutines.delay(item.durationSeconds.coerceAtLeast(1) * 1_000L)
-                vm.sponsoredDisplayCompleted(item, (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L))
-            }
+        SponsorProofEffect(item.id to bitmap, recordProof && vm != null && bitmap != null, item.durationSeconds.coerceAtLeast(1) * 1_000L) { shownMs ->
+            vm?.sponsoredDisplayCompleted(item, shownMs)
         }
         if (imageBitmap != null) Image(imageBitmap, if (previewAssetPath == null) "Sponsored advertisement" else "Sponsored test advertisement", Modifier.fillMaxSize().clipToBounds().then(
             if (previewAssetPath == null) Modifier else Modifier.onSizeChanged { bounds ->
@@ -641,7 +663,10 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
         if (item == null) {
             val retained = lastReadyImage
             if (retained != null) Image(retained.first, "OORO creative", Modifier.fillMaxSize().clipToBounds(), contentScale = retained.second.toContentScale())
-            else Text(emptyMessage, color = Color.White, fontSize = 24.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            else {
+                LaunchedEffect(emptyMessage) { Log.i("OoroScreen", "neutral content shown: ${emptyMessage.substringBefore('\n')}") }
+                NeutralOoro(Modifier.fillMaxSize())
+            }
         }
         else if (path == null) {
             val retained = lastReadyImage
@@ -676,20 +701,19 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
                         lastReadyImage = imageBitmap to fitMode
                     }
                 }
-                LaunchedEffect(item.id, playbackKey, path, widthPx, heightPx) {
-                    val loaded = snapshotFlow { bitmapState.value to doneState.value }.first { it.first != null || it.second }
-                    if (preview == null) {
-                        if (loaded.first == null) {
-                            // An undecodable cached file was never rendered. Exclude it from
-                            // this process's verified set and do not create a playback proof.
-                            vm?.markAssetUnavailable(item.id)
-                        } else if (recordProof) {
-                            vm?.creativeStarted(item)
-                            kotlinx.coroutines.delay(item.durationSeconds * 1000L)
-                            vm?.creativeFinished(item, item.durationSeconds * 1000L, true)
-                        }
-                    }
-                }
+                if (preview == null) ImageProofEffect(
+                    itemId = item.id, playbackKey = playbackKey, restartKey = decodeKey,
+                    durationMs = item.durationSeconds * 1000L,
+                    awaitRenderable = {
+                        val loaded = snapshotFlow { bitmapState.value to doneState.value }.first { it.first != null || it.second }
+                        // An undecodable cached file was never rendered. Exclude it from this
+                        // process's verified set and do not create a playback proof.
+                        if (loaded.first == null) vm?.markAssetUnavailable(item.id)
+                        loaded.first != null && recordProof
+                    },
+                    onStarted = { vm?.creativeStarted(item) },
+                    onFinished = { shownMs, success, reason -> vm?.creativeFinished(item, shownMs, success, reason) },
+                )
                 if (imageBitmap != null) Image(
                     imageBitmap, "OORO creative", Modifier.fillMaxSize().clipToBounds().then(
                         if (preview == null) Modifier else Modifier.onSizeChanged { bounds ->
@@ -726,10 +750,10 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
                             if (recordProof) vm?.creativeFinished(item, ms, true)
                         }
                     },
-                    onFailed = { e ->
+                    onFailed = { e, playedMs ->
                         if (preview == null) {
                             captureLastVideoFrame(playerViewRef[0], fitMode)?.let { lastReadyImage = it }
-                            if (recordProof) vm?.creativeFinished(item, creativeDuration(item), false, e.message)
+                            if (recordProof) vm?.videoFailed(item, playedMs, e.message)
                         }
                     },
                     onPosition = { position -> if (preview == null && recordProof) vm?.creativePosition(item, position) },
@@ -750,7 +774,9 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
                     Log.i("OoroRenderTest", "video creativeId=${item.creativeId} sourcePx=${videoSize.width}x${videoSize.height} rotation=$rotation pixelRatio=${videoSize.pixelWidthHeightRatio} mediaPx=${content.width}x${content.height} viewportPx=${videoViewport.width}x${videoViewport.height} fit=${item.fitMode}")
                 }
             }
-            LaunchedEffect(lifecycleState, creative) {
+            // At once on pause: the effect below does not run once the screen is off.
+            val pauses = onPause(lifecycleOwner) { creative.player.pause() }
+            LaunchedEffect(lifecycleState, pauses, creative) {
                 if (lifecycleState == Lifecycle.State.RESUMED) {
                     if (creative.player.mediaItemCount > 0 && creative.player.playbackState != androidx.media3.common.Player.STATE_ENDED) creative.player.play()
                 } else creative.player.pause()
@@ -759,7 +785,7 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
                 creative.play(path!!)
                 if (lifecycleState != Lifecycle.State.RESUMED) creative.player.pause()
                 onDispose {
-                    if (preview == null && recordProof && creative.player.isPlaying) vm?.creativeFinished(item, creative.player.currentPosition, false, "INTERRUPTED")
+                    if (preview == null && recordProof) vm?.creativeFinished(item, creative.player.currentPosition, false, "INTERRUPTED")
                     creative.close()
                     Log.i("OoroScreen", "media player released creativeId=${item.creativeId} itemId=${item.id} key=$playbackKey")
                 }
@@ -792,9 +818,8 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
 
 @Composable
 private fun CreativeLoadPlaceholder(message: String, tag: String) {
-    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-        Text(message, color = Color.LightGray, fontSize = 20.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(24.dp).testTag(tag))
-    }
+    LaunchedEffect(message) { Log.i("OoroScreen", "neutral content shown: ${message.substringBefore('\n')}") }
+    Box(Modifier.fillMaxSize().testTag(tag)) { NeutralOoro(Modifier.fillMaxSize()) }
 }
 
 private fun captureLastVideoFrame(view: PlayerView?, fitMode: FitMode): Pair<androidx.compose.ui.graphics.ImageBitmap, FitMode>? {
@@ -818,6 +843,23 @@ private fun FitMode.toContentScale() = when (creativeScaleBehavior(this)) { Crea
 private fun FitMode.toResizeMode() = when (creativeScaleBehavior(this)) { CreativeScaleBehavior.CROP -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM; CreativeScaleBehavior.CONTAIN -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT }
 private fun creativeDuration(item: ManifestItem) = item.durationSeconds * 1000L
 
+/** The map stays composed underneath; widget cards take turns on top of it. */
+@Composable private fun SideSlot(vm: ScreenViewModel?, manifest: DeviceManifest, preview: PlayerPreviewConfig?, modifier: Modifier) {
+    val cards = remember(manifest.widgets) { com.ooro.screenplayer.widgets.parseWidgets(manifest.widgets) }
+    Box(modifier) {
+        NavigationPanel(vm, preview, Modifier.fillMaxSize())
+        if (vm != null && preview == null && cards.isNotEmpty()) WidgetRotation(vm, manifest.timezone, cards, Modifier.fillMaxSize())
+    }
+}
+
+@Composable private fun WidgetRotation(vm: ScreenViewModel, timezone: String, cards: List<com.ooro.screenplayer.widgets.WidgetCard>, modifier: Modifier) {
+    var seconds by remember { mutableLongStateOf(0L) }
+    var now by remember { mutableStateOf(vm.trustedNow()) }
+    LaunchedEffect(cards) { while (true) { delay(5_000); seconds += 5; now = vm.trustedNow() } }
+    val card = com.ooro.screenplayer.widgets.widgetAt(com.ooro.screenplayer.widgets.visibleWidgets(cards, now, timezone), seconds) ?: return
+    com.ooro.screenplayer.widgets.WidgetCardView(card, now, timezone, modifier)
+}
+
 @Composable private fun NavigationPanel(vm: ScreenViewModel?, preview: PlayerPreviewConfig?, modifier: Modifier) {
     val navigationFlow = remember(vm, preview?.navigation) {
         if (preview != null) flowOf(preview.navigation) else vm?.navigation ?: flowOf(NavigationState())
@@ -829,23 +871,21 @@ private fun creativeDuration(item: ManifestItem) = item.durationSeconds * 1000L
     val showMap = navigationMapIsVisible(nav.active)
     Box(modifier.background(Panel).clipToBounds().padding(4.dp)) {
         if (showMap) MapPanel(nav, Modifier.fillMaxSize().clipToBounds(), onMapHealth)
-        else Box(Modifier.fillMaxSize().background(Panel))
+        else NeutralOoro(Modifier.fillMaxSize())
         if (nav.active) {
             Text("▲", color = Yellow, fontSize = 22.sp, modifier = Modifier.align(Alignment.Center))
             if ((nav.nextInstruction ?: nav.destinationName) != null) Text(nav.nextInstruction ?: nav.destinationName.orEmpty(), color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.TopStart).fillMaxWidth().background(Color(0xAA121820)).padding(horizontal = 6.dp, vertical = 4.dp))
         }
     }
 }
-@Composable private fun MapPanel(nav: NavigationState, modifier: Modifier, onMapHealth: (Boolean, String?) -> Unit) {
+@Composable internal fun MapPanel(nav: NavigationState, modifier: Modifier, onMapHealth: (Boolean, String?) -> Unit) {
     SideEffect { RuntimeDiagnostics.increment(RuntimeDiagnostics.Counter.MAP_COMPOSITION) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val styleUri = remember { ConfiguredMapStyleProvider(BuildConfig.MAP_STYLE_URL).styleUri() }
     if (styleUri == null) {
         LaunchedEffect(Unit) { onMapHealth(false, "Map provider is not configured") }
-        Box(modifier.background(Color(0xFF263238)), contentAlignment = Alignment.Center) {
-            Text("Map unavailable · configure map style", color = Color.LightGray, fontSize = 13.sp)
-        }
+        NeutralOoro(modifier)
         return
     }
     remember(context.applicationContext) {
@@ -960,8 +1000,8 @@ private fun creativeDuration(item: ManifestItem) = item.durationSeconds * 1000L
                 vehicleMarker = null
             }
         )
-        if (latitude == null || longitude == null) Text("Map ready · location unavailable", color = Color.White, fontSize = 14.sp, modifier = Modifier.align(Alignment.Center).background(Color(0xAA121820)).padding(8.dp))
-        else if (!mapLoaded && mapError != null) Text("Map tiles unavailable", color = Color.LightGray, fontSize = 13.sp, modifier = Modifier.align(Alignment.BottomStart).background(Color(0xAA121820)).padding(6.dp))
+        // A map without a position, or without tiles, tells a passenger nothing.
+        if (latitude == null || longitude == null || (!mapLoaded && mapError != null)) NeutralOoro(Modifier.fillMaxSize())
     }
 }
 
@@ -973,7 +1013,7 @@ private fun distanceMeters(start: LatLng, end: LatLng): Double {
     return earthRadius * 2 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1 - a))
 }
 
-@Composable private fun OfferPanel(item: ManifestItem?, modifier: Modifier) {
+@Composable internal fun OfferPanel(item: ManifestItem?, modifier: Modifier) {
     BrandedQrOfferCard(item, modifier.fillMaxSize().clipToBounds())
 }
 
@@ -1001,7 +1041,8 @@ internal enum class TechnicianSection(val title: String, val subtitle: String) {
     OVERVIEW("Overview", "Device at a glance"),
     PLAYBACK("Playback", "Media and authorization"),
     PRESENTATION("Presentation", "Local screen geometry"),
-    SETTINGS("Settings", "Permissions, device & repair")
+    SETTINGS("Settings", "Permissions, device & repair"),
+    MANAGEMENT("Management", "Enrollment and updates")
 }
 
 internal data class TechnicianStateSubscriptions(
@@ -1015,6 +1056,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
     TechnicianSection.PLAYBACK -> TechnicianStateSubscriptions(diagnostics = true, playback = true, mapHealth = false)
     TechnicianSection.PRESENTATION -> TechnicianStateSubscriptions(diagnostics = false, playback = false, mapHealth = false)
     TechnicianSection.SETTINGS -> TechnicianStateSubscriptions(diagnostics = true, playback = false, mapHealth = true)
+    TechnicianSection.MANAGEMENT -> TechnicianStateSubscriptions(diagnostics = false, playback = false, mapHealth = false)
 }
 
 @Composable private fun Admin(
@@ -1030,8 +1072,6 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
 ) {
     var section by remember { mutableStateOf(TechnicianSection.OVERVIEW) }
     var repairCodeDialog by remember { mutableStateOf(false) }
-    var repairCode by remember { mutableStateOf("") }
-    var repairCodeError by remember { mutableStateOf<String?>(null) }
     val subscriptions = technicianStateSubscriptions(section)
     val diagnosticsFlow = remember(vm, subscriptions.diagnostics) {
         if (subscriptions.diagnostics) vm.diagnostics else flowOf(DiagnosticsState())
@@ -1087,7 +1127,8 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                             TechnicianNavItem(destination, selected = section == destination, onClick = { section = destination })
                         }
                         Spacer(Modifier.weight(1f))
-                        TechnicianCard(containerColor = PanelRaised) {
+                        // On a short panel the menu needs the room; the same status is in Overview.
+                        if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 620) TechnicianCard(containerColor = PanelRaised) {
                             Text("SCREEN STATUS", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
                             Spacer(Modifier.height(7.dp))
                             Text(if (vm.isPaired) "Ready" else "Setup needed", color = if (vm.isPaired) Color(0xFF71D6A0) else Color(0xFFFFC46B), fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -1104,7 +1145,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                         }
                     }
                     Column(Modifier.weight(1f).fillMaxHeight()) {
-                        TechnicianSectionBody(section, vm, manifest, d, currentCreative, apiOk, network, location, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged, mapTilesRendered, mapTileError, storage, agentInstalled) { repairCode = ""; repairCodeError = null; repairCodeDialog = true }
+                        TechnicianSectionBody(section, vm, manifest, d, currentCreative, apiOk, network, location, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged, mapTilesRendered, mapTileError, storage, agentInstalled) { repairCodeDialog = true }
                     }
                 }
             } else {
@@ -1114,15 +1155,15 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Box(Modifier.weight(1f).fillMaxWidth()) { TechnicianSectionBody(section, vm, manifest, d, currentCreative, apiOk, network, location, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged, mapTilesRendered, mapTileError, storage, agentInstalled) { repairCode = ""; repairCodeError = null; repairCodeDialog = true } }
+                Box(Modifier.weight(1f).fillMaxWidth()) { TechnicianSectionBody(section, vm, manifest, d, currentCreative, apiOk, network, location, locationState, locationMessage, onRequestLocation, onOpenAppSettings, presentationPreference, onPresentationPreferenceChanged, mapTilesRendered, mapTileError, storage, agentInstalled) { repairCodeDialog = true } }
             }
         }
     }
     if (repairCodeDialog) AlertDialog(
         onDismissRequest = { repairCodeDialog = false },
         title = { Text("Repair screen") },
-        text = { Column { Text("Enter the OORO technician code to continue repair."); Spacer(Modifier.height(12.dp)); OutlinedTextField(repairCode, { repairCode = it.take(32); repairCodeError = null }, label = { Text("OORO code") }, singleLine = true, isError = repairCodeError != null); repairCodeError?.let { Text(it, color = Color(0xFFFF6B6B), fontSize = 12.sp) } } },
-        confirmButton = { TextButton(onClick = { if (isRepairAccessCode(repairCode)) { repairCodeDialog = false; vm.beginRepair() } else repairCodeError = "Incorrect OORO technician code." }) { Text("Continue") } },
+        text = { Text("Playback stops until this screen is paired again with a new OORO pairing code.") },
+        confirmButton = { TextButton(onClick = { repairCodeDialog = false; vm.beginRepair() }) { Text("Continue") } },
         dismissButton = { TextButton(onClick = { repairCodeDialog = false }) { Text("Cancel") } }
     )
 }
@@ -1133,6 +1174,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
         TechnicianSection.PLAYBACK -> "02"
         TechnicianSection.PRESENTATION -> "03"
         TechnicianSection.SETTINGS -> "04"
+        TechnicianSection.MANAGEMENT -> "05"
     }
     Surface(onClick = onClick, color = if (selected) Color(0xFF211F14) else Color(0xFF11161C), shape = RoundedCornerShape(13.dp), border = BorderStroke(1.dp, if (selected) Color(0xFF5A4C0A) else Color(0xFF1D252D)), modifier = modifier.heightIn(min = if (compact) 50.dp else 62.dp).semantics { contentDescription = "${section.title} section" }) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1290,6 +1332,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                     Text("An approved sponsored item is shown only when authorized by the manifest. Otherwise, the player uses a neutral placeholder. Split layout keeps its existing geometry.", color = Color(0xFF9AA4AE), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 }
             }
+            TechnicianSection.MANAGEMENT -> com.ooro.screenplayer.manage.ManagementPanel()
             TechnicianSection.SETTINGS -> {
                 TechnicianCard {
                     Text("OPTIONAL LOCATION ACCESS", color = Yellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1324,6 +1367,13 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                         TechnicianLine("Screen Player", "${BuildConfig.VERSION_NAME} · ${BuildConfig.VERSION_CODE}")
                         TechnicianLine("Backend", backendEnvironment())
                         TechnicianLine("Mock backend", if (BuildConfig.USE_MOCK_BACKEND) "Enabled" else "Disabled")
+                        val pulseState by com.ooro.screenplayer.pulse.ScreenPulseStatus.message.collectAsState()
+                        TechnicianLine("Pulse", pulseState)
+                        if (BuildConfig.PULSE_ENABLED) {
+                            OutlinedButton(onClick = vm::withdrawPulseLocally, modifier = Modifier.fillMaxWidth()) { Text("STOP OPTIONAL PULSE ON THIS SCREEN") }
+                            OutlinedButton(onClick = vm::allowPulseLocally, modifier = Modifier.fillMaxWidth()) { Text("ALLOW ONLY WITH CURRENT DRIVER CONSENT") }
+                        }
+                        TechnicianLine("Link relay", com.ooro.link.LinkBleCapabilities.inspect(context, com.ooro.link.LinkBleCapabilities.Role.SCREEN_PERIPHERAL, BuildConfig.LINK_ENABLED).state.name.replace('_', ' '))
                         TechnicianLine("DeviceOS Agent", if (agentInstalled) "Installed" else "Not detected")
                         Text("THERMAL SENSORS", color = Color(0xFF9AA4AE), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 7.dp))
                         if (thermalSensors.isEmpty()) Text("No readable system sensors", color = Color(0xFFB6C0CA), fontSize = 11.sp)
@@ -1369,6 +1419,27 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
             Text(label, color = Muted, fontSize = 10.sp, maxLines = 1)
         }
     }
+}
+
+/** Neutral branding; the remote's OK key, or seven taps top-left, opens the screen behind it. */
+@Composable internal fun StaffGate(onReveal: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    var taps by remember { mutableIntStateOf(0) }
+    var lastTap by remember { mutableLongStateOf(0L) }
+    Box(Modifier.fillMaxSize().onKeyEvent { event ->
+        val ok = event.key == Key.DirectionCenter || event.key == Key.Enter
+        if (ok && event.type == KeyEventType.KeyUp) onReveal()
+        ok
+    }.focusRequester(focus).focusable()) {
+        NeutralOoro(Modifier.fillMaxSize())
+        Box(Modifier.size(96.dp).align(Alignment.TopStart).pointerInput(Unit) { detectTapGestures {
+            val now = System.currentTimeMillis()
+            taps = if (now - lastTap < 2_500) taps + 1 else 1
+            lastTap = now
+            if (taps >= 7) onReveal()
+        } })
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
 }
 
 @Composable private fun SetupMessage(message: String) {

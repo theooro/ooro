@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { app } from './server.js'
+import { prisma } from './prisma.js'
+import { hashSecret, issueTokens } from './http.js'
+import { contentDigest, LINK_TYP, seal, signJws, verifyJws, type LinkEnvelope } from './domain/link-protocol.js'
+import { CONSENT_DOCUMENTS, CONSENT_PURPOSES } from './domain/consent-documents.js'
+import { consentHash } from './domain/driver-consent.js'
+import { pulseConfig } from './domain/pulse.js'
+import { pulseConsentHash } from './domain/pulse-consent.js'
+
+const enabled = process.env.OORO_LINK_TESTS === 'true' && /^postgresql:\/\/[^@]+@127\.0\.0\.1:56512\/ooro_test_link(?:\?|$)/.test(process.env.DATABASE_URL ?? '')
+const pair = () => generateKeyPairSync('ec', { namedCurve: 'P-256' })
+const signing = pair(), sealing = pair()
+const call = (method: 'GET' | 'POST', url: string, headers: Record<string, string>, payload?: object) => app.inject({ method, url, headers, ...(payload ? { payload } : {}) })
+
+test('Link authorized direct/relay vertical slice and bounded diagnostics', { skip: !enabled }, async t => {
+  process.env.OORO_LINK_SIGNING_PRIVATE_JWK = JSON.stringify(signing.privateKey.export({ format: 'jwk' }))
+  process.env.OORO_LINK_SEALING_PRIVATE_JWK = JSON.stringify(sealing.privateKey.export({ format: 'jwk' }))
+  process.env.OORO_LINK_ENABLED = 'true'
+  t.after(async () => { await app.close(); await prisma.$disconnect() })
+  async function fixture() {
+    const user = await prisma.user.create({ data: { role: 'DRIVER', accountStatus: 'ACTIVE', phone: `link-${randomUUID()}` } })
+    const driver = await prisma.driver.create({ data: { userId: user.id } })
+    const installationId = `link-installation-${randomUUID()}`
+    const device = await prisma.driverDevice.create({ data: { driverId: driver.id, installationId } })
+    const vehicle = await prisma.vehicle.create({ data: { driverId: driver.id, registrationNumber: `SYN-${randomUUID()}`, type: 'AUTO', manufacturer: 'Synthetic', model: 'Test' } })
+    const displayToken = randomUUID()
+    const display = await prisma.display.create({ data: { name: 'Synthetic Link screen', deviceId: `link-screen-${randomUUID()}`, pairingStatus: 'PAIRED', vehicleId: vehicle.id, deviceTokenHash: hashSecret(displayToken) } })
+    const access = await prisma.driverAccess.create({ data: { driverId: driver.id, displayId: display.id, vehicleId: vehicle.id } })
+    const shift = await prisma.driverShift.create({ data: { accessId: access.id, driverId: driver.id, displayId: display.id, vehicleId: vehicle.id, startedAt: new Date(Date.now() - 60_000) } })
+    const headers = { authorization: `Bearer ${(await issueTokens(user.id, 'DRIVER', driver.id)).accessToken}`, 'x-ooro-installation-id': installationId }
+    const screenHeaders = { authorization: `Bearer ${displayToken}` }
+    const phoneKeyId = randomUUID(), screenKeyId = randomUUID(), phoneKey = pair(), screenKey = pair()
+    for (const [type, binding, id, key, authorization] of [['driver', installationId, phoneKeyId, phoneKey, headers], ['device', display.deviceId, screenKeyId, screenKey, screenHeaders]] as const) {
+      const enrolled = await call('POST', `/api/${type}/link/keys`, authorization, { keyId: id, publicSpki: key.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'), proof: await signJws({ v: 1, kid: id, deviceBinding: binding }, key.privateKey, LINK_TYP.key, id) })
+      assert.equal(enrolled.statusCode, 200, enrolled.body)
+    }
+    const requested = await call('POST', '/api/driver/link/grants', headers, { shiftId: shift.id, phoneKeyId, screenKeyId })
+    assert.equal(requested.statusCode, 200, requested.body)
+    const grant = requested.json().data as { grantId: string; grant: string; expiresAt: string }
+    let sequence = 0
+    const boot = randomUUID()
+    async function message(body: object = { schemaVersion: 1, network: 'OFFLINE' }, changes: Partial<LinkEnvelope> = {}) {
+      const eid = changes.eid ?? randomUUID()
+      const typ = changes.typ ?? 'HEARTBEAT'
+      const sealed = await seal({ eid, kid: phoneKeyId, typ, body }, sealing.publicKey, 'synthetic-sealing-key')
+      const envelope: LinkEnvelope = { v: 1, eid, typ, obs: Date.now(), exp: Date.now() + 60_000, seq: sequence++, boot, gid: grant.grantId, sealed, ...changes }
+      return { token: await signJws(envelope, phoneKey.privateKey, LINK_TYP.message, phoneKeyId), envelope }
+    }
+    return { user, driver, device, vehicle, display, access, shift, headers, screenHeaders, phoneKeyId, screenKeyId, phoneKey, screenKey, grant, message }
+  }
+  type Fixture = Awaited<ReturnType<typeof fixture>>
+  const deliver = async (f: Fixture, token: string, via: 'driver' | 'device' = 'driver') => {
+    const reply = await call('POST', `/api/${via}/link/messages`, via === 'driver' ? f.headers : f.screenHeaders, { messages: [token] })
+    assert.equal(reply.statusCode, 200, reply.body)
+    return reply.json().data.results[0] as { receipt: string | null; code?: string }
+  }
+  const receipt = async (token: string | null) => {
+    assert.ok(token)
+    return await verifyJws(token, signing.publicKey, LINK_TYP.receipt) as { eid: string; src: string; dig: string; res: string; code: string | null }
+  }
+
+  await t.test('disabled transports and authenticated diagnostics refuse work', async () => {
+    const admin = await prisma.user.create({ data: { role: 'OPERATIONS', accountStatus: 'ACTIVE' } })
+    const adminHeaders = { authorization: `Bearer ${(await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })).accessToken}` }
+    delete process.env.OORO_LINK_ENABLED
+    try {
+      for (const url of ['/api/driver/link/config', '/api/device/link/config', '/api/admin/link']) assert.equal((await call('GET', url, url.startsWith('/api/admin/') ? adminHeaders : {})).statusCode, 404)
+      assert.equal((await call('POST', '/api/driver/link/keys', {}, {})).statusCode, 404)
+    } finally { process.env.OORO_LINK_ENABLED = 'true' }
+  })
+  await t.test('same event delivered directly and by its paired screen has one durable effect', async () => {
+    const f = await fixture(), event = await f.message()
+    const [direct, relayed] = await Promise.all([deliver(f, event.token), deliver(f, event.token, 'device')])
+    const final = await deliver(f, event.token)
+    const proof = await receipt(final.receipt)
+    assert.equal(proof.res, 'ACCEPTED')
+    assert.equal(proof.src, f.phoneKeyId)
+    assert.equal(proof.dig, contentDigest(event.envelope))
+    assert.equal(await prisma.linkDelivery.count({ where: { producerKeyId: f.phoneKeyId } }), 1)
+    assert.equal((await prisma.linkGrant.findUniqueOrThrow({ where: { id: f.grant.grantId } })).messageCount, 1)
+    const terminal = [direct, relayed].filter(value => value.receipt === final.receipt)
+    assert.ok(terminal.length >= 1)
+    assert.equal((await verifyJws(f.grant.grant, signing.publicKey, LINK_TYP.grant) as { epoch: string }).epoch, f.shift.id)
+  })
+  await t.test('foreign installation, foreign relay and ended assignment receive no deletion receipt', async () => {
+    const f = await fixture(), other = await fixture(), event = await f.message()
+    const headers = { ...f.headers, 'x-ooro-installation-id': `not-owned-${randomUUID()}` }
+    assert.equal((await call('GET', '/api/driver/link/config', headers)).statusCode, 403)
+    const wrong = await call('POST', '/api/device/link/messages', other.screenHeaders, { messages: [event.token] })
+    assert.equal(wrong.json().data.results[0].receipt, null)
+    await prisma.driverShift.update({ where: { id: f.shift.id }, data: { endedAt: new Date() } })
+    assert.equal((await deliver(f, event.token)).receipt, null)
+    assert.equal(await prisma.linkDelivery.count({ where: { producerKeyId: f.phoneKeyId } }), 0)
+  })
+  await t.test('producer event ids and boot sequences cannot be rebound to new content', async () => {
+    const f = await fixture(), first = await f.message()
+    await deliver(f, first.token)
+    const changed = await f.message({ schemaVersion: 1, network: 'WIFI' }, { eid: first.envelope.eid })
+    assert.equal((await deliver(f, changed.token)).code, 'LINK_EVENT_CONFLICT')
+    const sequence = await f.message(undefined, { seq: first.envelope.seq, boot: first.envelope.boot })
+    assert.equal((await deliver(f, sequence.token)).code, 'LINK_SEQUENCE_CONFLICT')
+    assert.equal(await prisma.linkDelivery.count({ where: { producerKeyId: f.phoneKeyId } }), 1)
+  })
+  await t.test('key revocation cancels grants without deleting evidence', async () => {
+    const f = await fixture(), first = await f.message()
+    await deliver(f, first.token)
+    assert.equal((await call('POST', `/api/driver/link/keys/${f.phoneKeyId}/revoke`, f.headers, {})).statusCode, 200)
+    assert.ok((await prisma.linkGrant.findUniqueOrThrow({ where: { id: f.grant.grantId } })).revokedAt)
+    assert.equal((await deliver(f, (await f.message()).token)).receipt, null)
+    assert.equal(await prisma.linkDelivery.count({ where: { producerKeyId: f.phoneKeyId } }), 1)
+  })
+  await t.test('traffic caps refuse new events without silently evicting previous receipts', async () => {
+    const f = await fixture(), first = await f.message()
+    const accepted = await deliver(f, first.token)
+    await prisma.linkGrant.update({ where: { id: f.grant.grantId }, data: { messageCount: 1000 } })
+    assert.equal((await deliver(f, (await f.message()).token)).code, 'LINK_GRANT_FULL')
+    assert.equal((await deliver(f, first.token)).receipt, accepted.receipt)
+    assert.equal(await prisma.linkDelivery.count({ where: { producerKeyId: f.phoneKeyId } }), 1)
+  })
+  await t.test('uncompleted durable processing leases retry then recover with one receipt', async () => {
+    const f = await fixture(), event = await f.message()
+    const row = await prisma.linkDelivery.create({ data: { producerKeyId: f.phoneKeyId, eventId: event.envelope.eid, digest: contentDigest(event.envelope), grantId: f.grant.grantId, bootId: event.envelope.boot, sequence: BigInt(event.envelope.seq), status: 'PROCESSING', leaseToken: randomUUID(), leaseUntil: new Date(Date.now() + 30_000) } })
+    await prisma.linkGrant.update({ where: { id: f.grant.grantId }, data: { messageCount: 1 } })
+    assert.equal((await receipt((await deliver(f, event.token)).receipt)).res, 'RETRY')
+    assert.equal((await prisma.linkDelivery.findUniqueOrThrow({ where: { id: row.id } })).receipt, null)
+    await prisma.linkDelivery.update({ where: { id: row.id }, data: { leaseUntil: new Date(Date.now() - 1000) } })
+    assert.equal((await receipt((await deliver(f, event.token, 'device')).receipt)).res, 'ACCEPTED')
+    assert.equal(await prisma.linkDelivery.count({ where: { producerKeyId: f.phoneKeyId } }), 1)
+    assert.equal((await prisma.linkGrant.findUniqueOrThrow({ where: { id: f.grant.grantId } })).messageCount, 1)
+  })
+  await t.test('unsupported private fields are rejected and diagnostics never expose sealed contents', async () => {
+    const f = await fixture(), event = await f.message({ schemaVersion: 1, network: 'WIFI', latitude: 12, banking: 'synthetic-secret' })
+    assert.equal((await receipt((await deliver(f, event.token)).receipt)).res, 'REJECTED')
+    const admin = await prisma.user.create({ data: { role: 'OPERATIONS', accountStatus: 'ACTIVE' } })
+    const finance = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
+    for (const [who, expected] of [[admin, 200], [finance, 403]] as const) {
+      const headers = { authorization: `Bearer ${(await issueTokens(who.id, who.role, undefined, { mfaVerifiedAt: new Date() })).accessToken}` }
+      const view = await call('GET', '/api/admin/link?limit=1', headers)
+      assert.equal(view.statusCode, expected)
+      assert.ok(!view.body.includes('synthetic-secret'))
+      assert.ok(!view.body.includes(event.envelope.sealed))
+      assert.ok(!view.body.includes('publicSpki'))
+    }
+    const own = await call('GET', '/api/driver/link/status', f.headers)
+    assert.equal(own.statusCode, 200)
+    assert.ok(own.json().data.grants.every((grant: { driverId: string }) => grant.driverId === f.driver.id))
+  })
+  await t.test('an authenticated relay stores the original consented Pulse batch exactly once', async () => {
+    process.env.OORO_PULSE_ENABLED = 'true'
+    const f = await fixture()
+    const since = new Date(Date.now() - 86_400_000)
+    await prisma.driverConsentEvent.createMany({ data: CONSENT_PURPOSES.map(purpose => ({ driverId: f.driver.id, purpose, action: 'GRANTED', version: CONSENT_DOCUMENTS[purpose].version, locale: 'en', contentHash: consentHash(purpose, 'en'), source: 'DRIVER_APP', createdAt: since })) })
+    await prisma.driverConsentEvent.create({ data: { driverId: f.driver.id, purpose: 'PULSE', action: 'GRANTED', version: 1, locale: 'en', contentHash: pulseConsentHash(pulseConfig()), source: 'DRIVER_APP', createdAt: since } })
+    const duty = await prisma.dutySession.create({ data: { driverId: f.driver.id, driverDeviceId: f.device.id, vehicleId: f.vehicle.id, displayId: f.display.id, startedAt: f.shift.startedAt } })
+    const batchId = randomUUID(), sampleId = randomUUID()
+    const body = { schemaVersion: 1, batchId, producer: { id: f.device.installationId, type: 'DRIVER_PHONE' }, consentVersion: 1, dutySessionId: duty.id, shiftId: f.shift.id, samples: [{ eventId: sampleId, sequence: 0, signal: 'LOCATION', observedAt: new Date().toISOString(), latitude: 12, longitude: 77, accuracyM: 4 }] }
+    const event = await f.message(body, { eid: batchId, typ: 'PULSE_BATCH' })
+    const relayed = await deliver(f, event.token, 'device')
+    assert.equal((await receipt(relayed.receipt)).res, 'ACCEPTED')
+    assert.equal((await deliver(f, event.token)).receipt, relayed.receipt)
+    const stored = await prisma.pulseSample.findMany({ where: { driverId: f.driver.id, eventId: sampleId } })
+    assert.equal(stored.length, 1)
+    assert.equal((await prisma.pulseBatch.findUniqueOrThrow({ where: { driverId_batchId: { driverId: f.driver.id, batchId } } })).via, 'RELAY')
+    const pausedId = randomUUID()
+    const paused = await f.message({ ...body, batchId: pausedId }, { eid: pausedId, typ: 'PULSE_BATCH' })
+    delete process.env.OORO_PULSE_ENABLED
+    assert.equal((await receipt((await deliver(f, paused.token, 'device')).receipt)).res, 'RETRY')
+    process.env.OORO_PULSE_ENABLED = 'true'
+    assert.equal((await receipt((await deliver(f, paused.token)).receipt)).res, 'ACCEPTED')
+    const secondId = randomUUID()
+    const second = await f.message({ ...body, batchId: secondId }, { eid: secondId, typ: 'PULSE_BATCH' })
+    const withdrawal = await call('POST', '/api/driver/pulse/consent/withdraw', f.headers, {})
+    assert.equal(withdrawal.statusCode, 200)
+    const refused = await receipt((await deliver(f, second.token, 'device')).receipt)
+    assert.equal(refused.res, 'REJECTED')
+    assert.equal(refused.code, 'PULSE_CONSENT_REQUIRED')
+    assert.equal(await prisma.pulseSample.count({ where: { driverId: f.driver.id } }), 0)
+  })
+})

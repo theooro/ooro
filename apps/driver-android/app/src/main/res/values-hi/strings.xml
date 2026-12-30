@@ -4,4 +4,8 @@
     <string name="driver_upload_securely">दस्तावेज़ सुरक्षित रूप से अपलोड करें</string>
     <string name="driver_start_duty">ड्यूटी शुरू करें</string>
     <string name="driver_end_duty">ड्यूटी समाप्त करें</string>
+    <string name="consent_menu">गोपनीयता और सहमति</string>
+    <string name="consent_unavailable_offline">सहमति का पाठ लोड नहीं हो सका। अपना कनेक्शन जाँचें।</string>
+    <string name="consent_retry">फिर कोशिश करें</string>
+    <string name="consent_close">बंद करें</string>
 </resources>

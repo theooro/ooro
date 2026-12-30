@@ -26,6 +26,7 @@ internal interface CredentialCipherPort { fun encrypt(value: String): String; fu
 class DeviceStore internal constructor(context: Context, preferencesName: String, private val cipher: CredentialCipherPort) {
     constructor(context: Context) : this(context, "ooro_device", CredentialCipher())
     constructor(context: Context, preferencesName: String) : this(context, preferencesName, CredentialCipher())
+    private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
     val deviceId: String get() = prefs.getString("device_id", null) ?: "ooro-${UUID.randomUUID()}".also { prefs.edit().putString("device_id", it).apply() }
     fun credentials(): DeviceCredentials? = prefs.getString("token", null)?.let { encrypted -> runCatching { DeviceCredentials(prefs.getString("device_id", deviceId)!!, prefs.getString("screen_id", "")!!, prefs.getString("workspace_id", "")!!, cipher.decrypt(encrypted), prefs.getString("device_name", "OORO Screen")!!) }.onFailure { Log.w("OoroScreen", "credential read failed; treating device as unpaired") }.getOrNull() }
@@ -34,7 +35,8 @@ class DeviceStore internal constructor(context: Context, preferencesName: String
         check(prefs.edit().putString("device_id", credentials.deviceId).putString("screen_id", credentials.screenId).putString("workspace_id", credentials.workspaceId).putLong("credential_saved_at", System.currentTimeMillis()).putBoolean("confirmed_unpair_pending", false).remove("confirmed_unpair_command_id").putString("token", encrypted).putString("device_name", credentials.name).commit()) { "credential preferences commit failed" }
         Log.i("OoroScreen", "credentials persisted displayId=${credentials.screenId} tokenPresent=${encrypted.isNotBlank()} paired=${credentials.screenId.isNotBlank()}")
     }
-    fun clear() { prefs.edit().remove("screen_id").remove("workspace_id").remove("token").remove("device_name").remove("last_successful_manifest_sync").commit() }
+    /** Every way of losing the pairing also withdraws that screen's technician secret. */
+    fun clear() { com.ooro.screenplayer.technician.TechnicianStore(appContext).clear(); prefs.edit().remove("screen_id").remove("workspace_id").remove("token").remove("device_name").remove("last_successful_manifest_sync").commit() }
     fun credentialsSavedAt(): Long = prefs.getLong("credential_saved_at", 0L)
     fun confirmedUnpairPending(): Boolean = prefs.getBoolean("confirmed_unpair_pending", false)
     fun confirmedUnpairCommandId(): String? = prefs.getString("confirmed_unpair_command_id", null)
@@ -96,7 +98,7 @@ private fun sqliteFailureCode(error: Throwable): Int? = when (error) {
     else -> Regex("\\b(?:SQLite error|code)\\s*[:=]?\\s*(\\d{1,3})\\b", RegexOption.IGNORE_CASE).find(error.message.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..255 }
 }
 
-private class CredentialCipher : CredentialCipherPort {
+internal class CredentialCipher : CredentialCipherPort {
     private val alias = "ooro-device-token"
     private val key get() = (KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(alias, null) ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").apply { init(android.security.keystore.KeyGenParameterSpec.Builder(alias, android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT).setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE).build()) }.generateKey())
     override fun encrypt(value: String): String = runCatching { encryptWithKey(value) }.getOrElse { error ->

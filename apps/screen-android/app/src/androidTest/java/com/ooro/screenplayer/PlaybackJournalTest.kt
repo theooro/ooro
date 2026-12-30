@@ -1,0 +1,93 @@
+package com.ooro.screenplayer
+
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.ooro.screenplayer.data.DeliveryQuotaEntity
+import com.ooro.screenplayer.data.OoroDatabase
+import com.ooro.screenplayer.data.PlaybackJournal
+import com.ooro.screenplayer.model.ProofOfPlay
+import java.time.Instant
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class PlaybackJournalTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val name = "journal-test.db"
+    private var db = open()
+    private fun open() = Room.databaseBuilder(context, OoroDatabase::class.java, name).build()
+    /** What a power cut leaves: only what was committed. */
+    private fun restart() { db.close(); db = open() }
+    @After fun clean() { db.close(); context.deleteDatabase(name) }
+
+    private val start = Instant.parse("2026-12-28T10:00:00Z")
+    private fun play(id: String = "play-1") = ProofOfPlay(eventId = id, screenId = "screen", deviceId = "device", campaignId = "campaign",
+        creativeId = "creative", scheduleItemId = "item", startedAt = start, endedAt = start, expectedDurationMs = 10_000,
+        success = false, appVersion = "test", deliveryGrantId = "grant", deliveryQuotaRevision = 1)
+    private suspend fun remaining() = db.deliveryQuotaDao().find("grant")!!.remainingPlays
+    private suspend fun grant(plays: Int) = db.deliveryQuotaDao().put(DeliveryQuotaEntity("grant", "campaign", 1, plays, false))
+    private suspend fun proofs() = db.proofDao().pending(10).map { JSONObject(it.payload) }
+
+    @Test fun aPlayCutByPowerLossIsReportedUnknownAndGivesItsPlayBack() = runBlocking {
+        grant(3)
+        assertTrue(PlaybackJournal(db).begin(play(), bootCount = 7, reserve = true))
+        PlaybackJournal(db).checkpoint("play-1", 4_000)
+        assertEquals(2, remaining())
+        restart()
+        assertEquals(1, PlaybackJournal(db).recover(currentBootCount = 8))
+        val proof = proofs().single()
+        assertFalse(proof.getBoolean("success"))
+        assertEquals("UNKNOWN_POWER_LOSS", proof.getString("failureReason"))
+        assertEquals(4_000, proof.getLong("actualPlayedMs"))
+        assertEquals("2026-12-28T10:00:04Z", proof.getString("endedAt"))
+        assertEquals(3, remaining())
+        restart()
+        assertEquals(0, PlaybackJournal(db).recover(currentBootCount = 9))
+        assertEquals(1, proofs().size)
+        assertEquals(3, remaining())
+    }
+
+    @Test fun aProcessThatDiesWithoutARebootIsNamedAsSuch() = runBlocking {
+        grant(1)
+        PlaybackJournal(db).begin(play(), bootCount = 7, reserve = true)
+        restart()
+        PlaybackJournal(db).recover(currentBootCount = 7)
+        assertEquals("UNKNOWN_PROCESS_DEATH", proofs().single().getString("failureReason"))
+    }
+
+    @Test fun onlyACompletedPlayKeepsItsReservation() = runBlocking {
+        grant(3)
+        val journal = PlaybackJournal(db)
+        journal.begin(play("done"), 1, reserve = true)
+        journal.finish(play("done").copy(success = true, actualPlayedMs = 10_000))
+        journal.begin(play("cut"), 1, reserve = true)
+        journal.finish(play("cut").copy(failureReason = "INTERRUPTED", actualPlayedMs = 2_000))
+        assertEquals(2, remaining())
+        restart()
+        assertEquals(0, PlaybackJournal(db).recover(2))
+        assertEquals(2, proofs().size)
+    }
+
+    @Test fun anExhaustedGrantStartsNothing() = runBlocking {
+        grant(0)
+        assertFalse(PlaybackJournal(db).begin(play(), 1, reserve = true))
+        restart()
+        assertEquals(0, PlaybackJournal(db).recover(2))
+        assertTrue(proofs().isEmpty())
+    }
+
+    @Test fun aStartThatNeverReachedTheScreenLeavesNoTrace() = runBlocking {
+        grant(1)
+        PlaybackJournal(db).begin(play(), 1, reserve = true)
+        PlaybackJournal(db).abandon("play-1")
+        assertEquals(1, remaining())
+        assertEquals(0, PlaybackJournal(db).recover(2))
+    }
+}

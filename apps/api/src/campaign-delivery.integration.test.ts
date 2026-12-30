@@ -3,11 +3,17 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { PrismaClient } from '@prisma/client'
 import { campaignDelivery, retryDelivery } from './domain/campaign-delivery.js'
+import { prisma as db } from './prisma.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true'
 
 test('the control centre classifies every assigned screen and retries each at most once', { skip: !enabled }, async (t) => {
-  const db = new PrismaClient()
+  // Classification must not depend on the server's time zone, so give this disposable database
+  // one that is not UTC. It applies to connections opened afterwards, including the app's.
+  const admin = new PrismaClient()
+  const [{ name }] = await admin.$queryRaw<Array<{ name: string }>>`SELECT current_database() AS name`
+  await admin.$executeRawUnsafe(`ALTER DATABASE "${name}" SET timezone TO 'Asia/Kolkata'`)
+  t.after(async () => { await admin.$executeRawUnsafe(`ALTER DATABASE "${name}" RESET timezone`); await admin.$disconnect() })
   const run = randomUUID().slice(0, 8)
   const now = new Date()
   const ago = (seconds: number) => new Date(now.getTime() - seconds * 1000)

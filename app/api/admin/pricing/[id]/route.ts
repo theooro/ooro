@@ -14,7 +14,7 @@ const patchSchema = z.object({
 
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
-    const actor = await requireAdminPermission("admin:write");
+    const actor = await requireAdminPermission("admin:write", { freshMfa: true });
     const { id } = await context.params;
     const parsed = patchSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return NextResponse.json({ error: { code: "INVALID_PRICING", message: "Enter valid non-negative whole-number rates and plan details." } }, { status: 422 });

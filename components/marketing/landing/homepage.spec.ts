@@ -272,6 +272,7 @@ test("ambient motion pauses offscreen and mobile navigation closes on desktop re
 });
 
 test("PageDown, End and Home retain native document navigation", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/", { waitUntil: "networkidle" });
   await page.locator("body").click({ position: { x: 5, y: 500 } });
   await page.keyboard.press("PageDown");

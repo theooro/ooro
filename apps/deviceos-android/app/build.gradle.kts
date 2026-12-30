@@ -11,8 +11,8 @@ android {
         applicationId = "com.ooro.deviceagent"
         minSdk = 26
         targetSdk = 35
-        versionCode = project.findProperty("deviceVersionCode")?.toString()?.toIntOrNull() ?: 1
-        versionName = project.findProperty("deviceVersionName")?.toString() ?: "0.1.0"
+        versionCode = project.findProperty("deviceVersionCode")?.toString()?.toIntOrNull() ?: 2
+        versionName = project.findProperty("deviceVersionName")?.toString() ?: "0.1.1-rc.1"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

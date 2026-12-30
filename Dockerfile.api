@@ -1,12 +1,8 @@
-FROM node:22-bookworm-slim AS build
+FROM node:22-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d AS build
 
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
 WORKDIR /app
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 g++ make pkg-config \
-    && rm -rf /var/lib/apt/lists/*
 
 RUN corepack enable
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
@@ -16,6 +12,7 @@ COPY apps/api/package.json apps/api/package.json
 COPY apps/deviceos-api/package.json apps/deviceos-api/package.json
 COPY packages/api-contracts/package.json packages/api-contracts/package.json
 COPY packages/shared-types/package.json packages/shared-types/package.json
+RUN corepack prepare "$(node -p 'require("./package.json").packageManager')" --activate
 RUN pnpm install --frozen-lockfile --prod=false
 
 COPY apps/api apps/api
@@ -25,17 +22,19 @@ COPY scripts/diagnose-super-admin.mjs scripts/diagnose-super-admin.mjs
 RUN pnpm --filter @ooro/api exec prisma generate
 RUN pnpm --filter @ooro/api build
 
-FROM node:22-bookworm-slim AS runtime
+FROM node:22-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d AS runtime
 
 ENV NODE_ENV=production
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
 WORKDIR /app
 
-RUN corepack enable
-RUN apt-get update && apt-get install -y --no-install-recommends curl libstdc++6 libssl3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends curl libstdc++6 libssl3 android-sdk-build-tools && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app ./
 
+RUN mkdir -p /var/lib/ooro/deviceos-releases /var/lib/ooro/private-documents \
+    && chown -R node:node /var/lib/ooro
+USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD curl -fsS http://127.0.0.1:8080/health/ready >/dev/null || exit 1
 WORKDIR /app/apps/api

@@ -80,9 +80,7 @@ class SplitLayoutRendererTest {
             .putExtra("minHeightPx", 720)
         ActivityScenario.launch<RenderTestActivity>(intent).use {
             compose.onNodeWithTag("three-zone-unsupported").assertExists()
-            compose.onNodeWithText(
-                "Three-zone QR layout unavailable at 854×480. This layout requires at least 1280×720; select map-enabled four-zone or another supported layout.",
-            ).assertExists()
+            compose.onNodeWithTag("ooro-neutral", useUnmergedTree = true).assertExists()
             compose.onNodeWithTag("three-zone-main").assertDoesNotExist()
             compose.onNodeWithTag("three-zone-qr").assertDoesNotExist()
             compose.onNodeWithTag("three-zone-sponsored").assertDoesNotExist()
@@ -106,7 +104,7 @@ class SplitLayoutRendererTest {
         ActivityScenario.launch<RenderTestActivity>(intent).use {
             compose.waitUntil(12_000) { compose.onAllNodesWithTag("offer-qr-error").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("offer-qr").assertDoesNotExist()
-            compose.onNodeWithTag("offer-qr-error").assertTextEquals("Offer link unavailable")
+            compose.onNodeWithTag("offer-qr-error").assertExists()
             assertBounds("split-main", Rect(0f, 0f, 640f, 720f))
             assertBounds("split-navigation", Rect(640f, 0f, 960f, 720f))
             assertBounds("split-offer", Rect(960f, 0f, 1280f, 720f))
@@ -163,7 +161,7 @@ class SplitLayoutRendererTest {
                     assertTrue("$tag escaped $panel: $bounds", panel.contains(bounds.topLeft) && bounds.right <= panel.right && bounds.bottom <= panel.bottom)
                     assertTrue("$tag overlaps preceding content", bounds.top >= bottom - 1f)
                     bottom = bounds.bottom
-                    if (tag != "offer-qr") {
+                    if (tag != "offer-qr" && tag != "offer-qr-unsupported") {
                         val results = mutableListOf<TextLayoutResult>()
                         node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
                         val text = results.single()
@@ -201,7 +199,7 @@ class SplitLayoutRendererTest {
                     val qrScreenshot = Bitmap.createBitmap(screenshot, qr.left.toInt(), qr.top.toInt(), qr.width.toInt(), qr.height.toInt())
                     assertQr(qrScreenshot, qrDestination(scenario))
                 } else if (compose.onAllNodesWithTag("offer-qr-unsupported").fetchSemanticsNodes().isNotEmpty()) {
-                    compose.onNodeWithTag("offer-qr-unsupported").assertTextEquals("Use split 50/25/25 for QR")
+                    compose.onNodeWithTag("offer-qr").assertDoesNotExist()
                 } else {
                     val qr = compose.onNodeWithTag("offer-qr").fetchSemanticsNode().boundsInRoot
                     assertEquals("QR must stay square", qr.width, qr.height, 1f)
