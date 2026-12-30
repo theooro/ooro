@@ -461,12 +461,19 @@ coverage only to roles with `pulse:read`; it exposes no sample coordinates. No P
 pay, eligibility, penalties or advertiser delivery. Native sampling and the PostGIS-enabled path
 still require acceptance; the migration's numeric-coordinate fallback is not spatial certification.
 
-Link protocol primitives use established library signing and sealed payloads. Shared native queue
-and receipt code lives in `packages/link-android`, included by both Android apps. No BLE transport
-or automatic failover is registered. Keep Link disabled until authorization, backend ingestion,
-revocation and the physical connectivity matrix pass. Peer receipt alone never proves backend
-acceptance. Legacy queued ride records with unknown owners are retained in quarantine; they must
-never inherit the next signed-in driver's identity.
+Link protocol primitives use established library signing and sealed payloads. `link-routes.ts` owns
+authenticated driver-installation and paired-screen key enrollment, active-shift grants, bounded
+message ingestion, key revocation and diagnostics. `LinkProducerKey`, `LinkGrant` and `LinkDelivery`
+are additive models: unique producer/event and producer/boot/sequence constraints, traffic quotas,
+processing leases and retained backend receipts make direct/relay retries converge on one result.
+Pulse relay calls the same consented ingestion boundary and never substitutes the relay's identity.
+`link:read` is separate from Pulse and financial permissions; diagnostics expose no decrypted payload,
+coordinates or keys. The API flag defaults off, and enabling it also requires two distinct configured
+server keys. Shared native queue and receipt code lives in `packages/link-android`, included by both
+Android apps. No BLE radio transport is registered. Keep Link disabled until native enrollment,
+peer authentication and the physical connectivity matrix pass. Peer receipt alone never proves
+backend acceptance. Legacy queued ride records with unknown owners are retained in quarantine;
+they must never inherit the next signed-in driver's identity.
 
 Cancelled rides cannot support ride compensation, including historical completed records with a
 cancellation event. Verification and release recheck cancellation evidence; valid ad delivery before

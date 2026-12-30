@@ -93,7 +93,10 @@ Pulse pilot: `apps/api/src/pulse-ingest.ts`, `pulse-routes.ts`, `domain/pulse*.t
 `apps/api/prisma/migrations/20261231092000_pulse`; tests in `pulse.integration.test.ts`
 and `domain/pulse.test.ts`. The gated admin view is `components/admin/pulse-dashboard.tsx`
 at `app/admin/(protected)/pulse`, with browser coverage in `tests/screen-os/pulse-dashboard.spec.ts`.
-Link protocol: `apps/api/src/domain/link-protocol.ts`; shared native outbox and receipt
+Link backend: `apps/api/src/link-routes.ts`, `link-runtime.ts`, `domain/link-policy.ts`;
+additive `20261231093200_link_backend` migration and `link.integration.test.ts` cover
+authenticated enrollment, assignment grants, receipts and bounded diagnostics. Wire protocol:
+`apps/api/src/domain/link-protocol.ts`; shared native outbox and receipt
 verification: `packages/link-android`, included in both Android apps. Driver legacy queue
 quarantine is an additive Room migration in `data/DriverDatabase.kt`.
 Finance reconciliation inventories: `apps/api/scripts/preflight-money-workflow.sql` and
