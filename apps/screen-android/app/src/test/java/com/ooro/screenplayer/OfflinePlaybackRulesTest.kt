@@ -140,6 +140,39 @@ class OfflinePlaybackRulesTest {
         assertEquals(60_000L, scheduleReevaluationDelayMillis(cached, correctedTime))
     }
 
+    @Test fun staleBoardClockAndStartOnlyDailyWindowFailClosedThenResumeAtApprovedStart() {
+        val lease = Instant.parse("2026-11-17T23:56:52.736Z")
+        val staleDeviceTime = Instant.parse("2025-08-15T18:19:03Z")
+        val stagingBeforeWindow = Instant.parse("2026-11-18T18:37:21Z") // 00:07 Asia/Kolkata
+        val dailyStart = Instant.parse("2026-11-19T02:30:00Z") // 08:00 Asia/Kolkata
+        val itemFromToday = item("today").copy(
+            startAt = Instant.parse("2026-11-18T00:00:00Z"),
+            endAt = Instant.parse("2026-11-19T00:00:00Z"),
+            daysOfWeek = java.time.DayOfWeek.entries.toSet(),
+            startTime = java.time.LocalTime.of(8, 0),
+            endTime = null,
+        )
+        val itemTomorrow = item("tomorrow").copy(
+            startAt = Instant.parse("2026-11-19T00:00:00Z"),
+            endAt = Instant.parse("2026-11-20T00:00:00Z"),
+            daysOfWeek = java.time.DayOfWeek.entries.toSet(),
+            startTime = java.time.LocalTime.of(8, 0),
+            endTime = null,
+        )
+        val cached = manifest(listOf(itemFromToday, itemTomorrow), lease).copy(timezone = "Asia/Kolkata")
+        val scheduler = ScheduleEngine()
+
+        assertNull(nextVerifiedCachedItem(cached, scheduler, staleDeviceTime, 0, setOf(itemFromToday.id, itemTomorrow.id)))
+        assertTrue(deviceClockAppearsBehindManifest(cached, staleDeviceTime))
+        assertTrue(offlineEmptyMessage(cached, staleDeviceTime, setOf(itemFromToday.id, itemTomorrow.id), allowExpiredCachedManifest = true).contains("Device time appears earlier"))
+
+        // At trusted time the old item's date window is ending and the next day's
+        // allocation is not eligible until its configured daily 08:00 start.
+        assertNull(nextVerifiedCachedItem(cached, scheduler, stagingBeforeWindow, 0, setOf(itemFromToday.id, itemTomorrow.id)))
+        assertEquals(itemTomorrow.id, nextVerifiedCachedItem(cached, scheduler, dailyStart, 0, setOf(itemFromToday.id, itemTomorrow.id))?.id)
+        assertFalse(deviceClockAppearsBehindManifest(cached, stagingBeforeWindow))
+    }
+
     @Test fun manifestReconnectBackoffIsBoundedAndExponential() {
         assertEquals(2_000L, syncRetryDelayMillis(1, 0))
         assertEquals(4_999L, syncRetryDelayMillis(2, 999))

@@ -12,6 +12,8 @@ import java.time.ZoneId
 internal const val MANIFEST_REFRESH_LEAD_MILLIS = 120_000L
 internal const val NETWORK_RECOVERY_THROTTLE_MILLIS = 30_000L
 internal const val MANIFEST_UPDATE_POLL_INTERVAL_MILLIS = 180_000L
+private const val SERVER_MANIFEST_LEASE_MILLIS = 15 * 60_000L
+private const val CLOCK_SKEW_DIAGNOSTIC_GRACE_MILLIS = 2 * 60_000L
 
 internal fun shouldPollForManifestUpdate(nowElapsedMillis: Long, lastPollElapsedMillis: Long): Boolean =
     lastPollElapsedMillis <= 0L || nowElapsedMillis - lastPollElapsedMillis >= MANIFEST_UPDATE_POLL_INTERVAL_MILLIS
@@ -28,6 +30,10 @@ internal fun syncRetryDelayMillis(attempt: Int, jitterMillis: Long): Long {
 /** A cached manifest is usable only inside the server-issued authorization window. */
 internal fun manifestIsAuthorizedAt(manifest: DeviceManifest, now: Instant): Boolean =
     manifest.validUntil?.isAfter(now) == true
+
+/** A lease is issued for 15 minutes; a much longer future lease indicates a stale local clock. */
+internal fun deviceClockAppearsBehindManifest(manifest: DeviceManifest, now: Instant): Boolean =
+    manifest.validUntil?.let { Duration.between(now, it).toMillis() > SERVER_MANIFEST_LEASE_MILLIS + CLOCK_SKEW_DIAGNOSTIC_GRACE_MILLIS } == true
 
 /** Recheck soon after the next schedule boundary, with a bounded poll for wall-clock corrections. */
 internal fun scheduleReevaluationDelayMillis(
@@ -138,6 +144,7 @@ internal fun offlineEmptyMessage(
     !allowExpiredCachedManifest && !manifestIsAuthorizedAt(manifest, now) -> "Offline ads paused\nAuthorization expired. Reconnect to refresh approved content."
     manifest.items.isEmpty() -> "No approved ads are available\nAsk OORO to schedule a campaign for this screen."
     manifest.items.none { it.id in verifiedItemIds } -> "No verified ads are cached\nReconnect to download approved content."
+    deviceClockAppearsBehindManifest(manifest, now) -> "Device time appears earlier than the server-issued manifest window. Check automatic date/time sync; schedule rules remain enforced."
     else -> "No ad is eligible right now\nPlayback will resume when an approved schedule is active."
 }
 
