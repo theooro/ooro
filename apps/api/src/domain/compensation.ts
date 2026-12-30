@@ -15,6 +15,8 @@ import { ApiError, notFound } from '../errors.js'
 import { isPrimaryOwner, ownerOnly } from './account-owner.js'
 import { secondPerson } from './second-person.js'
 import { payableProofSeconds } from './proof-policy.js'
+import { flagCancelledRideEarnings, flagRecordedEarning } from './earning-reconciliation.js'
+import { earningCoveredMinutes, earningIntervalMetadata, recordedEarningIntervals, uncreditedEarningIntervals, unionEarningIntervals, type EarningInterval } from './earning-coverage.js'
 
 type Tx = Prisma.TransactionClient
 type Actor = { userId: string; role: string }
@@ -106,11 +108,20 @@ async function put(tx: Tx, line: Line) {
 
 export async function accrueRide(tx: Tx, rideId: string) {
   const ride = await tx.ride.findUnique({ where: { id: rideId }, select: { driverId: true, state: true, startedAt: true, completedAt: true, events: { where: { eventType: 'RIDE_CANCELLED' }, select: { id: true }, take: 1 } } })
-  // A cancelled ride earns nothing, including one an earlier release marked complete.
-  if (!ride || ride.state !== 'COMPLETED' || !ride.completedAt || ride.events.length) return
+  if (!ride) return
   await lockDriver(tx, ride.driverId)
+  // Advertiser evidence and approved duty pay are independent and remain unchanged.
+  if (ride.state === 'CANCELLED' || ride.events.length) {
+    await flagCancelledRideEarnings(tx, rideId)
+    return
+  }
+  if (ride.state !== 'COMPLETED' || !ride.completedAt) return
   // Rides paid under the earlier single-entry rule are left as they are.
-  if (await tx.earningEntry.findFirst({ where: { rideId, type: 'AD_EARNING' }, select: { id: true } })) return
+  const legacy = await tx.earningEntry.findFirst({ where: { rideId, type: { in: ['AD_EARNING', 'LEGACY_HELD'] } }, select: { id: true, amountMinor: true, status: true } })
+  if (legacy) {
+    await flagRecordedEarning(tx, legacy, 'LEGACY_EARNING_REQUIRES_FINANCE_REVIEW')
+    return
+  }
   const plan = await planAt(tx, ride.driverId, ride.completedAt)
   if (!plan) return
   const { rules } = plan
@@ -125,19 +136,37 @@ export async function accrueRide(tx: Tx, rideId: string) {
     const from = Math.max(+proof.playbackStartedAt, +ride.startedAt), to = Math.min(+proof.playbackStartedAt + seconds * 1000, +ride.completedAt!)
     return to > from ? [{ from, to, valid: proof.status === 'VALID' }] : []
   }).sort((a, b) => a.from - b.from)
-  const covered = (items: typeof spans) => {
-    let total = 0, end = 0
-    for (const { from, to } of items) if (to > end) { total += to - Math.max(from, end); end = to }
-    return total
+  // The driver lock also serializes other rides, including direct/relay duplicates. An immutable
+  // earning records which time it consumed; another ride cannot consume that time again.
+  const previous = spans.length ? await tx.earningEntry.findMany({ where: {
+    driverId: ride.driverId, rideId: { not: rideId }, amountMinor: { gt: 0 },
+    type: { in: ['AD_INCENTIVE', 'OORO_FUNDED_INCENTIVE', 'AD_EARNING', 'LEGACY_HELD'] },
+    ride: { startedAt: { lt: ride.completedAt }, completedAt: { gt: ride.startedAt! } },
+  }, select: { id: true, amountMinor: true, status: true, metadata: true, ride: { select: { startedAt: true, completedAt: true } } } }) : []
+  const credited: EarningInterval[] = []
+  for (const old of previous) {
+    const known = recordedEarningIntervals(old.metadata)
+    if (known) credited.push(...known)
+    else if (old.ride?.startedAt && old.ride.completedAt) {
+      // Historical amounts are untouched. Unknown attribution blocks overlapping new ad pay until
+      // Finance reconciles it; guessing that its time is free could pay it for a second time.
+      credited.push({ from: +old.ride.startedAt, to: +old.ride.completedAt })
+      const action = 'EARNING_RECONCILIATION_REQUIRED'
+      if (!await tx.auditLog.findFirst({ where: { action, entityType: 'EarningEntry', entityId: old.id }, select: { id: true } })) {
+        await tx.auditLog.create({ data: { actorRole: 'SYSTEM', action, entityType: 'EarningEntry', entityId: old.id,
+          before: { amountMinor: old.amountMinor.toString(), status: old.status },
+          after: { reason: 'HISTORICAL_AD_COVERAGE_UNKNOWN', overlappingRideId: rideId } } })
+      }
+    }
   }
-  // Time covered by both a valid and a cached play is the advertiser's, not paid twice.
-  const validMs = covered(spans.filter(span => span.valid))
-  const validMinutes = Math.floor(validMs / 60_000), cachedMinutes = Math.floor((covered(spans) - validMs) / 60_000)
+  const validSpans = uncreditedEarningIntervals(spans.filter(span => span.valid), credited)
+  const cachedSpans = uncreditedEarningIntervals(spans.filter(span => !span.valid), [...credited, ...unionEarningIntervals(spans.filter(span => span.valid))])
+  const validMinutes = earningCoveredMinutes(validSpans), cachedMinutes = earningCoveredMinutes(cachedSpans)
   const line = (type: string, amount: number, metadata: Prisma.InputJsonValue = {}) => put(tx, { driverId: ride.driverId, rideId, type, sourceKey: `ride:${rideId}:${type}`, amount, planId: plan.id, workedAt: ride.completedAt!, metadata })
   if (rules.baseBasis === 'RIDE' && await baseAllowed(tx, ride.driverId, ride.completedAt, rules.maxBasePerDay, `ride:${rideId}:BASE_COMPENSATION`)) await line('BASE_COMPENSATION', rules.basePaise)
   await line('RIDE_EARNING', rules.ridePaise)
-  await line('AD_INCENTIVE', validMinutes * rules.adPerMinutePaise, { minutes: validMinutes })
-  await line('OORO_FUNDED_INCENTIVE', rules.compensateCachedPlays ? cachedMinutes * rules.adPerMinutePaise : 0, { minutes: cachedMinutes, reason: 'Cached playback after the advertiser cutoff' })
+  await line('AD_INCENTIVE', validMinutes * rules.adPerMinutePaise, { minutes: validMinutes, ...earningIntervalMetadata(validSpans) })
+  await line('OORO_FUNDED_INCENTIVE', rules.compensateCachedPlays ? cachedMinutes * rules.adPerMinutePaise : 0, { minutes: cachedMinutes, reason: 'Cached playback after the advertiser cutoff', ...earningIntervalMetadata(cachedSpans) })
 }
 
 const istDayStart = (at: Date) => new Date(Math.floor((at.getTime() + 19_800_000) / 86_400_000) * 86_400_000 - 19_800_000)

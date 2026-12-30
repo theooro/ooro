@@ -238,6 +238,7 @@ const routine = [
   'POST /api/admin/support/cases',
 ]
 const sensitive = [
+  'POST /api/admin/finance/reconciliation-flags/scan',
   'POST /api/admin/finance/compensation/plans', 'POST /api/admin/finance/compensation/plans/:id/approve', 'POST /api/admin/finance/compensation/assignments', 'POST /api/admin/finance/accrue', 'POST /api/admin/finance/refunds/:id/:decision', 'POST /api/admin/finance/payments/:id/:decision', 'POST /api/admin/finance/compensation/assignments/:id/approve', 'POST /api/admin/finance/earnings', 'POST /api/admin/finance/campaigns/:campaignId/payment',
   'PATCH /api/admin/users/:id', 'DELETE /api/admin/users/:id', 'POST /api/admin/users/:id/deactivate', 'POST /api/admin/users/:id/restore', 'POST /api/admin/users/:id/purge', 'POST /api/admin/users/:id/password-reset', 'POST /api/admin/users/:id/mfa-reset', 'POST /api/admin/users/:id/revoke-sessions', 'POST /api/admin/users/invitations', 'POST /api/admin/users/invitations/:id/revoke',
   'POST /api/admin/hiring/hr-access/:userId', 'DELETE /api/admin/hiring/hr-access/:userId', 'DELETE /api/hr/applications/:id',

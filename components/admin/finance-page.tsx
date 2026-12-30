@@ -8,7 +8,7 @@ type Row = any;
 type Field = { name: string; label: string; type?: "text" | "number" | "date" | "select" | "checkbox"; options?: Array<[string, string]>; required?: boolean; initial?: string };
 type Ask = { title: string; warning?: string; fields: Field[]; confirm: string; run: (values: Record<string, string>) => Promise<string> };
 
-const TABS = ["Overview", "Earnings", "Payouts", "Payout methods", "Compensation", "Advertisers", "Reconciliation", "History"] as const;
+const TABS = ["Overview", "Earnings", "Payouts", "Payout methods", "Compensation", "Advertisers", "Reconciliation", "Reconciliation flags", "History"] as const;
 type Tab = (typeof TABS)[number];
 
 const rupees = (paise: unknown) => { const value = Number(paise ?? 0); return `${value < 0 ? "−" : ""}₹${(Math.abs(value) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`; };
@@ -41,11 +41,12 @@ export function FinancePage() {
   const [ask, setAsk] = useState<Ask | null>(null); const [visit, setVisit] = useState(0); const [busy, setBusy] = useState(false);
   const [error, setError] = useState(""); const [notice, setNotice] = useState("");
   const latest = useRef(0);
+  const scanCursors = useRef<Record<string, string>>({});
 
   const load = useCallback(async () => {
     const request = ++latest.current;
     const query = new URLSearchParams({ skip: String(skip), ...(status ? { status } : {}), ...(search ? { search } : {}) });
-    const path = { Overview: "summary", Earnings: `earnings?${query}`, Payouts: `payouts?${query}`, "Payout methods": "payout-methods", Compensation: `drivers?${query}`, Advertisers: `campaigns?${query}`, Reconciliation: `drivers?${query}`, History: `history?${query}` }[tab];
+    const path = { Overview: "summary", Earnings: `earnings?${query}`, Payouts: `payouts?${query}`, "Payout methods": "payout-methods", Compensation: `drivers?${query}`, Advertisers: `campaigns?${query}`, Reconciliation: `drivers?${query}`, "Reconciliation flags": `reconciliation-flags?${query}`, History: `history?${query}` }[tab];
     try {
       const pending = { Compensation: "compensation/assignments", Advertisers: "refunds" }[tab as "Compensation" | "Advertisers"];
       const incoming = tab === "Advertisers" ? call("payments") : null;
@@ -128,6 +129,17 @@ export function FinancePage() {
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Reconciliation failed"); }
   };
 
+  const inventoryCancelled = async (row: Row) => {
+    setError("");
+    try {
+      const cursor = scanCursors.current[row.id];
+      const result = await call("reconciliation-flags/scan", { driverId: row.id, ...(cursor ? { cursor } : {}) });
+      if (result.nextCursor) scanCursors.current[row.id] = result.nextCursor;
+      else delete scanCursors.current[row.id];
+      setNotice(`Inspected ${result.inspected} earnings; ${result.flagged} new Finance flags. Financial records were unchanged.${result.nextCursor ? " More remain; run the inventory again to continue." : " Inventory complete."}`);
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Inventory could not be completed"); }
+  };
+
   const current = data?.tab === tab ? data : null;
   const items: Row[] = current?.items ?? [];
   const filter = (options: string[], label = "Status") => <label className="text-sm">{label}<select value={status} onChange={event => { setStatus(event.target.value); setSkip(0); }} className="mt-1 block border border-neutral-300 bg-white px-3 py-2 text-neutral-900"><option value="">All</option>{options.map(option => <option key={option} value={option}>{words(option)}</option>)}</select></label>;
@@ -160,7 +172,8 @@ export function FinancePage() {
       {unconfirmed.length > 0 && <><h2 className="font-semibold">Payments awaiting confirmation</h2><Table label="Payments awaiting confirmation" empty="" head={["Campaign", "Amount", "Reference", "Note", ""]} rows={unconfirmed.map(row => ({ key: row.id, cells: [row.campaignName, rupees(row.amountPaise), row.reference, row.override ? `Different amount accepted: ${row.note}` : row.note ?? "—", <div key="actions" className="flex flex-wrap gap-2">{(["confirm", "reject"] as const).map(decision => { const label = `${decision === "confirm" ? "Confirm" : "Reject"} the ${rupees(row.amountPaise)} payment for ${row.campaignName}`; return <button key={decision} type="button" className={button} onClick={() => confirm(label, async () => { await call(`payments/${row.id}/${decision}`, {}); return decision === "confirm" ? "Payment confirmed." : "Payment rejected."; }, decision === "confirm" ? "Confirm only after finding this transfer in the bank statement." : undefined)}>{decision === "confirm" ? "Confirm" : "Reject"}</button>; })}</div>] }))}/></>}
       {waiting.length > 0 && <><h2 className="font-semibold">Refunds awaiting a second person</h2><Table label="Refunds awaiting approval" empty="" head={["Campaign", "Amount", "Reference", "Reason", ""]} rows={waiting.map(row => ({ key: row.id, cells: [row.campaignName, rupees(row.amountPaise), row.reference, row.note, <div key="actions" className="flex flex-wrap gap-2">{(["approve", "reject"] as const).map(decision => <button key={decision} type="button" className={button} onClick={() => confirm(`${decision === "approve" ? "Approve" : "Reject"} the ${rupees(row.amountPaise)} refund for ${row.campaignName}`, async () => { await call(`refunds/${row.id}/${decision}`, {}); return decision === "approve" ? "Refund recorded." : "Refund rejected."; })}>{decision === "approve" ? "Approve" : "Reject"}</button>)}</div>] }))}/></>}
       {finder("Search campaign")}<Table label="Campaign billing" empty="No billed campaigns." head={["Campaign", "Funding", "Agreed", "Paid", "Outstanding", "Refunded", ""]} rows={items.map(row => ({ key: row.id, cells: [row.name, words(row.fundingStatus), row.agreedPaise === null ? "—" : rupees(row.agreedPaise), rupees(row.paidPaise), rupees(row.outstandingPaise), rupees(row.refundedPaise), <div key="actions" className="flex flex-wrap gap-2">{row.fundingStatus === "UNFUNDED" && <>{money(row, "AGREE", "Set agreed amount")}{money(row, "PAYMENT", "Record installment")}</>}{current.refundsEnabled && Number(row.paidPaise) > Number(row.refundedPaise) && money(row, "REFUND", "Request refund")}</div>] }))}/>{pager}</>;
-    if (tab === "Reconciliation") return <>{finder("Search by name or phone")}<Table label="Drivers to reconcile" empty="No driver matches." head={["Driver", "Phone", ""]} rows={items.map(row => ({ key: row.id, cells: [row.name ?? "—", row.phone ?? "—", <button key="check" type="button" className={button} onClick={() => void reconcile(row)}>Reconcile</button>] }))}/></>;
+    if (tab === "Reconciliation flags") return <><p className="text-sm">Review original records before making a separately authorized adjustment. This inventory never changes earnings, payouts or advertiser delivery.</p><Table label="Earnings requiring Finance reconciliation" empty="No reconciliation flags have been recorded." head={["Flagged", "Earning", "Kind", "Recorded amount", "Current status", "Reason"]} rows={items.map(row => ({ key: row.id, cells: [when(row.createdAt), row.entityId, row.earning ? words(row.earning.type) : "Original record unavailable", row.earning ? rupees(row.earning.amountMinor) : "Unknown", row.earning ? words(row.earning.status) : "Unknown", words(row.after?.reason ?? "Finance review required")] }))}/>{pager}</>;
+    if (tab === "Reconciliation") return <>{finder("Search by name or phone")}<Table label="Drivers to reconcile" empty="No driver matches." head={["Driver", "Phone", ""]} rows={items.map(row => ({ key: row.id, cells: [row.name ?? "—", row.phone ?? "—", <div key="checks" className="flex flex-wrap gap-2"><button type="button" className={button} onClick={() => void reconcile(row)}>Reconcile</button><button type="button" className={button} onClick={() => void inventoryCancelled(row)}>Inventory cancelled earnings</button></div>] }))}/></>;
     return <><Table label="Financial audit history" empty="No financial actions yet." head={["When", "Who", "Action", "Details"]} rows={items.map(row => ({ key: row.id, cells: [when(row.createdAt), row.actor, words(row.action), <code key="details" className="block min-w-64 break-all text-xs">{row.after ? JSON.stringify(row.after) : ""}</code>] }))}/>{pager}</>;
   }
 

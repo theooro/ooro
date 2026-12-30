@@ -1,3 +1,4 @@
+import { scanCancelledEarnings } from './domain/earning-reconciliation.js'
 /**
  * The Finance workspace's API. Finance and Super Admin only; every change asks for a fresh
  * authenticator code. Nothing here moves money: it records what people did.
@@ -54,6 +55,25 @@ export function registerFinanceRoutes(app: FastifyInstance) {
       payouts: payouts.map(row => ({ status: row.status, count: row._count._all, amountMinor: row._sum.amountMinor ?? 0n })),
       payoutMethodsPending: methods, advertisers: billing[0],
     })))
+  })
+
+  app.get(`${base}/reconciliation-flags`, async (request, reply) => {
+    await reader(request)
+    const query = page.parse(request.query)
+    const where: Prisma.AuditLogWhereInput = { action: 'EARNING_RECONCILIATION_REQUIRED', entityType: 'EarningEntry' }
+    const [items, total] = await Promise.all([
+      prisma.auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: query.skip, take: TAKE,
+        select: { id: true, entityId: true, before: true, after: true, createdAt: true } }),
+      prisma.auditLog.count({ where }),
+    ])
+    const originals = await prisma.earningEntry.findMany({ where: { id: { in: items.map(item => item.entityId) } }, select: { id: true, driverId: true, rideId: true, type: true, amountMinor: true, status: true } })
+    return reply.send(response(request, asJson({ items: items.map(item => ({ ...item, earning: originals.find(entry => entry.id === item.entityId) ?? null })), total })))
+  })
+
+  app.post(`${base}/reconciliation-flags/scan`, async (request, reply) => {
+    const auth = await reader(request)
+    const { driverId, cursor } = z.object({ driverId: uuid, cursor: uuid.optional() }).strict().parse(request.body)
+    return reply.send(response(request, await prisma.$transaction(tx => scanCancelledEarnings(tx, driverId, auth, cursor))))
   })
 
   app.get(`${base}/earnings`, async (request, reply) => {
