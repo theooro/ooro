@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { assertApprovedScreenPlayerRelease, assertApkMetadataCompatibility, assertSigningCertificateContinuity, decodeApkBase64, inspectApk } from './apk-release.js'
+import { parseApkSdkLevels, assertApprovedScreenPlayerRelease, assertApkMetadataCompatibility, assertSigningCertificateContinuity, decodeApkBase64, inspectApk } from './apk-release.js'
 
 const hasCode = (code: string) => (error: unknown): boolean => error !== null && typeof error === 'object' && 'code' in error && error.code === code
 
@@ -43,4 +43,13 @@ test('APK base64 decoding rejects malformed input instead of silently truncating
   assert.deepEqual(decodeApkBase64(Buffer.from('PK').toString('base64')), Buffer.from('PK'))
   assert.throws(() => decodeApkBase64('not-base64!'), hasCode('APK_ENCODING_INVALID'))
   assert.throws(() => decodeApkBase64('AAAA==='), hasCode('APK_ENCODING_INVALID'))
+})
+
+// aapt and recent aapt2 use different labels for the same minimum SDK field.
+test('APK SDK metadata accepts aapt and aapt2 without confusing target SDK', () => {
+  for (const label of ['sdkVersion', 'minSdkVersion']) {
+    assert.deepEqual(parseApkSdkLevels(`${label}:'26'\ntargetSdkVersion:'35'\n`), { minSdk: 26, targetSdk: 35 })
+  }
+  assert.throws(() => parseApkSdkLevels("targetSdkVersion:'35'\n"))
+  assert.throws(() => parseApkSdkLevels("minSdkVersion:'oops'\ntargetSdkVersion:'35'\n"))
 })

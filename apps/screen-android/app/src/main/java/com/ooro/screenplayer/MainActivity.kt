@@ -155,8 +155,14 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    private val brightness by lazy { WindowBrightness(this, vm) }
+    override fun onPause() {
+        PlayerBrightness.detach(brightness)
+        super.onPause()
+    }
     override fun onResume() {
         super.onResume()
+        PlayerBrightness.attach(brightness)
         vm.onActivityResumed(intent?.getStringExtra(com.ooro.screenplayer.sync.RESTART_RESUME_EXTRA))
         intent?.removeExtra(com.ooro.screenplayer.sync.RESTART_RESUME_EXTRA)
         if (::permissionHistory.isInitialized) {
@@ -363,7 +369,7 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     val sponsoredItem = remember(sponsorCandidate, verifiedAssetIds, manifest.layoutContractVersion, authorizationValid) { if (preview != null || authorizationValid) eligibleSponsoredItem(manifest, scheduleClock, verifiedAssetIds) else null }
     // The local setting affects presentation geometry only. Accepted manifest state and
     // explicit per-display quota authorize cached delivery; timestamps are audit metadata.
-    val geometryVersion = geometryContractVersion(manifest.layoutContractVersion, manifest.layout, presentationPreference)
+    val geometryVersion = if (manifest.layoutDelivery != null) 3 else geometryContractVersion(manifest.layoutContractVersion, manifest.layout, presentationPreference)
     val item = preview?.let { state ->
         manifest.items.firstOrNull { it.id == state.itemId }
     } ?: scheduledItem
@@ -387,6 +393,12 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
                 (candidate.endAt == null || scheduleClock.isBefore(candidate.endAt))
         }
     } else if (manifestExpired) null else presentationItem ?: item
+    LaunchedEffect(manifest.version, manifest.layoutDelivery) {
+        if (preview == null && manifest.layoutDelivery != null) {
+            androidx.compose.runtime.withFrameNanos { }
+            vm?.acknowledgeRenderedLayout(manifest)
+        }
+    }
     val customLayoutParseResult = remember(manifest.layoutStudioContract) {
         manifest.layoutStudioContract?.let { LayoutStudioInterpreter.parse(it) }
     }

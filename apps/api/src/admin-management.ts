@@ -188,10 +188,11 @@ export function registerAdminManagement(app: FastifyInstance) {
     const actor=await requirePermission(request,'admin-users:manage')
     const id=uuid.parse((request.params as {id:string}).id)
     const input=z.object({role:roleSchema.optional(),accountStatus:z.enum(['ACTIVE','SUSPENDED']).optional()}).strict().refine(v=>v.role!==undefined||v.accountStatus!==undefined).parse(request.body)
+    // Reject self-revocation before evaluating fleet-wide invariants.
+    if(id===actor.userId && (input.accountStatus==='SUSPENDED'||(input.role&&input.role!=='SUPER_ADMIN'))) throw forbiddenAdmin()
     const user=await prisma.$transaction(async tx=>{
       // Lock also protects against concurrent disable/demotion of two Super Admins.
       const current=await preserveLastSuperAdmin(tx,id,input.role,input.accountStatus)
-      if(id===actor.userId && (input.accountStatus==='SUSPENDED'||(input.role&&input.role!=='SUPER_ADMIN'))) throw forbiddenAdmin()
       const effectiveRole=input.role ?? current.role
       const effectiveStatus=input.accountStatus ?? current.accountStatus
       const changed=await tx.user.update({where:{id},data:{role:effectiveRole,accountStatus:effectiveStatus},select:userFields})

@@ -1,0 +1,21 @@
+{
+  "version": 42,
+  "screenId": "layout-test",
+  "timezone": "Asia/Kolkata",
+  "items": [],
+  "layout": {
+    "type": "FOUR_ZONE",
+    "contractVersion": 3,
+    "primaryWidthPercent": 80,
+    "adHeightPercent": 85,
+    "qrHeightPercent": 50,
+    "sponsoredHeightPercent": 15
+  },
+  "layoutDelivery": {
+    "assignmentId": "11111111-1111-4111-8111-111111111111",
+    "revisionId": "22222222-2222-4222-8222-222222222222",
+    "revision": 1,
+    "contractHash": "f812895a8ebd1df778274832b14875d51fe8a5f6791ca8fc93766c3bf4eab4a3",
+    "contractJson": "{\"contractVersion\":1,\"mode\":\"STANDARD\",\"preset\":\"OORO_STANDARD_V3\",\"profileId\":\"OORO_AUTO_LITE\",\"target\":{\"height\":720,\"width\":1280},\"zones\":[{\"contentBinding\":{\"kind\":\"NONE\"},\"fit\":\"FIT\",\"geometry\":{\"height\":0.85,\"width\":0.8,\"x\":0,\"y\":0},\"id\":\"standard-1\",\"label\":\"MAIN AD\",\"schemaVersion\":1,\"type\":\"MAIN_AD\",\"visible\":true,\"zIndex\":0},{\"contentBinding\":{\"kind\":\"NONE\"},\"fit\":\"FIT\",\"geometry\":{\"height\":0.15,\"width\":0.8,\"x\":0,\"y\":0.85},\"id\":\"standard-2\",\"label\":\"SPONSORED AD\",\"schemaVersion\":1,\"type\":\"SPONSORED_AD\",\"visible\":true,\"zIndex\":1},{\"contentBinding\":{\"kind\":\"NONE\"},\"fit\":\"FIT\",\"geometry\":{\"height\":0.5,\"width\":0.2,\"x\":0.8,\"y\":0},\"id\":\"standard-3\",\"label\":\"QR OFFER\",\"schemaVersion\":1,\"type\":\"QR_OFFER\",\"visible\":true,\"zIndex\":2},{\"contentBinding\":{\"kind\":\"NONE\"},\"fit\":\"FIT\",\"geometry\":{\"height\":0.5,\"width\":0.2,\"x\":0.8,\"y\":0.5},\"id\":\"standard-4\",\"label\":\"NAVIGATION MAP\",\"schemaVersion\":1,\"type\":\"NAVIGATION_MAP\",\"visible\":true,\"zIndex\":3}]}"
+  }
+}

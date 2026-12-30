@@ -86,7 +86,7 @@ test(
           pairingCodes: { create: { codeHash: hashSecret(pairingCode), codeLast4: pairingCode.slice(-4), expiresAt: new Date(Date.now()+60000) } },
           supportsDeliveryQuota: true,
           zoneConfig: { create: { layoutContractVersion: 1, layoutType: 'FULLSCREEN_AD' } },
-          tags: ['radius-v1', 'dim-floor-40'],
+          tags: ['radius-v1', 'dim-floor-40', 'dim-max-85'],
           lastHeartbeatAt: new Date(),
           vehicleId: vehicle.id,
         },
@@ -118,6 +118,18 @@ test(
     }
     const { device, pair, shift } = await enroll(first)
     const at = () => new Date().toISOString()
+    const standardProof = {
+      eventId: randomUUID(), startedAt: new Date(Date.now() - 2000).toISOString(), endedAt: at(),
+      expectedDuration: 6, actualDuration: 2, playbackCompleted: false, manifestVersion: 47,
+    }
+    const ingest = '/api/device/proof-of-play'
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const receipt = await call(device, ingest, { events: [standardProof] })
+      assert.deepEqual(receipt.acceptedEventIds, [standardProof.eventId])
+    }
+    await call(device, ingest, { events: [{ ...standardProof, manifestVersion: 48 }] }, 409)
+    await call(device, ingest, { events: [{ ...standardProof, startedAt: new Date(0).toISOString() }] }, 409)
+    assert.equal(await db.proofOfPlay.count({ where: { proofId: standardProof.eventId } }), 1)
     const adminGrant = '/api/admin/v1/location-grants'
     const permission = {
       action: 'ISSUE',
@@ -181,6 +193,15 @@ test(
         grantedAt: new Date(),
       })),
     })
+    const schedule = { displayId: pair.displayId, requestId: randomUUID(), day: 75, night: 45, start: 360, end: 1080 }
+    const brightness = '/api/admin/v1/brightness'
+    await call(ops, brightness, { ...schedule, night: 39 }, 409)
+    await call(ops, brightness, { ...schedule, day: 86 }, 409)
+    await call(ops, brightness, { ...schedule, end: 360 }, 409)
+    const queued = await call(ops, brightness, schedule)
+    assert.equal(queued.status, 'QUEUED')
+    assert.equal((await call(ops, brightness, schedule)).id, queued.id)
+    await call(ops, brightness, { ...schedule, day: 65 }, 409)
     const dimCommand = await call(first.token, '/api/v1/driver/dim', {
       shiftId: shift.id,
     })

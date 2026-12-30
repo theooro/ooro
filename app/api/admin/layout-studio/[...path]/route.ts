@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { AdminAuthError, proxyAdminRequest } from '@/lib/auth/backend-session'
 
-const allowed = /^(content|[0-9a-f-]{36})(\/(draft|validate|publish|assign|rollback|archive))?$/i
+const allowed = /^(content|[0-9a-f-]{36})(\/(draft|validate|publish|assign|assignments|rollback|archive))?$/i
 async function handle(request: Request, context: { params: Promise<{ path: string[] }> }) {
   const path = (await context.params).path.join('/')
   if (!allowed.test(path)) return NextResponse.json({ error: { message: 'Not found' } }, { status: 404 })

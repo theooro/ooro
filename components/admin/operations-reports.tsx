@@ -25,19 +25,29 @@ export function OperationsOverview({canViewFleet=true,canViewCampaigns=true,canS
  const attention=fleetOffline+fleetErrors+(data?.manifestFailures??0)+(data?.pendingCreatives??0);
  const metrics=[
   {label:'Fleet online',value:data?`${fleetOnline}/${fleetTotal}`:'—',detail:fleetTotal?`${Math.round((fleetOnline/fleetTotal)*100)}% reachable · ${fleetOffline} offline or stale`:'No paired screens in the active fleet'},
-  {label:'Currently playing · proof verified',value:data?fleetPlaying:'—',detail:'Fresh online device report and matching acknowledged proof required.'},
-  {label:'Campaigns in ACTIVE state',value:data?.activeCampaigns??'—',detail:`${data?.legacyScheduledCampaigns??0} legacy SCHEDULED · campaign state does not confirm playback`},
+  {label:'Verified playing',value:data?fleetPlaying:'—',detail:'Recent heartbeat and matching proof'},
+  {label:'Active campaigns',value:data?.activeCampaigns??'—',detail:`${data?.legacyScheduledCampaigns??0} legacy scheduled`},
   {label:'Verified plays today',value:data?.playsToday??'—',detail:'Device-reported · IST'},
-  {label:'Needs attention',value:attention,detail:attention?'Review exceptions below':'Network looks clear'},
+  {label:'Needs attention',value:attention,detail:attention?'Review exceptions below':'No open alerts'},
  ];
  const actions=(canViewCampaigns||canSchedule)&&<div className="flex flex-wrap gap-2">{canViewCampaigns&&<Link href="/admin/creatives" className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-neutral-300 bg-white px-4 py-2.5 text-sm font-medium hover:border-neutral-500"><Upload size={15}/>Creative library</Link>}</div>;
- if(error)return <div className="space-y-7"><PageHeader title="Network command center" description="See what the fleet is playing now, verify delivery, and move directly into the next operational action." action={actions}/>{canViewFleet&&<AdminSubnav/>}<div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-6 py-12 text-center text-red-950"><CircleAlert className="mx-auto text-red-700" size={30}/><h2 className="mt-4 text-lg font-semibold">Live operations data is unavailable</h2><p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-red-800">{error}</p><button type="button" className="mt-6 inline-flex min-h-11 items-center gap-2 rounded-xl bg-red-950 px-4 py-3 text-sm font-medium text-white" onClick={()=>void load()}><RefreshCw size={14}/>Retry dashboard</button></div></div>;
+ if(error)return <div className="space-y-7"><PageHeader title="Operations overview" description="Track screen availability, verified playback and reviews that need attention." action={actions}/>{canViewFleet&&<AdminSubnav/>}<div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-6 py-12 text-center text-red-950"><CircleAlert className="mx-auto text-red-700" size={30}/><h2 className="mt-4 text-lg font-semibold">Live operations data is unavailable</h2><p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-red-800">{error}</p><button type="button" className="mt-6 inline-flex min-h-11 items-center gap-2 rounded-xl bg-red-950 px-4 py-3 text-sm font-medium text-white" onClick={()=>void load()}><RefreshCw size={14}/>Retry dashboard</button></div></div>;
  return <div className="space-y-7">
-  <PageHeader title="Network command center" description="See what the fleet is playing now, verify delivery, and move directly into the next operational action." action={actions}/>
+  <PageHeader title="Operations overview" description="Track screen availability, verified playback and reviews that need attention." action={actions}/>
   {canViewFleet&&<AdminSubnav/>}
-  <section className="overflow-hidden rounded-2xl bg-[#0d0f0c] text-white shadow-[0_22px_60px_rgba(0,0,0,.18)]">
-   <div className="flex flex-col gap-4 border-b border-white/10 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-7"><div><div className="flex items-center gap-2 text-sm font-medium"><span className="relative flex h-2.5 w-2.5"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#dfff00] opacity-40"/><span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#dfff00]"/></span>OORO live network</div><p className="mt-1 text-xs text-neutral-400">Latest authenticated screen reports</p></div><button type="button" onClick={()=>void load()} disabled={loading} className="inline-flex min-h-11 items-center gap-2 self-start rounded-xl px-3 text-xs text-neutral-300 hover:bg-white/10 disabled:opacity-60 sm:self-auto"><RefreshCw size={13} className={loading?'animate-spin':''}/>{loading?'Refreshing…':'Refresh live data'}</button></div>
-   <div className="grid divide-y divide-white/10 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4">{metrics.map(metric=><div key={metric.label} className="px-5 py-5 sm:px-7"><p className="text-xs text-neutral-300">{metric.label}</p><p className="mt-2 text-3xl font-semibold tracking-[-.03em] text-white tabular-nums">{loading?'…':metric.value}</p><p className="mt-1 text-xs text-neutral-300">{metric.detail}</p></div>)}</div>
+  <section className="overflow-hidden rounded-2xl bg-[#0d0f0c] text-white shadow-sm">
+   <div className="flex items-center justify-between gap-3 bg-[#15211d] px-5 py-3 text-white">
+    <h2 className="text-sm font-semibold">Network snapshot</h2>
+    <button type="button" onClick={()=>void load()} disabled={loading} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-white/20 px-3 text-xs hover:bg-white/10">
+      <RefreshCw size={14} className={loading?'animate-spin':''}/>{loading?'Refreshing…':'Refresh'}
+    </button>
+   </div>
+   <div className="fleet-metrics border-t border-white/10">{metrics.map(metric =>
+    <div key={metric.label} data-warning={metric.label==='Needs attention' && attention>0}>
+      <p className="text-xs font-medium text-neutral-200">{metric.label}</p>
+      <strong className="my-2 block text-3xl font-semibold tracking-tight tabular-nums">{data?metric.value:'—'}</strong>
+      <p className="text-xs leading-5 text-neutral-300">{data?metric.detail:'Waiting for data'}</p>
+    </div>)}</div>
   </section>
   {canViewFleet?<div className="grid gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(320px,.75fr)]">
    <section className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">

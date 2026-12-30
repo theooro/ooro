@@ -493,12 +493,12 @@ html[data-theme=light]{--sheet:#fff;--type:#171914;--card:#fafaf6}
 html[data-theme=sketch]{--sheet:#f8f6ef;--type:#171914;--card:#fffef9;--depth:3px 4px #302b1930;--corner:5px;--grain:radial-gradient(#524a3821 .8px,transparent 1px) 0 0/14px 14px}
 html[data-theme=creative]{--sheet:#101414;--type:#fafcf4;--card:#202726;--depth:inset 0 1px #ffffff40,0 14px 36px #0006;--grain:radial-gradient(ellipse at 80% 20%,#b0d49912,transparent 60%)}
 html[data-theme=dark]{--sheet:#090a0b;--type:#f5f5ef;--card:#191b1e}
-html[data-theme] :is(.public-site,.calm-site,.orbit-site,.ooro-app-shell,.ooro-admin){
+html[data-theme] :is(.public-site,.calm-site,.orbit-site,.ooro-app-shell:not(.ooro-admin)){
  --admin-bg:var(--sheet);--admin-surface:var(--card);--admin-text:var(--type);--admin-muted:color-mix(in srgb,var(--type) 78%,var(--sheet));--admin-border:color-mix(in srgb,var(--type) 26%,var(--sheet));
  --orbit-text:var(--type);--orbit-muted:var(--admin-muted);--orbit-line:var(--admin-border);
  background:var(--grain,none),var(--sheet);color:var(--type)
 }
-html[data-theme] :is(.container-ooro,.ooro-app-shell,.public-site) :is(article,.rounded-3xl,.rounded-2xl):not(button,img,input){border-radius:var(--corner,16px);box-shadow:var(--depth);border-color:var(--admin-border)}
+html[data-theme] :is(.container-ooro,.ooro-app-shell:not(.ooro-admin),.public-site) :is(article,.rounded-3xl,.rounded-2xl):not(button,img,input){border-radius:var(--corner,16px);box-shadow:var(--depth);border-color:var(--admin-border)}
 html[data-theme] :is(button,a,input,summary,select):focus-visible{outline:3px solid currentColor;outline-offset:3px;box-shadow:0 0 0 3px #84a016}
 html[data-theme] button:active:not(:disabled){translate:0 1px}
 html[data-theme] button:disabled{cursor:not-allowed}

@@ -51,12 +51,13 @@ class ProofSyncPolicyTest {
     @Test fun proofPayloadMatchesServerIdentityAttributionAndTimestampContract() {
         val started = Instant.parse("2026-11-14T04:00:00Z")
         val event = ProofOfPlay(
-            eventId = "stable-proof-id", screenId = "screen-id", deviceId = "device-id",
+            manifestVersion = 87L, eventId = "stable-proof-id", screenId = "screen-id", deviceId = "device-id",
             campaignId = "campaign-id", creativeId = "creative-id", scheduleItemId = "manifest-item-id",
             startedAt = started, endedAt = started.plusSeconds(12), expectedDurationMs = 15_900,
             actualPlayedMs = 12_400, success = true, appVersion = "0.1.0", assetId = "asset-id", slot = "V3_SPONSOR",
         )
         val payload = proofEventPayload(event)
+        assertEquals(87L, payload.getLong("manifestVersion"))
         assertEquals(event.eventId, payload.getString("eventId"))
         assertEquals(event.eventId, payload.getString("proofId"))
         assertEquals(event.screenId, payload.getString("screenId"))
