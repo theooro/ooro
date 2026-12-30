@@ -31,6 +31,25 @@ class ApkInstallerPolicyTest {
         assertRejected("APK_CERTIFICATE_MISMATCH") { validateReleaseArtifact(release, release.packageName, 12, release.sha256, "c".repeat(64), 29, release.sizeBytes) }
     }
 
+    @Test fun releaseMetadataIsValidatedBeforeDownloadAndArchiveMustMatchApprovedRecord() {
+        validateReleaseMetadata(release, deviceSdk = 29, installedVersionCode = 11)
+        val archive = ApkArchiveMetadata(release.packageName, release.versionCode, release.versionName, release.minSdk, release.targetSdk, release.certificateSha256)
+        validateReleaseMetadata(release, archive, deviceSdk = 29, installedVersionCode = 11)
+
+        assertRejected("RELEASE_PACKAGE_INVALID") { validateReleaseMetadata(release.copy(packageName = "not a package"), 29) }
+        assertRejected("RELEASE_VERSION_INVALID") { validateReleaseMetadata(release.copy(versionCode = 0), 29) }
+        assertRejected("RELEASE_VERSION_INVALID") { validateReleaseMetadata(release.copy(versionName = " "), 29) }
+        assertRejected("RELEASE_SDK_METADATA_INVALID") { validateReleaseMetadata(release.copy(targetSdk = 25), 29) }
+        assertRejected("RELEASE_SHA256_INVALID") { validateReleaseMetadata(release.copy(sha256 = "invalid"), 29) }
+        assertRejected("RELEASE_CERTIFICATE_INVALID") { validateReleaseMetadata(release.copy(certificateSha256 = "invalid"), 29) }
+        assertRejected("RELEASE_SIZE_INVALID") { validateReleaseMetadata(release.copy(sizeBytes = 0), 29) }
+        assertRejected("APK_MIN_SDK_UNSUPPORTED") { validateReleaseMetadata(release, 25) }
+        assertRejected("APK_DOWNGRADE_BLOCKED") { validateReleaseMetadata(release, 29, installedVersionCode = 13) }
+        assertRejected("APK_VERSION_NAME_MISMATCH") { validateReleaseMetadata(release, archive.copy(versionName = "other"), 29) }
+        assertRejected("APK_SDK_METADATA_MISMATCH") { validateReleaseMetadata(release, archive.copy(targetSdk = 34), 29) }
+        assertRejected("APK_CERTIFICATE_MISMATCH") { validateReleaseMetadata(release, archive.copy(certificateSha256 = "c".repeat(64)), 29) }
+    }
+
     private fun assertRejected(expected: String, block: () -> Unit) {
         try { block(); fail("Expected $expected") } catch (error: IllegalStateException) { assertEquals(expected, error.message) }
     }
