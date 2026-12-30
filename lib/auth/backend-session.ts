@@ -6,10 +6,10 @@ import { SESSION_COOKIE } from "@/lib/auth/session";
 import { canAdmin, type AdminPermission } from "@/apps/api/src/domain/admin-auth";
 
 type TokenSet = { accessToken: string; refreshToken: string };
-type BackendAuth = { userId: string; role: string; driverId?: string; isOwner?: boolean };
+type BackendAuth = { userId: string; role: string; driverId?: string; isOwner?: boolean; mfaFresh?: boolean };
 
 export class AdminAuthError extends Error {
-  constructor(public readonly code: "ADMIN_AUTH_REQUIRED" | "ADMIN_ACCESS_DENIED" | "SESSION_EXPIRED" | "ADMIN_BACKEND_UNAVAILABLE", public readonly status: 401 | 403 | 502) { super(code); }
+  constructor(public readonly code: "ADMIN_AUTH_REQUIRED" | "ADMIN_ACCESS_DENIED" | "SESSION_EXPIRED" | "ADMIN_BACKEND_UNAVAILABLE" | "MFA_REAUTH_REQUIRED", public readonly status: 401 | 403 | 502) { super(code); }
 }
 
 const sessionKey = () => {
@@ -101,7 +101,7 @@ export async function getAuthenticatedAdmin({ refreshSession = true } = {}) {
     current = await refresh(current); auth = await backendAuth("/api/auth/session", current.accessToken);
   }
   if (!["ADMIN", "SUPER_ADMIN", "OPERATIONS", "SUPPORT", "FINANCE"].includes(auth.role)) throw new AdminAuthError("ADMIN_ACCESS_DENIED", 403);
-  return { accessToken: current.accessToken, role: auth.role, userId: auth.userId, isOwner: auth.isOwner === true };
+  return { accessToken: current.accessToken, role: auth.role, userId: auth.userId, isOwner: auth.isOwner === true, mfaFresh: auth.mfaFresh === true };
 }
 
 export async function getAuthenticatedHiringHr({ refreshSession = true } = {}) {
@@ -121,9 +121,10 @@ export async function getAuthenticatedHiringHr({ refreshSession = true } = {}) {
   return { accessToken: current.accessToken, role: auth.role, userId: auth.userId };
 }
 
-export async function requireAdminPermission(permission: AdminPermission, options?: { refreshSession?: boolean }) {
+export async function requireAdminPermission(permission: AdminPermission, options?: { refreshSession?: boolean; freshMfa?: boolean }) {
   const admin = await getAuthenticatedAdmin(options);
   if (!canAdmin(admin.role, permission)) throw new AdminAuthError("ADMIN_ACCESS_DENIED", 403);
+  if (options?.freshMfa && !admin.mfaFresh) throw new AdminAuthError("MFA_REAUTH_REQUIRED", 403);
   return admin;
 }
 

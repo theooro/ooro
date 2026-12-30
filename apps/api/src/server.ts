@@ -876,7 +876,13 @@ app.post('/api/auth/logout', async (request, reply) => {
   await prisma.session.updateMany({ where: { refreshTokenHash: hashSecret(refreshToken) }, data: { revokedAt: new Date() } })
   return ok(request, { loggedOut: true }, reply)
 })
-app.get('/api/auth/session', async (request, reply) => { const auth = await requireAuth(request); return ok(request, { ...auth, isOwner: isPrimaryOwner(auth.userId) && auth.role === 'SUPER_ADMIN' }, reply) })
+app.get('/api/auth/session', async (request, reply) => {
+  const auth = await requireAuth(request)
+  const session = auth.sessionId ? await prisma.session.findUnique({ where: { id: auth.sessionId }, select: { mfaVerifiedAt: true } }) : null
+  const factorTime = session?.mfaVerifiedAt?.getTime()
+  const mfaFresh = factorTime !== undefined && factorTime <= Date.now() && Date.now() - factorTime <= mfaFreshMillis
+  return ok(request, { ...auth, isOwner: isPrimaryOwner(auth.userId) && auth.role === 'SUPER_ADMIN', mfaFresh }, reply)
+})
 app.get('/api/auth/hr/session', async (request, reply) => { const auth = await requireHiringHr(request); return ok(request, auth, reply) })
 
 app.get('/api/drivers/me', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); return ok(request, asJson(driver), reply) })

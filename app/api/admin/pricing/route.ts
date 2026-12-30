@@ -6,7 +6,7 @@ const fail = (e: unknown, message: string) => NextResponse.json({ error: { code:
 export async function GET() { try { await requireAdminPermission("admin:write"); const [plans, overrides] = await Promise.all([webPrisma.pricingPlan.findMany({ where: { active: true }, orderBy: [{ customerType: "asc" }, { commitmentMonths: "asc" }] }), webPrisma.organizationPricingOverride.findMany({ include: { organization: true, pricingPlan: true }, orderBy: { effectiveFrom: "desc" } })]); return NextResponse.json({ data: { plans, overrides } }); } catch (e) { return fail(e, "Unable to load pricing"); } }
 export async function POST(request: Request) {
   try {
-    const actor = await requireAdminPermission("admin:write");
+    const actor = await requireAdminPermission("admin:write", { freshMfa: true });
     const body = await request.json() as { organizationId?: string; pricingPlanId?: string; customRate?: number; effectiveFrom?: string; effectiveUntil?: string };
     const effectiveFrom = body.effectiveFrom ? new Date(body.effectiveFrom) : new Date();
     const effectiveUntil = body.effectiveUntil ? new Date(body.effectiveUntil) : null;
