@@ -11,6 +11,7 @@ test("location validation rejects impossible, non-finite, inaccurate and stale p
   assert.equal(validDisplayLocation({ ...point, longitude: Number.POSITIVE_INFINITY }, now), false)
   assert.equal(validDisplayLocation({ ...point, accuracyMeters: -1 }, now), false)
   assert.equal(validDisplayLocation({ ...point, occurredAt: new Date(now.getTime() - 11 * 60_000) }, now), false)
+  assert.equal(validDisplayLocation({ ...point, occurredAt: new Date(now.getTime() + 1) }, now), false)
 })
 
 test("location history ignores near-duplicate stationary points and records movement or elapsed stationary time", () => {

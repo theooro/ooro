@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { WEB_SESSION_COOKIE } from "@/lib/auth/session";
-import { testUsers } from "@/lib/auth/test-users";
 import { webPrisma } from "@/lib/web-prisma";
 import { normalizeIndianPhone } from "@/apps/api/src/domain/phone";
 import { isPublicAccountType } from "@/apps/api/src/domain/web-account";
@@ -45,16 +44,7 @@ export async function POST(request: Request) {
     let account;
     try { account = await webPrisma.webAccount.findUnique({ where: { email } }); }
     catch (error) { return unavailableResponse("webAccount.findUnique", error); }
-    const validPersisted = Boolean(account && verifyPassword(password, account.passwordHash));
-    const validDevelopmentTest = process.env.NODE_ENV !== "production" && testUsers.some(user => user.email === email && user.password === password);
-    if (!validPersisted && !validDevelopmentTest) return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
-    if (!account && validDevelopmentTest) {
-      const testUser = testUsers.find(user => user.email === email);
-      if (testUser) {
-        try { account = await webPrisma.webAccount.upsert({ where: { email }, create: { email, passwordHash: hashPassword(password), name: testUser.name, accountType: testUser.role }, update: {} }); }
-        catch (error) { return unavailableResponse("webAccount.upsert", error); }
-      }
-    }
+    if (!account || !verifyPassword(password, account.passwordHash)) return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
     resolvedAccount = account;
   }
   const token = randomBytes(32).toString("hex");

@@ -94,7 +94,7 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
       </div>
       <div className="studio-view-dock" aria-label="Camera views"><button aria-label="Overview" aria-pressed={view === "overview"} onClick={() => setView("overview")}>Overview</button>{placements.map(key => <button key={key} aria-label={placementLabels[key]} aria-pressed={view === key} onClick={() => select(key)}>{placementLabels[key]}</button>)}</div>
       </div>
-      <p className="studio-stage-note">Drag to orbit. Use the view buttons to inspect each placement. Scroll passes through normally. Models show configuration geometry; vehicle specifications, permissions and availability require confirmation. <a href="/models/CREDITS.md">3D model credits</a>.</p>
+      <p className="studio-stage-note">Simulation only — this preview does not publish or schedule a campaign. Drag to orbit. Use the view buttons to inspect each placement. Scroll passes through normally. Models show configuration geometry; vehicle specifications, permissions and availability require confirmation. <a href="/models/CREDITS.md">3D model credits</a>.</p>
       <div className="studio-export"><label><input type="checkbox" checked={transparent} onChange={e => setTransparent(e.target.checked)} /> Transparent PNG</label><button onClick={() => download(new Blob([configurationBrief(vehicle, color, finish, zones, lighting)], { type: "text/plain" }), "ooro-configuration-brief.txt")}>Download brief</button></div>
       <p className="studio-notice" role="status">{notice}</p>
     </div>

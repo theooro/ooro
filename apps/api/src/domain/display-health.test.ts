@@ -19,6 +19,7 @@ test("fleet connectivity threshold boundaries are explicit and deterministic", (
   assert.equal(getDisplayConnectivity(new Date(now - 300_000), reference), "STALE")
   assert.equal(getDisplayConnectivity(new Date(now - 300_001), reference), "OFFLINE")
   assert.equal(getDisplayConnectivity(new Date("invalid"), reference), "NEVER_CONNECTED")
+  assert.equal(getDisplayConnectivity(new Date(now + 1), reference), "NEVER_CONNECTED")
 })
 
 test("current playback requires a fresh device report and an acknowledged proof for that exact creative session", () => {

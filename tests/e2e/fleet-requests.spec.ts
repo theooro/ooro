@@ -1,0 +1,25 @@
+import { test, expect } from "@playwright/test";
+import { PrismaClient } from "@prisma/client";
+import { createHash, randomUUID } from "node:crypto";
+const enabled = process.env.OORO_FLEET_REQUEST_TESTS === "true" && /@127\.0\.0\.1:55444\/ooro_request_test(?:\?|$)/.test(process.env.DATABASE_URL ?? "");
+test.skip(!enabled, "Requires the disposable fleet request database");
+for (const width of [390, 1440]) test(`fleet requests are usable at ${width}px`, async ({ page, context }) => {
+ const db = new PrismaClient(); const suffix = randomUUID(), token = randomUUID(), email = `ui-${suffix}@example.invalid`;
+ const account = await db.webAccount.create({ data: { email, name: "Synthetic owner", passwordHash: "unused", accountType: "NETWORK", onboardingData: { role: "FLEET_OPERATOR" } } });
+ await db.organization.create({ data: { name: "Synthetic fleet", type: "NETWORK", verificationStatus: "VERIFIED", members: { create: { userId: account.id, role: "OWNER" } } } });
+ await db.webSession.create({ data: { ownerEmail: email, tokenHash: createHash("sha256").update(token).digest("hex"), expiresAt: new Date(Date.now() + 300_000) } });
+ await context.addCookies([{ name: "ooro_web_session", value: token, url: "http://127.0.0.1:3147" }]);
+ await page.setViewportSize({ width, height: 844 });
+ await page.route("**/*", route => { const url = new URL(route.request().url()); return ["127.0.0.1", "localhost"].includes(url.hostname) ? route.continue() : route.abort(); });
+ await page.goto("/network/fleet");
+ await expect(page.getByRole("heading", { name: "Fleet overview" })).toBeVisible();
+ await expect(page.getByText("No requests submitted yet.")).toBeVisible();
+ await page.getByLabel("Subject").fill(`Synthetic ${suffix}`);
+ await page.getByLabel("Details").fill("Please review this synthetic request.");
+ await page.getByRole("button", { name: "Submit request" }).focus();
+ await page.keyboard.press("Enter");
+ await expect(page.getByText(`Synthetic ${suffix}`)).toBeVisible();
+ await expect(page.getByText(/SUBMITTED/).first()).toBeVisible();
+ expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+ await db.$disconnect();
+});

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { validateCampaignContinuation } from "@/apps/api/src/domain/campaign-transition";
 import { webPrisma } from "@/lib/web-prisma";
-import { webOwnerEmail } from "@/lib/web-owner";
+import { webContext, webOwnerEmail } from "@/lib/web-owner";
+import { MIN_SELF_SERVE_BUDGET_RUPEES } from "@/lib/campaign-policy";
 
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   const ownerEmail = await webOwnerEmail();
@@ -13,6 +14,12 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     if (campaign.status === "SCHEDULED") return NextResponse.json({ error: { code: "LEGACY_SCHEDULE_REVIEW_REQUIRED", message: "This legacy scheduled campaign was not converted. An administrator must review its approval, funding, assignment, and quota before changing state." } }, { status: 409 });
     if (campaign.status === "ACTIVE") return NextResponse.json({ error: { code: "ADMIN_STATE_REQUIRED", message: "Campaign delivery is controlled by OORO approval and campaign state." } }, { status: 409 });
     const metadata = campaign.metadata && typeof campaign.metadata === "object" && !Array.isArray(campaign.metadata) ? campaign.metadata as Record<string, unknown> : {};
+    const context = await webContext();
+    if (!context?.organization || context.organization.type === "CONSUMER") {
+      const settings = await webPrisma.forecastSetting.findUnique({ where: { key: "DEFAULT" } });
+      const minimum = settings?.minimumSelfServeBudget ?? MIN_SELF_SERVE_BUDGET_RUPEES;
+      if (typeof metadata.budget !== "number" || !Number.isFinite(metadata.budget) || metadata.budget < minimum) return NextResponse.json({ error: { code: "MINIMUM_BUDGET", message: `Minimum OORO campaign budget is ₹${minimum}.` } }, { status: 422 });
+    }
     const validationError = validateCampaignContinuation({ status: campaign.status, hasCreative: Boolean(campaign.creatives[0]?.asset), activeDisplayCount: campaign.assignments.length, budget: metadata.budget });
     if (validationError) return NextResponse.json({ error: { message: validationError } }, { status: 422 });
     const updated = await webPrisma.campaign.update({ where: { id: campaign.id }, data: { status: "READY" } });

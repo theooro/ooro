@@ -393,6 +393,7 @@ model Vehicle {
   status             String          @default("PENDING")
   driver             Driver          @relation(fields: [driverId], references: [id])
   displays           Display[]
+  fleetMembership    FleetVehicle?
   rides              Ride[]
   candidates         RideCandidate[]
   createdAt          DateTime        @default(now())
@@ -1694,6 +1695,8 @@ model Organization {
   createdAt            DateTime                      @default(now())
   updatedAt            DateTime                      @updatedAt
   members              OrganizationMember[]
+  fleetVehicles        FleetVehicle[]
+  fleetRequests        FleetRequest[]
   verificationRequests VerificationRequest[]
   pricingOverrides     OrganizationPricingOverride[]
   agencyProfile        AgencyProfile?
@@ -1713,6 +1716,50 @@ model OrganizationMember {
 
   @@unique([organizationId, userId])
   @@index([userId])
+}
+
+// Fleet ownership is assigned explicitly by an authorized operator; an inquiry
+// or a network onboarding application never establishes a vehicle association.
+model FleetVehicle {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  vehicleId      String       @unique @db.Uuid
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  vehicle        Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId])
+}
+
+model FleetRequest {
+  id             String                @id @default(uuid()) @db.Uuid
+  organizationId String                @db.Uuid
+  submittedById  String                @db.Uuid
+  kind           String
+  subject        String
+  subjectKey     String
+  description    String
+  status         String                @default("SUBMITTED")
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  organization   Organization          @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  history        FleetRequestHistory[]
+
+  @@index([organizationId, createdAt])
+  @@index([status, createdAt])
+}
+
+model FleetRequestHistory {
+  id          String       @id @default(uuid()) @db.Uuid
+  requestId   String       @db.Uuid
+  fromStatus  String?
+  toStatus    String
+  actorId     String       @db.Uuid
+  actorRole   String
+  createdAt   DateTime     @default(now())
+  request     FleetRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+
+  @@index([requestId, createdAt])
 }
 
 model VerificationRequest {
@@ -2001,4 +2048,35 @@ model PartnerCampaignSubmission {
   @@unique([campaignId])
   @@unique([partnerId, environment, idempotencyKey])
   @@index([partnerId, environment, status, createdAt])
+}
+
+// Hiring records use private object keys only. No automatic retention runs until
+// an explicit, reviewed operator policy is implemented and enabled.
+model HiringJob {
+  id             String              @id @default(uuid()) @db.Uuid
+  slug           String              @unique
+  title          String
+  description    String
+  requirements   String
+  location       String
+  employmentType String
+  status         String              @default("DRAFT")
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  applications   HiringApplication[]
+  @@index([status, createdAt])
+}
+
+model HiringApplication {
+  id             String    @id @default(uuid()) @db.Uuid
+  jobId          String    @db.Uuid
+  applicantName  String
+  email          String
+  coverNote      String?
+  resumeKey      String    @unique
+  resumeSha256   String
+  resumeSize     Int
+  createdAt      DateTime  @default(now())
+  job            HiringJob @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  @@index([jobId, createdAt])
 }

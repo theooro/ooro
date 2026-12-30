@@ -6,6 +6,7 @@ import { advertiserCampaignScope } from "@/lib/advertiser-campaign-scope";
 import { hasRemovedCampaignTiming } from "@/lib/campaign-draft-validation";
 import { withoutCampaignDeliveryDates } from "@/lib/campaign-delivery-presentation";
 import { campaignDateInTimezone, campaignDateWindow, DEFAULT_CAMPAIGN_TIMEZONE } from "@/apps/api/src/domain/campaign-date-window";
+import { MIN_SELF_SERVE_BUDGET_RUPEES } from "@/lib/campaign-policy";
 
 type CampaignPatch = { name?: string; description?: string; goal?: string; audience?: string; city?: string; area?: string; media?: string; budget?: number; currency?: string; metadata?: Record<string, unknown>; status?: "DRAFT"; campaignCenterLat?: number | null; campaignCenterLng?: number | null; radiusKm?: number | null; forecastSnapshot?: Record<string, unknown>; forecastGeneratedAt?: string; forecastExpiresAt?: string; forecastVersion?: string; deliveryTier?: "STANDARD" | "PREMIUM_PLUS"; startDate?: string; endDate?: string };
 
@@ -34,9 +35,19 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const existing = await webPrisma.campaign.findUnique({ where: { id } });
     if (!existing) return NextResponse.json({ error: { message: "Campaign not found" } }, { status: 404 });
     if (existing.userId !== context?.account.id && existing.ownerEmail !== email) return NextResponse.json({ error: { message: "You do not have access to this campaign" } }, { status: 403 });
+    if (input?.budget !== undefined) {
+      if (typeof input.budget !== "number" || !Number.isFinite(input.budget) || input.budget <= 0) return NextResponse.json({ error: { message: "Budget must be greater than zero." } }, { status: 422 });
+      if (!context?.organization || context.organization.type === "CONSUMER") {
+        const settings = await webPrisma.forecastSetting.findUnique({ where: { key: "DEFAULT" } });
+        const minimum = settings?.minimumSelfServeBudget ?? MIN_SELF_SERVE_BUDGET_RUPEES;
+        if (input.budget < minimum) return NextResponse.json({ error: { code: "MINIMUM_BUDGET", message: `Minimum OORO campaign budget is ₹${minimum}.` } }, { status: 422 });
+      }
+    }
     const target = input?.metadata?.target;
     const citywide = Boolean(target && typeof target === "object" && (target as Record<string, unknown>).mode === "CITYWIDE");
     const existingMetadata = existing.metadata as Record<string, unknown> | null;
+    const requestedMetadata = { ...input?.metadata };
+    delete requestedMetadata.budget;
     const existingStartDate = existing.startsAt ? campaignDateInTimezone(existing.startsAt, DEFAULT_CAMPAIGN_TIMEZONE) : undefined;
     const existingEndDate = existing.endsAt ? campaignDateInTimezone(new Date(existing.endsAt.getTime() - 1), DEFAULT_CAMPAIGN_TIMEZONE) : undefined;
     const startDate = input?.startDate ?? existingStartDate;
@@ -51,7 +62,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       layout: typeof input?.media === "string" ? input.media : undefined,
       campaignCenterLat: citywide ? null : input?.campaignCenterLat, campaignCenterLng: citywide ? null : input?.campaignCenterLng, radiusKm: citywide ? null : input?.radiusKm,
       forecastSnapshot: citywide ? Prisma.DbNull : input?.forecastSnapshot ? JSON.parse(JSON.stringify(input.forecastSnapshot)) : undefined, forecastGeneratedAt: citywide ? null : input?.forecastGeneratedAt ? new Date(input.forecastGeneratedAt) : undefined, forecastExpiresAt: citywide ? null : input?.forecastExpiresAt ? new Date(input.forecastExpiresAt) : undefined, forecastVersion: citywide ? null : input?.forecastVersion, acceptedForecastVersion: citywide ? null : undefined, acceptedForecastAt: citywide ? null : undefined, deliveryTier: input?.deliveryTier,
-      metadata: input?.metadata ? { ...(existingMetadata ?? {}), ...input.metadata, goal: input.goal, audience: input.audience, city: input.city, area: input.area, media: input.media, ...(citywide ? { budget: null } : input.budget === undefined ? {} : { budget: input.budget }), currency: input.currency } : undefined,
+      metadata: input?.metadata || input?.budget !== undefined ? { ...(existingMetadata ?? {}), ...requestedMetadata, ...(input?.goal !== undefined ? { goal: input.goal } : {}), ...(input?.audience !== undefined ? { audience: input.audience } : {}), ...(input?.city !== undefined ? { city: input.city } : {}), ...(input?.area !== undefined ? { area: input.area } : {}), ...(input?.media !== undefined ? { media: input.media } : {}), ...(citywide ? { budget: null } : input?.budget === undefined ? {} : { budget: input.budget }), ...(input?.currency !== undefined ? { currency: input.currency } : {}) } : undefined,
     } });
     return NextResponse.json({ data: withoutCampaignDeliveryDates(campaign) });
   } catch { return NextResponse.json({ error: { message: "Campaign could not be updated" } }, { status: 503 }); }

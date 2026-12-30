@@ -59,7 +59,8 @@ export async function POST(request: Request) {
       ? await webPrisma.organizationPricingOverride.findFirst({ where: { organizationId: context.organization.id, pricingPlanId: requestedPlan.id, effectiveFrom: { lte: new Date() }, OR: [{ effectiveUntil: null }, { effectiveUntil: { gt: new Date() } }] }, orderBy: { effectiveFrom: "desc" } })
       : null;
     const rate = requestedPlan?.customerType === "SELF_SERVE" ? requestedPlan.impressionRate : (rateOverride?.customRate ?? requestedPlan?.autoDayRate);
-    const metadata = { goal: input!.goal, audience: input!.audience, city: input!.city, area: input!.area, media: input!.media, budget: input!.budget, currency: input!.currency, ...input!.metadata };
+    // Client metadata must not override the budget validated above.
+    const metadata = { ...input!.metadata, goal: input!.goal, audience: input!.audience, city: input!.city, area: input!.area, media: input!.media, budget: input!.budget, currency: input!.currency };
     const campaign = await webPrisma.campaign.create({ data: {
       ownerEmail: email, userId: context?.account.id, name: input!.name!.trim(), description: input!.description?.trim(), status: "DRAFT",
       startsAt: dateWindow?.startsAt, endsAt: dateWindow?.endsAt, timezone: dateWindow?.timezone,

@@ -40,7 +40,8 @@ export function registerOperations(app: FastifyInstance) {
   return reply.send(response(request,{total:screens.length,online:online.length,offline:screens.length-online.length,playing,idle:online.filter(s=>['IDLE','READY'].includes(s.currentPlaybackState??'')).length,errors:screens.filter(s=>['ERROR','FAILED'].includes(s.currentPlaybackState??'')).length,activeCampaigns:active,legacyScheduledCampaigns:legacyScheduled,pendingCampaigns:pending,pendingCreatives:creatives,playsToday:plays,manifestFailures:failedCommands}))
  })
  app.get('/api/admin/audit-log',async(request,reply)=>{
-  await requirePermission(request,'operations:write');const q=z.object({skip:z.coerce.number().int().min(0).max(100000).default(0),entityId:z.string().optional()}).parse(request.query)
-  return reply.send(response(request,await prisma.auditLog.findMany({where:{entityId:q.entityId},select:{id:true,createdAt:true,action:true,entityType:true,entityId:true,actorRole:true},orderBy:{createdAt:'desc'},take:50,skip:q.skip})))
+  await requirePermission(request,'operations:write')
+  const q=z.object({skip:z.coerce.number().int().min(0).max(100000).default(0),entityId:z.string().trim().min(1).max(160).optional(),category:z.string().trim().min(1).max(100).optional(),actorId:z.string().uuid().optional(),from:z.string().datetime({offset:true}).optional(),to:z.string().datetime({offset:true}).optional()}).refine(value=>!value.from||!value.to||new Date(value.from)<=new Date(value.to),{message:'Start must not be after end'}).parse(request.query)
+  return reply.send(response(request,await prisma.auditLog.findMany({where:{entityId:q.entityId,entityType:q.category,actorId:q.actorId,createdAt:{...(q.from?{gte:new Date(q.from)}:{}),...(q.to?{lte:new Date(q.to)}:{})}},select:{id:true,createdAt:true,action:true,entityType:true,entityId:true,actorRole:true},orderBy:[{createdAt:'desc'},{id:'desc'}],take:50,skip:q.skip})))
  })
 }

@@ -8,6 +8,7 @@ const heartbeat: DeviceHeartbeat = { id: "hb", screenId: "screen", deviceId: "de
 describe("device connectivity derivation", () => {
   const now = new Date("2026-08-22T19:00:00.000Z").getTime();
   it("uses the configured online, stale, and offline thresholds", () => { assert.equal(getDeviceConnectivity(heartbeat.timestamp, now), "ONLINE"); assert.equal(getDeviceConnectivity(new Date(now - 91_000).toISOString(), now), "STALE"); assert.equal(getDeviceConnectivity(new Date(now - 301_000).toISOString(), now), "OFFLINE"); });
+  it("does not treat invalid or future timestamps as an online heartbeat", () => { assert.equal(getDeviceConnectivity("invalid", now), "NEVER_CONNECTED"); assert.equal(getDeviceConnectivity(new Date(now + 1000).toISOString(), now), "NEVER_CONNECTED"); });
   it("distinguishes never connected from offline", () => { assert.equal(getDeviceConnectivity(undefined, now), "NEVER_CONNECTED"); });
 });
 

@@ -4,7 +4,9 @@ export const HEALTH_CONFIG = { onlineThresholdSeconds: 90, offlineThresholdSecon
 
 export function getDeviceConnectivity(lastHeartbeat: string | undefined, now = Date.now()): ConnectivityStatus {
   if (!lastHeartbeat) return "NEVER_CONNECTED";
-  const age = Math.max(0, (now - new Date(lastHeartbeat).getTime()) / 1000);
+  const timestamp = new Date(lastHeartbeat).getTime();
+  if (!Number.isFinite(timestamp) || timestamp > now) return "NEVER_CONNECTED";
+  const age = (now - timestamp) / 1000;
   if (age <= HEALTH_CONFIG.onlineThresholdSeconds) return "ONLINE";
   if (age <= HEALTH_CONFIG.offlineThresholdSeconds) return "STALE";
   return "OFFLINE";

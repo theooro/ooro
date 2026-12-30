@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createSelfServeForecast } from "@/lib/self-serve-forecast";
+import { createSelfServeForecast, MinimumForecastBudgetError } from "@/lib/self-serve-forecast";
 import { MIN_SELF_SERVE_BUDGET_RUPEES } from "@/lib/campaign-policy";
 
 export async function POST(request: Request) {
@@ -13,6 +13,7 @@ export async function POST(request: Request) {
     const forecast = await createSelfServeForecast({ budget, latitude, longitude, radiusKm, deliveryTier });
     return NextResponse.json({ estimatedImpressionsLow: forecast.estimatedImpressionsLow, estimatedImpressionsHigh: forecast.estimatedImpressionsHigh, campaignDays: forecast.campaignDays, radiusKm: forecast.radiusKm, availability: forecast.availability, confidence: forecast.confidence, budget, location: String(input?.location ?? ""), deliveryTier, forecastVersion: forecast.forecastVersion, generatedAt: forecast.generatedAt.toISOString(), forecastExpiresAt: forecast.forecastExpiresAt.toISOString() });
   } catch (error) {
+    if (error instanceof MinimumForecastBudgetError) return NextResponse.json({ error: { code: "MINIMUM_BUDGET", message: error.message } }, { status: 422 });
     const details = error instanceof Error ? { name: error.name, message: error.message } : { name: "UnknownError", message: "Unknown forecast failure" };
     console.error("[forecast] unavailable", details);
     return NextResponse.json({ error: { code: "FORECAST_SERVICE_UNAVAILABLE", message: "Forecast is temporarily unavailable. Please try again." } }, { status: 503 });
