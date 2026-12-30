@@ -57,6 +57,8 @@ export type PulsePoint = {
 /** Server times. `excluded` is time the driver was on another assignment. */
 export type PulseWindow = { start: Date; end: Date | null; excluded: Array<[Date, Date]> }
 
+type Manoeuvre = { end: PulsePoint; change: -1 | 0 | 1; turning: boolean }
+
 const EARTH_METERS = 6_371_008.8
 function metersBetween(a: PulsePoint, b: PulsePoint) {
   const rad = Math.PI / 180
@@ -92,7 +94,7 @@ export function aggregatePulse(points: PulsePoint[], window: PulseWindow, config
   const speeds: Array<{ speed: number; seconds: number }> = []
   const counts = { accelerations: 0, brakings: 0, turns: 0 }
   // What the previous pair was doing, so a manoeuvre lasting several samples counts once.
-  let last: { end: PulsePoint; change: -1 | 0 | 1; turning: boolean } | null = null
+  let last = null as Manoeuvre | null
   for (let i = 1; i < usable.length; i++) {
     const a = usable[i - 1]!, b = usable[i]!
     const seconds = (+b.observedAt - +a.observedAt) / 1000
@@ -108,7 +110,7 @@ export function aggregatePulse(points: PulsePoint[], window: PulseWindow, config
     speeds.push({ speed: known ? (from + to) / 2 : meters / seconds, seconds })
     if (!config.eventIndicators || !known || seconds > config.maxEventIntervalSeconds) continue
     eventSeconds += seconds
-    const previous: typeof last = last?.end === a ? last : null
+    const previous: Manoeuvre | null = last?.end === a ? last : null
     const rate = (to - from) / seconds
     const change = rate >= config.accelerationMps2 ? 1 : rate <= -config.brakingMps2 ? -1 : 0
     if (change && previous?.change !== change) counts[change === 1 ? 'accelerations' : 'brakings']++
