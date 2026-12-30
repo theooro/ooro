@@ -83,6 +83,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     val cachedPlaybackAllowed: StateFlow<Boolean> = _cachedPlaybackAllowed
     private val _authorizationValid = MutableStateFlow(false)
     val authorizationValid: StateFlow<Boolean> = _authorizationValid.asStateFlow()
+    private val _offlineAuthorizationFailure = MutableStateFlow<OfflineAuthorizationFailure?>(OfflineAuthorizationFailure.MISSING_ANCHOR)
+    internal val offlineAuthorizationFailure: StateFlow<OfflineAuthorizationFailure?> = _offlineAuthorizationFailure.asStateFlow()
     private val _playbackOffset = MutableStateFlow(0)
     val playbackOffset: StateFlow<Int> = _playbackOffset
     private val _scheduleClock = MutableStateFlow(Instant.now())
@@ -100,7 +102,10 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: Network) {
-            _cachedPlaybackAllowed.value = currentOfflineAuthorizationRemainingMillis() > 0L
+            val authorization = currentOfflineAuthorizationEvaluation()
+            _offlineAuthorizationFailure.value = authorization.failure
+            _authorizationValid.value = authorization.authorized
+            _cachedPlaybackAllowed.value = authorization.authorized
         }
         override fun onAvailable(network: Network) {
             val now = SystemClock.elapsedRealtime()
@@ -193,8 +198,10 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                     val serverTime = entity.authorizationServerTimeUtcMillis
                     if (received != null && boot != null && duration != null && screen != null && serverTime != null) OfflineAuthorization(screen, received, boot, duration, serverTime) else null
                 }
-                val leaseRemaining = currentOfflineAuthorizationRemainingMillis()
-                _authorizationValid.value = leaseRemaining > 0L
+                val authorization = currentOfflineAuthorizationEvaluation()
+                val leaseRemaining = authorization.remainingMillis
+                _offlineAuthorizationFailure.value = authorization.failure
+                _authorizationValid.value = authorization.authorized
                 _verifiedAssetIds.value = identityMatched?.let { manifest ->
                     runCatching { assets.verifiedItemIds(manifest.items + listOfNotNull(manifest.sponsoredItem)) }.getOrDefault(emptySet())
                 } ?: emptySet()
@@ -213,7 +220,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                         if (startup.block == CachedStartupBlock.NONE && leaseRemaining > 0L) {
                             _diagnostic.value = "Playing authorized cached delivery · refreshing manifest when connected"
                             scheduleManifestRefresh(cached)
-                        } else if (leaseRemaining <= 0L) _diagnostic.value = "Offline authorization expired or invalid · reconnect for a fresh authenticated manifest"
+                        } else if (leaseRemaining <= 0L) _diagnostic.value = offlineAuthorizationRecoveryMessage(authorization.failure)
                         else if (startup.block == CachedStartupBlock.NO_ELIGIBLE_VERIFIED_ASSET) _diagnostic.value = offlineEmptyMessage(cached, Instant.now(), _verifiedAssetIds.value)
                     }
                 }
@@ -327,6 +334,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             active=quotaHydrated
             activeAuthorization = authorization
             _authorizationValid.value = true
+            _offlineAuthorizationFailure.value = null
             _cachedPlaybackAllowed.value = false
             scheduleAuthorizationExpiry()
             _verifiedAssetIds.value = cachedIds
@@ -361,9 +369,11 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             .onFailure { error -> Log.w("OoroScreen", "command poll failed displayId=${c.screenId}", error) }
     }
     private fun keepCachedPlayback(credentials: DeviceCredentials? = store.credentials()) {
-        val authorized = credentials != null && active != null && currentOfflineAuthorizationRemainingMillis() > 0L
+        val authorization = currentOfflineAuthorizationEvaluation(credentials?.screenId)
+        val authorized = credentials != null && active != null && authorization.authorized
+        _offlineAuthorizationFailure.value = authorization.failure
         _authorizationValid.value = authorized
-        _diagnostic.value = if (authorized) "Authorized cached playback active · reconnecting" else "Offline authorization expired or invalid · waiting for authenticated refresh"
+        _diagnostic.value = if (authorized) "Authorized cached playback active · reconnecting" else offlineAuthorizationRecoveryMessage(authorization.failure)
         _cachedPlaybackAllowed.value = authorized
         if (_state.value !is ScreenState.AuthRecovery && credentials != null) _state.value = ScreenState.Player(active ?: fallback(credentials))
     }
@@ -385,7 +395,9 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         }
     }
     private fun currentBootCount(): Int? = runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrNull()
-    private fun currentOfflineAuthorizationRemainingMillis(): Long = offlineAuthorizationRemainingMillis(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount())
+    private fun currentOfflineAuthorizationEvaluation(screenId: String? = store.credentials()?.screenId): OfflineAuthorizationEvaluation =
+        evaluateOfflineAuthorization(activeAuthorization, screenId, SystemClock.elapsedRealtime(), currentBootCount())
+    private fun currentOfflineAuthorizationRemainingMillis(): Long = currentOfflineAuthorizationEvaluation().remainingMillis
     fun isOfflineAuthorizationValid(): Boolean = currentOfflineAuthorizationRemainingMillis() > 0L
     private fun scheduleAuthorizationExpiry() {
         authorizationExpiryJob?.cancel()
@@ -400,7 +412,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             if (currentOfflineAuthorizationRemainingMillis() <= 0L) {
                 _cachedPlaybackAllowed.value = false
                 _authorizationValid.value = false
-                _diagnostic.value = "Offline authorization lease expired · reconnect to refresh delivery"
+                _offlineAuthorizationFailure.value = OfflineAuthorizationFailure.EXPIRED
+                _diagnostic.value = offlineAuthorizationRecoveryMessage(OfflineAuthorizationFailure.EXPIRED)
                 Log.w("OoroScreen", "cached delivery withheld because the server authorization lease expired")
             }
         }
@@ -426,6 +439,9 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
 
     fun currentItem(manifest: DeviceManifest, offset: Int = _playbackOffset.value, verifiedIds: Set<String> = _verifiedAssetIds.value, allowCachedOffline: Boolean = _cachedPlaybackAllowed.value, now: Instant = _scheduleClock.value): ManifestItem? {
         if (currentOfflineAuthorizationRemainingMillis() <= 0L) {
+            val authorization = currentOfflineAuthorizationEvaluation()
+            _offlineAuthorizationFailure.value = authorization.failure
+            _diagnostic.value = offlineAuthorizationRecoveryMessage(authorization.failure)
             _cachedPlaybackAllowed.value = false
             _authorizationValid.value = false
             return null

@@ -3,6 +3,7 @@ package com.ooro.screenplayer
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.testing.TestListenableWorkerBuilder
 import com.ooro.screenplayer.api.*
@@ -84,6 +85,34 @@ class OfflinePersistenceIntegrationTest {
         assertEquals(8, quotas.find("campaign:screen")?.remainingPlays)
         assertTrue("duplicate event must not decrement twice", quotas.consumeOnce("campaign:screen", 3, "offline-proof-2"))
         assertEquals(8, quotas.find("campaign:screen")?.remainingPlays)
+    }
+
+    @Test fun exhaustedOfflineQuotaAndProofPersistUntilServerAcknowledgesTheEvent() = runBlocking {
+        val database = open()
+        val quota = database.deliveryQuotaDao()
+        quota.mergeIncoming(DeliveryQuotaEntity("campaign:screen", "campaign", 4, 1, false))
+        assertTrue(quota.consumeOnce("campaign:screen", 4, "proof-stable"))
+        assertEquals(0, quota.find("campaign:screen")?.remainingPlays)
+        assertFalse("exhausted grants must not authorize a second event", quota.consumeOnce("campaign:screen", 4, "proof-second"))
+
+        database.proofDao().add(ProofEntity(
+            "proof-stable",
+            "{\"screenId\":\"${credentials.screenId}\",\"deviceId\":\"${credentials.deviceId}\",\"campaignId\":\"campaign\",\"creativeId\":\"creative\",\"scheduleItemId\":\"item\",\"startedAt\":\"2026-01-01T00:00:00Z\",\"endedAt\":\"2026-01-01T00:00:10Z\",\"success\":true,\"appVersion\":\"test\",\"deliveryGrantId\":\"campaign:screen\",\"deliveryQuotaRevision\":4}",
+        ))
+        database.close(); db = null
+
+        val reopened = open()
+        assertEquals(listOf("proof-stable"), reopened.proofDao().pending(10).map { it.eventId })
+        assertEquals("proof-stable", reopened.deliveryQuotaDao().hasReceipt("proof-stable"))
+        assertEquals(0, reopened.deliveryQuotaDao().find("campaign:screen")?.remainingPlays)
+
+        reopened.withTransaction {
+            reopened.proofDao().delete(listOf("proof-stable"))
+            reopened.deliveryQuotaDao().acknowledgeConsumptions(listOf("proof-stable"))
+        }
+        assertEquals(0, reopened.proofDao().pendingCount())
+        assertNull(reopened.deliveryQuotaDao().hasReceipt("proof-stable"))
+        assertEquals(0, reopened.deliveryQuotaDao().find("campaign:screen")?.remainingPlays)
     }
 
     @Test fun corruptChecksumNamedLegacyAssetFailsClosedAndIsNotCopiedToItemPath() = runBlocking {
@@ -220,7 +249,31 @@ class OfflinePersistenceIntegrationTest {
         assertTrue("bad device wall clock does not affect the elapsed lease", offlineAuthorizationRemainingMillis(restoredLease, "screen", 500_000L, 7) > 0L)
         assertEquals(0L, offlineAuthorizationRemainingMillis(restoredLease, "screen", 10_000L + 10 * 60 * 60_000L, 7))
         assertEquals(0L, offlineAuthorizationRemainingMillis(restoredLease, "screen", 20_000L, 8))
+        assertEquals(OfflineAuthorizationFailure.DEVICE_REBOOTED,
+            evaluateOfflineAuthorization(restoredLease, "screen", 20_000L, 8).failure)
         assertEquals(0L, offlineAuthorizationRemainingMillis(restoredLease, "screen", lease.receivedElapsedMillis + (tenHoursLater.toEpochMilli() - issueTime.toEpochMilli()), lease.bootCount))
+
+        // A fresh authenticated online manifest reanchors only to the current boot.
+        val onlineServerTime = issueTime.plusSeconds(60)
+        val refreshedLease = issueOfflineAuthorization("screen", onlineServerTime.minusSeconds(1), onlineServerTime.plusSeconds(900), onlineServerTime, 20_000L, 8)!!
+        assertTrue(serverTimeDoesNotRollback(restoredLease.serverTimeUtcMillis, refreshedLease.serverTimeUtcMillis))
+        reopened.manifestDao().put(persistedEntity.copy(
+            authorizationReceivedElapsedMillis = refreshedLease.receivedElapsedMillis,
+            authorizationBootCount = refreshedLease.bootCount,
+            authorizationDurationMillis = refreshedLease.durationMillis,
+            authorizationScreenId = refreshedLease.screenId,
+            authorizationServerTimeUtcMillis = refreshedLease.serverTimeUtcMillis,
+        ))
+        val reanchored = reopened.manifestDao().active()!!
+        val storedReanchor = OfflineAuthorization(
+            reanchored.authorizationScreenId!!,
+            reanchored.authorizationReceivedElapsedMillis!!,
+            reanchored.authorizationBootCount!!,
+            reanchored.authorizationDurationMillis!!,
+            reanchored.authorizationServerTimeUtcMillis!!,
+        )
+        assertTrue(evaluateOfflineAuthorization(storedReanchor, "screen", 21_000L, 8).authorized)
+        assertEquals(0, reopened.proofDao().pendingCount())
     }
 
     @Test fun coldStartReevaluatesPersistedCampaignWhenAndroidCorrectsClock() = runBlocking {

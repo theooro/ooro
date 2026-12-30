@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -338,6 +339,8 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     val cachedPlaybackAllowed by cachedPlaybackFlow.collectAsState(initial = false)
     val authorizationFlow = vm?.authorizationValid ?: remember { flowOf(preview != null) }
     val authorizationValid by authorizationFlow.collectAsState(initial = preview != null)
+    val authorizationFailureFlow = vm?.offlineAuthorizationFailure ?: remember { flowOf<OfflineAuthorizationFailure?>(null) }
+    val authorizationFailure by authorizationFailureFlow.collectAsState(initial = if (preview == null) OfflineAuthorizationFailure.MISSING_ANCHOR else null)
     val pairedScreenIdFlow = vm?.pairedScreenId ?: remember(preview, manifest.screenId) { flowOf(manifest.screenId.takeIf { preview != null }) }
     val pairedScreenId by pairedScreenIdFlow.collectAsState(initial = manifest.screenId.takeIf { preview != null })
     val scheduleClockFlow = vm?.scheduleClock ?: remember { flowOf(Instant.now()) }
@@ -400,6 +403,25 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
             Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) { NavigationPanel(vm, preview, Modifier.fillMaxSize()) }
             Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) { OfferPanel(displayedOffer, Modifier.fillMaxSize()) }
         } else PrimaryAdRegion(vm, Modifier.fillMaxSize().clipToBounds(), item, playbackOffset, preview, emptyPlaybackMessage)
+        if (manifestExpired && preview == null) {
+            OfflineAuthorizationRecoveryPanel(
+                message = offlineAuthorizationRecoveryMessage(authorizationFailure),
+                onRetry = { vm?.reconnect() },
+            )
+        }
+    }
+}
+
+@Composable private fun OfflineAuthorizationRecoveryPanel(message: String, onRetry: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().background(Color(0xFF101418)).padding(horizontal = 36.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("OFFLINE PLAYBACK PAUSED", color = Yellow, fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+        Text(message, color = Color.White, fontSize = 22.sp, lineHeight = 30.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 18.dp))
+        Text("After connecting to the approved network, tap Retry Connection. This keeps the existing display pairing and queued proofs.", color = Muted, fontSize = 15.sp, lineHeight = 21.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp))
+        Button(onClick = onRetry, modifier = Modifier.padding(top = 22.dp).heightIn(min = 52.dp)) { Text("RETRY CONNECTION") }
     }
 }
 

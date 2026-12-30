@@ -22,6 +22,24 @@ internal data class OfflineAuthorization(
     val serverTimeUtcMillis: Long,
 )
 
+internal enum class OfflineAuthorizationFailure {
+    MISSING_ANCHOR,
+    UNPAIRED,
+    IDENTITY_MISMATCH,
+    TRUSTED_TIME_UNAVAILABLE,
+    DEVICE_REBOOTED,
+    MONOTONIC_CLOCK_ROLLBACK,
+    CORRUPT_ANCHOR,
+    EXPIRED,
+}
+
+internal data class OfflineAuthorizationEvaluation(
+    val remainingMillis: Long,
+    val failure: OfflineAuthorizationFailure? = null,
+) {
+    val authorized: Boolean get() = remainingMillis > 0L && failure == null
+}
+
 /** A manifest lease is measured from the authenticated HTTPS response using monotonic time. */
 internal fun issueOfflineAuthorization(
     screenId: String,
@@ -51,11 +69,44 @@ internal fun offlineAuthorizationRemainingMillis(
     pairedScreenId: String?,
     currentElapsedMillis: Long,
     currentBootCount: Int?,
-): Long {
-    if (authorization == null || pairedScreenId.isNullOrBlank() || authorization.screenId != pairedScreenId) return 0L
-    if (currentBootCount == null || currentBootCount != authorization.bootCount) return 0L
-    if (currentElapsedMillis < authorization.receivedElapsedMillis || authorization.durationMillis !in 1..MAX_OFFLINE_AUTHORIZATION_MILLIS) return 0L
-    return (authorization.durationMillis - (currentElapsedMillis - authorization.receivedElapsedMillis)).coerceAtLeast(0L)
+): Long = evaluateOfflineAuthorization(authorization, pairedScreenId, currentElapsedMillis, currentBootCount).remainingMillis
+
+/**
+ * Android 10 only gives this player a monotonic clock whose epoch is the current
+ * boot. It cannot safely carry an authorization deadline across a reboot, so a
+ * boot change requires a fresh authenticated manifest. Wall time is deliberately
+ * not consulted here.
+ */
+internal fun evaluateOfflineAuthorization(
+    authorization: OfflineAuthorization?,
+    pairedScreenId: String?,
+    currentElapsedMillis: Long,
+    currentBootCount: Int?,
+): OfflineAuthorizationEvaluation {
+    if (authorization == null) return OfflineAuthorizationEvaluation(0L, OfflineAuthorizationFailure.MISSING_ANCHOR)
+    if (pairedScreenId.isNullOrBlank()) return OfflineAuthorizationEvaluation(0L, OfflineAuthorizationFailure.UNPAIRED)
+    if (authorization.screenId != pairedScreenId) return OfflineAuthorizationEvaluation(0L, OfflineAuthorizationFailure.IDENTITY_MISMATCH)
+    if (authorization.bootCount < 0 || authorization.receivedElapsedMillis < 0L ||
+        authorization.serverTimeUtcMillis <= 0L || authorization.durationMillis !in 1..MAX_OFFLINE_AUTHORIZATION_MILLIS
+    ) return OfflineAuthorizationEvaluation(0L, OfflineAuthorizationFailure.CORRUPT_ANCHOR)
+    if (currentBootCount == null || currentBootCount < 0) return OfflineAuthorizationEvaluation(0L, OfflineAuthorizationFailure.TRUSTED_TIME_UNAVAILABLE)
+    if (currentBootCount != authorization.bootCount) return OfflineAuthorizationEvaluation(0L, OfflineAuthorizationFailure.DEVICE_REBOOTED)
+    if (currentElapsedMillis < 0L || currentElapsedMillis < authorization.receivedElapsedMillis) {
+        return OfflineAuthorizationEvaluation(0L, OfflineAuthorizationFailure.MONOTONIC_CLOCK_ROLLBACK)
+    }
+    val remaining = (authorization.durationMillis - (currentElapsedMillis - authorization.receivedElapsedMillis)).coerceAtLeast(0L)
+    return if (remaining > 0L) OfflineAuthorizationEvaluation(remaining)
+    else OfflineAuthorizationEvaluation(0L, OfflineAuthorizationFailure.EXPIRED)
+}
+
+internal fun offlineAuthorizationRecoveryMessage(failure: OfflineAuthorizationFailure?): String = when (failure) {
+    OfflineAuthorizationFailure.DEVICE_REBOOTED -> "Offline playback is paused because this device rebooted and cannot verify trusted time across boots. Connect to the approved network and tap Retry Connection to refresh authorization."
+    OfflineAuthorizationFailure.MONOTONIC_CLOCK_ROLLBACK -> "Offline playback is paused because monotonic device time moved backwards. Connect to the approved network and tap Retry Connection to refresh authorization."
+    OfflineAuthorizationFailure.TRUSTED_TIME_UNAVAILABLE -> "Offline authorization cannot be verified. Connect to the approved network and tap Retry Connection to refresh authorization."
+    OfflineAuthorizationFailure.MISSING_ANCHOR, OfflineAuthorizationFailure.CORRUPT_ANCHOR -> "Offline authorization is missing or invalid. Connect to the approved network and tap Retry Connection to refresh authorization."
+    OfflineAuthorizationFailure.UNPAIRED -> "Pair this display with OORO before playback can be authorized."
+    OfflineAuthorizationFailure.IDENTITY_MISMATCH -> "This cached authorization belongs to another screen. Connect to the approved network to refresh this display's authorization."
+    OfflineAuthorizationFailure.EXPIRED, null -> "Offline authorization expired. Connect to the approved network and tap Retry Connection to refresh authorization."
 }
 
 internal fun shouldPollForManifestUpdate(nowElapsedMillis: Long, lastPollElapsedMillis: Long): Boolean =

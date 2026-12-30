@@ -110,10 +110,72 @@ class OfflinePlaybackRulesTest {
         assertEquals(0L, offlineAuthorizationRemainingMillis(lease, "screen-test", 945_000L, 17))
     }
 
+    @Test fun sameBootOfflineAuthorizationAllowsOnlyItsRemainingMonotonicWindow() {
+        val lease = issueOfflineAuthorization("screen-test", now.minusSeconds(1), now.plusSeconds(900), now, 50_000L, 17)!!
+        val evaluation = evaluateOfflineAuthorization(lease, "screen-test", 350_000L, 17)
+        assertTrue(evaluation.authorized)
+        assertEquals(595_000L, evaluation.remainingMillis)
+        assertNull(evaluation.failure)
+    }
+
+    @Test fun verifiedCachedAssetIsSelectableOnlyWhileSameBootAuthorizationIsValid() {
+        val lease = issueOfflineAuthorization("screen-test", now.minusSeconds(1), now.plusSeconds(900), now, 50_000L, 17)!!
+        val cached = manifest(listOf(item("verified")))
+        val startup = resolveCachedStartup(cached, "screen-test", setOf("verified"), ScheduleEngine(), now)
+        val sameBootSelection = if (evaluateOfflineAuthorization(lease, "screen-test", 60_000L, 17).authorized) startup.firstItem else null
+        val afterRebootSelection = if (evaluateOfflineAuthorization(lease, "screen-test", 1_000L, 18).authorized) startup.firstItem else null
+        assertEquals("verified", sameBootSelection?.id)
+        assertNull(afterRebootSelection)
+    }
+
+    @Test fun rebootInvalidatesLeaseAndExplainsThatNetworkRefreshIsRequired() {
+        val lease = issueOfflineAuthorization("screen-test", now.minusSeconds(1), now.plusSeconds(900), now, 50_000L, 17)!!
+        val evaluation = evaluateOfflineAuthorization(lease, "screen-test", 1_000L, 18)
+        assertEquals(OfflineAuthorizationFailure.DEVICE_REBOOTED, evaluation.failure)
+        assertEquals(0L, evaluation.remainingMillis)
+        assertTrue(offlineAuthorizationRecoveryMessage(evaluation.failure).contains("rebooted"))
+        assertTrue(offlineAuthorizationRecoveryMessage(evaluation.failure).contains("Retry Connection"))
+    }
+
+    @Test fun monotonicClockRollbackFailsClosedAndSystemWallClockIsNotAnInput() {
+        val lease = issueOfflineAuthorization("screen-test", now.minusSeconds(1), now.plusSeconds(900), now, 50_000L, 17)!!
+        val evaluation = evaluateOfflineAuthorization(lease, "screen-test", 49_999L, 17)
+        assertEquals(OfflineAuthorizationFailure.MONOTONIC_CLOCK_ROLLBACK, evaluation.failure)
+        // The evaluator takes only the per-boot monotonic clock. A wall-clock
+        // rollback cannot extend this lease; after reboot the boot check blocks it.
+        assertEquals(OfflineAuthorizationFailure.DEVICE_REBOOTED,
+            evaluateOfflineAuthorization(lease, "screen-test", 1L, 18).failure)
+    }
+
+    @Test fun expiredAuthorizationIsReportedSeparatelyFromMissingOrCorruptAnchors() {
+        val lease = issueOfflineAuthorization("screen-test", now.minusSeconds(1), now.plusSeconds(900), now, 50_000L, 17)!!
+        assertEquals(OfflineAuthorizationFailure.EXPIRED,
+            evaluateOfflineAuthorization(lease, "screen-test", 945_000L, 17).failure)
+        assertEquals(OfflineAuthorizationFailure.MISSING_ANCHOR,
+            evaluateOfflineAuthorization(null, "screen-test", 60_000L, 17).failure)
+        assertEquals(OfflineAuthorizationFailure.CORRUPT_ANCHOR,
+            evaluateOfflineAuthorization(lease.copy(durationMillis = MAX_OFFLINE_AUTHORIZATION_MILLIS + 1), "screen-test", 60_000L, 17).failure)
+        assertEquals(OfflineAuthorizationFailure.CORRUPT_ANCHOR,
+            evaluateOfflineAuthorization(lease.copy(serverTimeUtcMillis = 0), "screen-test", 60_000L, 17).failure)
+    }
+
+    @Test fun onlineReanchoringCreatesAuthorizationForTheCurrentBoot() {
+        val oldLease = issueOfflineAuthorization("screen-test", now.minusSeconds(2), now.plusSeconds(900), now, 50_000L, 17)!!
+        assertEquals(OfflineAuthorizationFailure.DEVICE_REBOOTED,
+            evaluateOfflineAuthorization(oldLease, "screen-test", 2_000L, 18).failure)
+        val refreshedServerTime = now.plusSeconds(10)
+        val newLease = issueOfflineAuthorization("screen-test", refreshedServerTime.minusSeconds(1), refreshedServerTime.plusSeconds(900), refreshedServerTime, 2_000L, 18)!!
+        assertTrue(evaluateOfflineAuthorization(newLease, "screen-test", 3_000L, 18).authorized)
+        assertEquals(OfflineAuthorizationFailure.DEVICE_REBOOTED,
+            evaluateOfflineAuthorization(oldLease, "screen-test", 3_000L, 18).failure)
+    }
+
     @Test fun offlineLeaseFailsClosedForWrongScreenRebootRollbackMalformedOrOverlongWindow() {
         val expiry = now.plusSeconds(900)
         val lease = issueOfflineAuthorization("screen-test", now.minusSeconds(1), expiry, now, 10_000L, 3)
         assertEquals(0L, offlineAuthorizationRemainingMillis(lease, "other-screen", 11_000L, 3))
+        assertEquals(OfflineAuthorizationFailure.IDENTITY_MISMATCH,
+            evaluateOfflineAuthorization(lease, "other-screen", 11_000L, 3).failure)
         assertEquals(0L, offlineAuthorizationRemainingMillis(lease, "screen-test", 11_000L, 4))
         assertEquals(0L, offlineAuthorizationRemainingMillis(lease, "screen-test", 9_999L, 3))
         assertNull(issueOfflineAuthorization("screen-test", null, expiry, now, 10_000L, 3))
