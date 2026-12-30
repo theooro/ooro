@@ -6,7 +6,8 @@ import { prisma } from './prisma.js'
 import { hashSecret, issueTokens } from './http.js'
 import { CONSENT_DOCUMENTS, CONSENT_PURPOSES } from './domain/consent-documents.js'
 import { consentHash } from './domain/driver-consent.js'
-import { accrueRide } from './domain/compensation.js'
+import { accrueDuty, accrueRide } from './domain/compensation.js'
+import { playTotals, playsBy } from './domain/proof-totals.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
 
@@ -42,7 +43,7 @@ async function rideFixture() {
   const proof = (rideId: string, seconds: number, extra: Record<string, unknown> = {}) => ({ eventId: randomUUID(), rideId, campaignId: campaign.id, creativeId: creative.id, slot: 'MAIN', startedAt: new Date(Date.now() - ++slot * 90_000).toISOString(), endedAt: new Date(Date.now() - slot * 90_000 + 60_000).toISOString(), expectedDuration: 60, actualDuration: seconds, playbackCompleted: true, ...extra })
   const upload = (events: object[]) => app.inject({ method: 'POST', url: '/api/device/proof-of-play', headers: { authorization: `Bearer ${token}` }, payload: { events } })
   const earnings = () => prisma.earningEntry.findMany({ where: { driverId }, orderBy: { type: 'asc' } })
-  return { driverId, start, send, proof, upload, earnings }
+  return { driverId, campaignId: campaign.id, displayId: display.id, start, send, proof, upload, earnings }
 }
 
 test('a completed ride earns once, however often completion is reported', { skip: !enabled }, async () => {
@@ -148,4 +149,60 @@ test('another driver reusing an event id is told so, not that it was already rec
   assert.equal(reply.json().data[0].rejected?.code, 'EVENT_ID_CONFLICT')
   assert.equal(await prisma.ride.count({ where: { driverId: second.driverId } }), 0)
   assert.equal((await prisma.mobilityEvent.findUniqueOrThrow({ where: { eventId } })).driverId, first.driverId)
+})
+
+test('plays shown before a cancellation count for the advertiser, whether they upload before or after it', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  const rideId = await fixture.start()
+  const session = await prisma.campaignSession.findFirstOrThrow({ where: { rideId } })
+  const late = fixture.proof(rideId, 60, { campaignSessionId: session.id })
+  await fixture.upload([fixture.proof(rideId, 60, { campaignSessionId: session.id })])
+  await fixture.send('RIDE_CANCELLED')
+  const reply = await fixture.upload([late])
+  assert.deepEqual(reply.json().data.rejected, [], reply.body)
+  const delivered = { campaignId: fixture.campaignId, completed: true, status: 'VALID' }
+  assert.equal((await playTotals(prisma, delivered)).plays, 2)
+  assert.equal((await playTotals(prisma, delivered)).seconds, 120)
+  assert.deepEqual((await playsBy(prisma, ['displayId'], delivered)).map(row => [row.displayId, row.plays]), [[fixture.displayId, 2]])
+  const admin = await prisma.user.create({ data: { role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' } })
+  const bearer = (await issueTokens(admin.id, 'SUPER_ADMIN', undefined, { mfaVerifiedAt: new Date() })).accessToken
+  const report = await app.inject({ method: 'GET', url: `/api/admin/campaigns/${fixture.campaignId}/qr-analytics`, headers: { authorization: `Bearer ${bearer}` } })
+  assert.equal(report.json().data?.completedPlays, 2, report.body)
+  // The same plays pay the driver nothing.
+  assert.deepEqual(await fixture.earnings(), [])
+})
+
+test('duty pay is unaffected by a ride cancelled during the duty', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  const assigned = await prisma.driverCompensation.findFirstOrThrow({ where: { driverId: fixture.driverId } })
+  await prisma.compensationPlan.update({ where: { id: assigned.planId }, data: { rules: { basePaise: 500, baseBasis: 'DUTY_SESSION', minDutyMinutes: 0, maxBasePerDay: 2, ridePaise: 50, adPerMinutePaise: 100, compensateCachedPlays: false } } })
+  const earlier = await prisma.dutySession.create({ data: { driverId: fixture.driverId, status: 'ENDED', startedAt: new Date(Date.now() - 1000), endedAt: new Date() } })
+  await prisma.$transaction(tx => accrueDuty(tx, earlier.id))
+  const rideId = await fixture.start()
+  await fixture.upload([fixture.proof(rideId, 60)])
+  await fixture.send('RIDE_CANCELLED')
+  const current = await prisma.dutySession.findFirstOrThrow({ where: { driverId: fixture.driverId, endedAt: null }, include: { driver: true } })
+  const bearer = (await issueTokens(current.driver.userId, 'DRIVER', fixture.driverId)).accessToken
+  const stopped = await app.inject({ method: 'POST', url: `/api/driver/duty-sessions/${current.id}/stop`, headers: { authorization: `Bearer ${bearer}` }, payload: { idempotencyKey: randomUUID() } })
+  assert.equal(stopped.statusCode, 200, stopped.body)
+  assert.deepEqual((await fixture.earnings()).map(entry => [entry.type, entry.amountMinor, entry.status]), [['BASE_COMPENSATION', 500n, 'PENDING'], ['BASE_COMPENSATION', 500n, 'PENDING']])
+})
+
+test('finance cannot verify or release pay on a cancelled ride, only reverse it', { skip: !enabled }, async () => {
+  const fixture = await rideFixture()
+  const rideId = await fixture.start()
+  // As the earlier release left it: paid for a ride it completed despite the cancellation.
+  await prisma.rideEvent.create({ data: { eventId: randomUUID(), rideId, provider: 'OORO_NATIVE', eventType: 'RIDE_CANCELLED', occurredAt: new Date(), confidence: 1 } })
+  await prisma.ride.update({ where: { id: rideId }, data: { state: 'COMPLETED', completedAt: new Date() } })
+  const entry = (status: string) => prisma.earningEntry.create({ data: { driverId: fixture.driverId, rideId, type: 'RIDE_EARNING', amountMinor: 700n, status } })
+  const pending = await entry('PENDING'), verified = await entry('VERIFIED')
+  const staff = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
+  const bearer = (await issueTokens(staff.id, 'FINANCE', undefined, { mfaVerifiedAt: new Date() })).accessToken
+  const step = (id: string, name: string) => app.inject({ method: 'POST', url: `/api/admin/earnings/${id}/${name}`, headers: { authorization: `Bearer ${bearer}` }, payload: { reason: 'Cancelled ride' } })
+  for (const [id, name] of [[pending.id, 'verify'], [verified.id, 'release']]) {
+    const reply = await step(id!, name!)
+    assert.equal(reply.json().error?.code, 'RIDE_CANCELLED', reply.body)
+  }
+  assert.deepEqual((await fixture.earnings()).map(item => item.status).sort(), ['PENDING', 'VERIFIED'])
+  assert.equal((await step(pending.id, 'reverse')).json().data?.status, 'REVERSED')
 })

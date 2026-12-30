@@ -1275,8 +1275,30 @@ model EarningEntry {
   driver            Driver           @relation(fields: [driverId], references: [id])
   ride              Ride?            @relation(fields: [rideId], references: [id])
   campaignSession   CampaignSession? @relation(fields: [campaignSessionId], references: [id])
+  reconciliationFlags EarningReconciliationFlag[]
 
   @@index([driverId, status, createdAt])
+}
+
+// An earning a scan found wrong, for Finance to decide on. It never changes the earning.
+model EarningReconciliationFlag {
+  id                  String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  earningEntryId      String       @db.Uuid
+  driverId            String       @db.Uuid
+  rideId              String?      @db.Uuid
+  reason              String
+  recordedAmountMinor BigInt
+  expectedAmountMinor BigInt
+  entryStatus         String
+  status              String       @default("OPEN")
+  decisionNote        String?
+  reviewedBy          String?      @db.Uuid
+  reviewedAt          DateTime?
+  detectedAt          DateTime     @default(now())
+  earningEntry        EarningEntry @relation(fields: [earningEntryId], references: [id])
+
+  @@unique([earningEntryId, reason])
+  @@index([status, detectedAt])
 }
 
 model PayoutMethod {

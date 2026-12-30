@@ -18,6 +18,7 @@ import { registerAdminManagement } from './admin-management.js'
 import { registerAssetRoutes } from './asset-routes.js'
 import { registerMoneyRoutes } from './money-routes.js'
 import { registerFinanceRoutes } from './finance-routes.js'
+import { registerEarningReconciliationRoutes } from './earning-reconciliation-routes.js'
 import { registerHiringRoutes } from './hiring.js'
 import { Prisma } from '@prisma/client'
 import cors from '@fastify/cors'
@@ -2668,6 +2669,7 @@ registerAdminManagement(app)
 registerAssetRoutes(app)
 registerMoneyRoutes(app)
 registerFinanceRoutes(app)
+registerEarningReconciliationRoutes(app)
 registerHiringRoutes(app, visitorIp)
 registerNetworkOperations(app)
 app.register(registerPartnerRuntime)

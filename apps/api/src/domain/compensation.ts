@@ -98,25 +98,17 @@ async function put(tx: Tx, line: Line) {
   else if (held.status === 'PENDING' && held.amountMinor !== BigInt(amount)) await tx.earningEntry.update({ where: { id: held.id }, data: { amountMinor: BigInt(amount), metadata: line.metadata } })
 }
 
-export async function accrueRide(tx: Tx, rideId: string) {
-  const ride = await tx.ride.findUnique({ where: { id: rideId }, select: { driverId: true, state: true, startedAt: true, completedAt: true, events: { where: { eventType: 'RIDE_CANCELLED' }, select: { id: true }, take: 1 } } })
-  // A cancelled ride earns nothing, including one an earlier release marked complete.
-  if (!ride || ride.state !== 'COMPLETED' || !ride.completedAt || ride.events.length) return
-  await lockDriver(tx, ride.driverId)
-  // Rides paid under the earlier single-entry rule are left as they are.
-  if (await tx.earningEntry.findFirst({ where: { rideId, type: 'AD_EARNING' }, select: { id: true } })) return
-  const plan = await planAt(tx, ride.driverId, ride.completedAt)
-  if (!plan) return
-  const { rules } = plan
+/** Whole minutes of a ride covered by eligible playback: what accrual pays for and reconciliation checks against. */
+export async function rideAdMinutes(tx: Tx, rideId: string, ride: { startedAt: Date | null; completedAt: Date | null }) {
   const proofs = await tx.proofOfPlay.findMany({ where: { rideId, campaignId: { not: null }, creativeId: { not: null }, playbackCompleted: true, timingVerified: true, OR: [{ status: 'VALID' }, { invalidReason: 'AUTHORIZATION_ENDED' }] }, select: { status: true, creativeId: true, campaignId: true, playbackStartedAt: true, actualDuration: true } })
   const creatives = await tx.creative.findMany({ where: { id: { in: proofs.map(proof => proof.creativeId!) } }, select: { id: true, campaignId: true, durationSeconds: true, asset: { select: { durationSeconds: true } } } })
   // What pays is time on screen during the ride: plays that overlap share it, and a play counts for no
   // longer than its creative lasts, whatever the screen reported.
   const spans = proofs.flatMap(proof => {
     const creative = creatives.find(item => item.id === proof.creativeId && item.campaignId === proof.campaignId)
-    if (!creative || !ride.startedAt) return []
+    if (!creative || !ride.startedAt || !ride.completedAt) return []
     const seconds = Math.min(proof.actualDuration ?? 0, creative.asset?.durationSeconds ?? creative.durationSeconds)
-    const from = Math.max(+proof.playbackStartedAt, +ride.startedAt), to = Math.min(+proof.playbackStartedAt + seconds * 1000, +ride.completedAt!)
+    const from = Math.max(+proof.playbackStartedAt, +ride.startedAt), to = Math.min(+proof.playbackStartedAt + seconds * 1000, +ride.completedAt)
     return to > from ? [{ from, to, valid: proof.status === 'VALID' }] : []
   }).sort((a, b) => a.from - b.from)
   const covered = (items: typeof spans) => {
@@ -127,6 +119,23 @@ export async function accrueRide(tx: Tx, rideId: string) {
   // Time covered by both a valid and a cached play is the advertiser's, not paid twice.
   const validMs = covered(spans.filter(span => span.valid))
   const validMinutes = Math.floor(validMs / 60_000), cachedMinutes = Math.floor((covered(spans) - validMs) / 60_000)
+  return { validMinutes, cachedMinutes }
+}
+
+/** A ride is cancelled if it ended that way, or if an earlier release completed it despite the cancellation. */
+export const cancelledRide = { OR: [{ state: 'CANCELLED' }, { events: { some: { eventType: 'RIDE_CANCELLED' } } }] } satisfies Prisma.RideWhereInput
+
+export async function accrueRide(tx: Tx, rideId: string) {
+  const ride = await tx.ride.findUnique({ where: { id: rideId }, select: { driverId: true, state: true, startedAt: true, completedAt: true, events: { where: { eventType: 'RIDE_CANCELLED' }, select: { id: true }, take: 1 } } })
+  // A cancelled ride earns nothing, including one an earlier release marked complete.
+  if (!ride || ride.state !== 'COMPLETED' || !ride.completedAt || ride.events.length) return
+  await lockDriver(tx, ride.driverId)
+  // Rides paid under the earlier single-entry rule are left as they are.
+  if (await tx.earningEntry.findFirst({ where: { rideId, type: 'AD_EARNING' }, select: { id: true } })) return
+  const plan = await planAt(tx, ride.driverId, ride.completedAt)
+  if (!plan) return
+  const { rules } = plan
+  const { validMinutes, cachedMinutes } = await rideAdMinutes(tx, rideId, ride)
   const line = (type: string, amount: number, metadata: Prisma.InputJsonValue = {}) => put(tx, { driverId: ride.driverId, rideId, type, sourceKey: `ride:${rideId}:${type}`, amount, planId: plan.id, workedAt: ride.completedAt!, metadata })
   if (rules.baseBasis === 'RIDE' && await baseAllowed(tx, ride.driverId, ride.completedAt, rules.maxBasePerDay, `ride:${rideId}:BASE_COMPENSATION`)) await line('BASE_COMPENSATION', rules.basePaise)
   await line('RIDE_EARNING', rules.ridePaise)

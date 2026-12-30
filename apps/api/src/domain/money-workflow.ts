@@ -8,6 +8,7 @@
 import type { Prisma } from '@prisma/client'
 import { ApiError, notFound } from '../errors.js'
 import { secondPerson } from './second-person.js'
+import { cancelledRide } from './compensation.js'
 
 export const MONEY_ROLES = ['SUPER_ADMIN', 'FINANCE']
 type Actor = { userId: string; role: string }
@@ -36,6 +37,8 @@ export async function moveEarning(tx: Prisma.TransactionClient, id: string, step
   if (step === 'reverse' && !reason) throw new ApiError('REASON_REQUIRED', 'Say why the earning is reversed', 422)
   if (step === 'verify') secondPerson(actor.userId, entry.createdBy)
   if (step === 'release') secondPerson(actor.userId, entry.createdBy, entry.verifiedBy)
+  // No completed-ride pay on a cancelled ride. It stays on the ledger until Finance reverses it.
+  if (step !== 'reverse' && entry.rideId && await tx.ride.count({ where: { id: entry.rideId, ...cancelledRide } })) throw new ApiError('RIDE_CANCELLED', 'This ride was cancelled, so its earning cannot move forward', 409)
   // Each component is checked against what it pays for. Base and ride pay never depend on a screen.
   if (step === 'verify' && entry.rideId) {
     const ride = await tx.ride.findUnique({ where: { id: entry.rideId }, select: { state: true, driverId: true } })
