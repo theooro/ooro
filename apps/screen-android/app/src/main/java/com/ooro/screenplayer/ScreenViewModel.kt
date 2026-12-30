@@ -71,9 +71,23 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     fun refreshLocationPermission() {
         val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED || androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (granted) location.start() else location.stop()
+        if (!granted) viewModelScope.launch { com.ooro.screenplayer.pulse.ScreenPulse(context, db).withdrawLocally(store.credentials()?.screenId.orEmpty()) }
         _location.value = location.current()
         if (_location.value == null && granted) _diagnostic.value = "Location fix unavailable · playback is unaffected"
         else if (!granted) _diagnostic.value = "Location permission unavailable for live screen tracking · playback is unaffected"
+    }
+    fun withdrawPulseLocally() {
+        viewModelScope.launch {
+            runCatching { com.ooro.screenplayer.pulse.ScreenPulse(context, db).withdrawLocally(store.credentials()?.screenId.orEmpty()) }
+        }
+    }
+    fun allowPulseLocally() {
+        val credentials = store.credentials() ?: return
+        if (!BuildConfig.PULSE_ENABLED) return
+        viewModelScope.launch {
+            runCatching { com.ooro.screenplayer.pulse.ScreenPulse(context, db).allowLocally(credentials, api) }
+                .onFailure { Log.w("OoroPulse", "Screen-local Pulse permission could not be confirmed") }
+        }
     }
     var online = false; private set
     private var active: DeviceManifest? = null
@@ -150,6 +164,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     private fun isValidated(network: Network): Boolean = runCatching { connectivityManager?.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true }.getOrDefault(false)
     @Volatile private var repairMode = false
     private val syncMutex = Mutex()
+    private val pulseSyncMutex = Mutex()
     private val syncQueued = AtomicBoolean(false)
     private val _validatedInternet = MutableStateFlow(networkInfo(context).internet)
     val validatedInternet: StateFlow<Boolean> = _validatedInternet.asStateFlow()
@@ -173,6 +188,26 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 _scheduleClock.value = trustedScheduleTime(activeAuthorization, pairedScreenId, SystemClock.elapsedRealtime(), currentBootCount())
                     ?: Instant.EPOCH
                 delay(1_000L)
+            }
+        }
+        // Refresh consent separately from the 90 second manifest cycle. The server lease
+        // is 20 seconds; while online, an explicit withdrawal normally reaches this loop
+        // within 5 seconds. Offline devices stop capture when their lease expires.
+        viewModelScope.launch {
+            cachedStartupReady.await()
+            while (true) {
+                val credentials = store.credentials()
+                if (credentials == null || !BuildConfig.PULSE_ENABLED) {
+                    com.ooro.screenplayer.pulse.ScreenPulseAuthorization.clear()
+                } else if (hasValidatedInternet()) {
+                    val collector = com.ooro.screenplayer.pulse.ScreenPulse(context, db)
+                    if (collector.localCollectionAllowed()) {
+                        val refreshed = runCatching { pulseSyncMutex.withLock { collector.refreshAuthorization(credentials, api) } }.isSuccess
+                        delay(if (refreshed) 5_000L else 30_000L)
+                        continue
+                    }
+                }
+                delay(5_000L)
             }
         }
         viewModelScope.launch {
@@ -680,6 +715,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         }
         runCatching { CommandProcessor(context, api, store).poll() }
             .onFailure { error -> Log.w("OoroScreen", "command poll failed displayId=${c.screenId}", error) }
+        // Optional analytics runs after manifests, heartbeat and commands and never changes ad authority.
+        runCatching { pulseSyncMutex.withLock { com.ooro.screenplayer.pulse.ScreenPulse(context, db).sync(c, api) } }
     }
     private fun keepCachedPlayback(credentials: DeviceCredentials? = store.credentials()) {
         val timeAuthorized = !store.authorizationRevocationPending() && credentials != null && active != null && currentOfflineAuthorizationRemainingMillis() > 0L

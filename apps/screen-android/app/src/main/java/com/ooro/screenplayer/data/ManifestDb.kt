@@ -10,6 +10,19 @@ import androidx.room.*
 @Entity(tableName = "quota_consumption", indices = [Index(value = ["grantId", "revision"])]) data class QuotaConsumptionEntity(@PrimaryKey val eventId: String, val grantId: String, val revision: Int, val consumedAt: Long = System.currentTimeMillis())
 
 @Entity(tableName = "playback_journal") data class PlaybackJournalEntity(@PrimaryKey val eventId: String, val payload: String, val playedMs: Long, val bootCount: Int?)
+/** Optional raw telemetry cannot consume proof capacity without a fixed bound. */
+@Entity(tableName = "screen_pulse") data class ScreenPulseEntity(@PrimaryKey val batchId: String, val eventId: String, val screenId: String, val shiftId: String, val payload: String, val createdAt: Long, val quarantineReason: String? = null)
+@Dao interface ScreenPulseDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun add(value: ScreenPulseEntity)
+    @Query("SELECT COUNT(*) FROM screen_pulse") suspend fun count(): Int
+    @Query("SELECT * FROM screen_pulse WHERE screenId = :screen AND shiftId = :shift AND quarantineReason IS NULL ORDER BY createdAt, batchId LIMIT :limit") suspend fun pending(screen: String, shift: String, limit: Int): List<ScreenPulseEntity>
+    @Query("DELETE FROM screen_pulse WHERE batchId = :batch AND screenId = :screen") suspend fun acknowledge(batch: String, screen: String)
+    @Query("UPDATE screen_pulse SET quarantineReason = :reason WHERE batchId = :batch AND screenId = :screen") suspend fun quarantine(batch: String, screen: String, reason: String)
+    @Query("UPDATE screen_pulse SET quarantineReason = 'ASSIGNMENT_CHANGED' WHERE screenId = :screen AND shiftId != :shift AND quarantineReason IS NULL") suspend fun quarantineOtherShifts(screen: String, shift: String)
+    @Query("UPDATE screen_pulse SET quarantineReason = :reason WHERE screenId = :screen AND quarantineReason IS NULL") suspend fun quarantineAll(screen: String, reason: String)
+    @Query("DELETE FROM screen_pulse WHERE createdAt < :before") suspend fun expire(before: Long): Int
+    @Query("DELETE FROM screen_pulse") suspend fun deleteAll(): Int
+}
 @Dao interface PlaybackJournalDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun put(entity: PlaybackJournalEntity)
     @Query("SELECT * FROM playback_journal WHERE eventId = :eventId") suspend fun find(eventId: String): PlaybackJournalEntity?
@@ -76,8 +89,8 @@ internal fun ensureDeliveryQuotaTables(db: androidx.sqlite.db.SupportSQLiteDatab
     db.execSQL("CREATE INDEX IF NOT EXISTS index_quota_consumption_grantId_revision ON quota_consumption (grantId, revision)")
 }
 
-@Database(entities = [ManifestEntity::class, ProofEntity::class, ErrorEntity::class, DeliveryQuotaEntity::class, QuotaConsumptionEntity::class, PlaybackJournalEntity::class], version = 7, exportSchema = false)
-abstract class OoroDatabase : RoomDatabase() { abstract fun manifestDao(): ManifestDao; abstract fun proofDao(): ProofDao; abstract fun errorDao(): ErrorDao; abstract fun deliveryQuotaDao(): DeliveryQuotaDao; abstract fun playbackJournalDao(): PlaybackJournalDao
+@Database(entities = [ManifestEntity::class, ProofEntity::class, ErrorEntity::class, DeliveryQuotaEntity::class, QuotaConsumptionEntity::class, PlaybackJournalEntity::class, ScreenPulseEntity::class], version = 8, exportSchema = false)
+abstract class OoroDatabase : RoomDatabase() { abstract fun manifestDao(): ManifestDao; abstract fun proofDao(): ProofDao; abstract fun errorDao(): ErrorDao; abstract fun deliveryQuotaDao(): DeliveryQuotaDao; abstract fun playbackJournalDao(): PlaybackJournalDao; abstract fun screenPulseDao(): ScreenPulseDao
     companion object {
         internal val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) = ensureDeliveryQuotaTables(db)
@@ -117,10 +130,15 @@ abstract class OoroDatabase : RoomDatabase() { abstract fun manifestDao(): Manif
                 db.execSQL("CREATE TABLE IF NOT EXISTS playback_journal (eventId TEXT NOT NULL PRIMARY KEY, payload TEXT NOT NULL, playedMs INTEGER NOT NULL, bootCount INTEGER)")
             }
         }
+        internal val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS screen_pulse (batchId TEXT NOT NULL, eventId TEXT NOT NULL, screenId TEXT NOT NULL, shiftId TEXT NOT NULL, payload TEXT NOT NULL, createdAt INTEGER NOT NULL, quarantineReason TEXT, PRIMARY KEY(batchId))")
+            }
+        }
         @Volatile private var instance: OoroDatabase? = null
         fun get(context: Context) = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context, OoroDatabase::class.java, "ooro.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build().also { instance = it }
         }
     }
 }

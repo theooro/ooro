@@ -88,3 +88,7 @@ lighthouse-report*
 .codex/
 .aws/
 .impeccable/
+
+# Local Python test bytecode
+__pycache__/
+*.pyc

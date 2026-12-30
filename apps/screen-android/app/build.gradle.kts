@@ -10,7 +10,7 @@ android {
     sourceSets["main"].java.srcDir(rootProject.file("../../packages/link-android/src/main/kotlin"))
     namespace = "com.ooro.screenplayer"; compileSdk = 35
     sourceSets["test"].resources.srcDir("../../../packages/shared-types/fixtures")
-    defaultConfig { applicationId = "com.ooro.screenplayer"; minSdk = 26; targetSdk = 35; versionCode = 21; versionName = "0.3.5-rc.10"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { buildConfigField("boolean", "PULSE_ENABLED", "false"); buildConfigField("boolean", "LINK_ENABLED", "false"); applicationId = "com.ooro.screenplayer"; minSdk = 26; targetSdk = 35; versionCode = 21; versionName = "0.3.5-rc.10"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
 
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
@@ -58,6 +58,8 @@ android {
             manifestPlaceholders["allowCleartext"] = true
             buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
             buildConfigField("boolean", "USE_MOCK_BACKEND", useMockBackend.toString())
+            buildConfigField("boolean", "PULSE_ENABLED", (providers.gradleProperty("ooroScreenPulsePilot").orNull == "true").toString())
+            buildConfigField("boolean", "LINK_ENABLED", (providers.gradleProperty("ooroLinkPilot").orNull == "true").toString())
             buildConfigField("boolean", "ALLOW_DEMO_PAIRING", "true")
             buildConfigField("String", "TECHNICIAN_TEST_SECRET", "\"$technicianTestSecret\""); buildConfigField("boolean", "TECHNICIAN_UNGATED", (project.findProperty("technicianUngated") == "true").toString())
             buildConfigField("String", "DEFAULT_TIMEZONE", "\"Asia/Kolkata\"")

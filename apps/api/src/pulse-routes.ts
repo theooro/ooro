@@ -2,9 +2,9 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from './prisma.js'
-import { requireAuth, requirePermission, response } from './http.js'
+import { authenticateDisplay, requireAuth, requirePermission, response } from './http.js'
 import { ApiError, forbidden } from './errors.js'
-import { lockDriver } from './domain/driver-consent.js'
+import { lockDriver, missingConsents } from './domain/driver-consent.js'
 import { pulseConfig } from './domain/pulse.js'
 import { PULSE_CONSENT_VERSION, PULSE_PURPOSE, pulseConsent, pulseConsentCollectable, pulseConsentHash, pulseDocument } from './domain/pulse-consent.js'
 import { purgePulse, sweepPulse } from './domain/pulse-store.js'
@@ -28,7 +28,7 @@ async function consentView(driverId: string) {
 
 /** Figures for one trip. No coordinates and no samples, for the driver or for staff. */
 const trip = {
-  id: true, startedAt: true, vehicleId: true, organizationId: true, dutySessionId: true, shiftId: true, samplesPurgedAt: true,
+  id: true, source: true, startedAt: true, vehicleId: true, organizationId: true, dutySessionId: true, shiftId: true, samplesPurgedAt: true,
   summary: { select: { algorithmVersion: true, computedAt: true, windowStart: true, windowEnd: true, final: true, durationSeconds: true, coveredSeconds: true, coverage: true, sampleCount: true, usableCount: true, distanceMeters: true, medianSpeedMps: true, p85SpeedMps: true, accelerations: true, brakings: true, turns: true, eventSeconds: true, confidence: true, flags: true } },
 } satisfies Prisma.PulseSessionSelect
 
@@ -38,7 +38,34 @@ async function trips(where: Prisma.PulseSessionWhereInput, { limit, cursor }: z.
   return { trips: rows.slice(0, limit), nextCursor: rows.length > limit ? rows[limit - 1]!.id : null }
 }
 
+/** Resolve only the currently paired screen's own active assignment. No phone credential is accepted. */
+async function screen(request: FastifyRequest) {
+  assertPulseEnabled()
+  const display = await authenticateDisplay(request)
+  if (display.pairingStatus !== 'PAIRED') throw forbidden('Paired screen required')
+  const shift = await prisma.driverShift.findFirst({ where: { displayId: display.id, endedAt: null }, orderBy: { startedAt: 'desc' } })
+  const duty = shift && await prisma.dutySession.findFirst({ where: { driverId: shift.driverId, displayId: display.id, vehicleId: shift.vehicleId, status: 'ACTIVE' }, orderBy: { startedAt: 'desc' } })
+  const owner = shift && await prisma.driver.findFirst({ where: { id: shift.driverId, user: { accountStatus: 'ACTIVE' } }, select: { userId: true } })
+  const access = shift && await prisma.driverAccess.findFirst({ where: { id: shift.accessId, driverId: shift.driverId, displayId: display.id, vehicleId: shift.vehicleId, revokedAt: null }, select: { id: true } })
+  if (!shift || !duty || !owner || !access) throw new ApiError('PULSE_ASSIGNMENT_REQUIRED', 'An active screen shift and duty are required', 403)
+  return { display, shift, duty, principal: { driverId: shift.driverId, userId: owner.userId, displayId: display.id } }
+}
+
 export function registerPulse(app: FastifyInstance) {
+  app.get('/api/device/pulse/context', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store, max-age=0')
+    const { display, shift, duty } = await screen(request)
+    const consent = await pulseConsent(prisma, shift.driverId, pulseConfig())
+    if ((await missingConsents(prisma, shift.driverId)).length) throw new ApiError('CONSENT_REQUIRED', 'Location consent is required', 403)
+    if (consent.state !== 'GRANTED') throw new ApiError('PULSE_CONSENT_REQUIRED', 'Optional Pulse consent is required', 403)
+    // Context is permission to collect optional telemetry for at most 90 seconds, never an ad lease.
+    return response(request, { schemaVersion: 1, producer: { id: display.deviceId, type: 'SCREEN_NATIVE' }, dutySessionId: duty.id, shiftId: shift.id, consentVersion: PULSE_CONSENT_VERSION, expiresAt: new Date(Date.now() + 20_000), serverTime: new Date(), source: 'SCREEN' })
+  })
+  app.post('/api/device/pulse/batches', { bodyLimit: 256 * 1024 }, async request => {
+    const { principal } = await screen(request)
+    return response(request, await ingestPulseBatch({ ...principal, via: 'DIRECT', deviceTime: request.headers['x-ooro-device-time'] }, request.body))
+  })
+
   app.get('/api/driver/pulse/consent', async request => response(request, await consentView((await driver(request)).driverId)))
 
   app.post('/api/driver/pulse/consent', async request => {
@@ -85,11 +112,11 @@ export function registerPulse(app: FastifyInstance) {
   app.get('/api/admin/pulse', async request => {
     assertPulseEnabled()
     const auth = await requirePermission(request, 'pulse:read')
-    const query = page.extend({ from: z.iso.date().optional(), to: z.iso.date().optional(), vehicleId: z.uuid().optional(), organizationId: z.uuid().optional() }).parse(request.query)
+    const query = page.extend({ from: z.iso.date().optional(), to: z.iso.date().optional(), vehicleId: z.uuid().optional(), organizationId: z.uuid().optional(), source: z.enum(['PHONE', 'SCREEN']).default('PHONE') }).parse(request.query)
     // Dates are days in India, where the fleet is.
     const day = (value: string, after = 0) => new Date(Date.parse(`${value}T00:00:00+05:30`) + after * 86_400_000)
     const where: Prisma.PulseSessionWhereInput = {
-      vehicleId: query.vehicleId, organizationId: query.organizationId,
+      source: query.source, vehicleId: query.vehicleId, organizationId: query.organizationId,
       startedAt: { ...(query.from ? { gte: day(query.from) } : {}), ...(query.to ? { lt: day(query.to, 1) } : {}) },
     }
     const [list, sessions, figures] = await Promise.all([
@@ -99,10 +126,10 @@ export function registerPulse(app: FastifyInstance) {
     ])
     const vehicleIds = [...new Set(list.trips.flatMap(row => row.vehicleId ? [row.vehicleId] : []))]
     const vehicles = new Map((await prisma.vehicle.findMany({ where: { id: { in: vehicleIds } }, select: { id: true, registrationNumber: true } })).map(row => [row.id, row.registrationNumber]))
-    await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'PULSE_VIEWED', entityType: 'PulseReport', entityId: 'pulse', after: { from: query.from, to: query.to, vehicleId: query.vehicleId, organizationId: query.organizationId, returned: list.trips.length }, requestId: request.id } })
+    await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'PULSE_VIEWED', entityType: 'PulseReport', entityId: 'pulse', after: { source: query.source, from: query.from, to: query.to, vehicleId: query.vehicleId, organizationId: query.organizationId, returned: list.trips.length }, requestId: request.id } })
     const duration = figures._sum.durationSeconds ?? 0
     return response(request, {
-      asOf: new Date(),
+      asOf: new Date(), source: query.source,
       totals: {
         trips: sessions,
         summarised: figures._count._all,

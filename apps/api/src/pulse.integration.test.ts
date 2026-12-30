@@ -5,7 +5,7 @@ import { app } from './server.js'
 import { prisma } from './prisma.js'
 import { issueTokens } from './http.js'
 import { ingestPulseBatch } from './pulse-ingest.js'
-import { purgePulse, sweepPulse } from './domain/pulse-store.js'
+import { purgePulse, recomputePulse, sweepPulse } from './domain/pulse-store.js'
 import { CONSENT_DOCUMENTS, CONSENT_PURPOSES } from './domain/consent-documents.js'
 import { consentHash, missingConsents } from './domain/driver-consent.js'
 
@@ -200,7 +200,8 @@ test('Pulse ingestion, consent, summaries, staff access and retention', { skip: 
     const session = await duty(who, 6 + 40 / 60, { endedAt: new Date(end) })
     const start = +session.startedAt
     const points = Array.from({ length: 11 }, (_, i) => sample(start + i * 10_000, i))
-    await upload(who, batch(session.id, points.slice(6).reverse()))
+    const firstBatch = await upload(who, batch(session.id, points.slice(6).reverse()))
+    assert.equal(firstBatch.json().data.counts.stored, 5)
     await sweepPulse(prisma)
     const partial = (await call('GET', '/api/driver/pulse/trips', who.headers)).json().data.trips[0]
     assert.equal(partial.summary.coveredSeconds, 40)
@@ -211,6 +212,13 @@ test('Pulse ingestion, consent, summaries, staff access and retention', { skip: 
     assert.ok(Math.abs(full.distanceMeters! - 10 * STEP) < 0.001)
     assert.equal(full.coveredSeconds, 100)
     assert.equal(full.final, true)
+    const currentSession = await prisma.pulseSession.findFirstOrThrow({ where: { driverId: who.id } })
+    await prisma.pulseTripSummary.deleteMany({ where: { sessionId: currentSession.id } })
+    await Promise.all(Array.from({ length: 8 }, () => recomputePulse(prisma, currentSession)))
+    assert.equal(await prisma.pulseTripSummary.count({ where: { session: { driverId: who.id } } }), 1)
+    const concurrent = await read()
+    assert.equal(concurrent.coveredSeconds, 100)
+    assert.ok(Math.abs(concurrent.distanceMeters! - 10 * STEP) < 0.001)
     // Recomputing changes nothing.
     await prisma.pulseSession.updateMany({ where: { driverId: who.id }, data: { dirty: true } })
     await sweepPulse(prisma)

@@ -17,6 +17,8 @@ const FUTURE_MS = 60_000
 export type PulsePrincipal = {
   driverId: string
   userId: string
+  /** Set only by a device-authenticated caller, never copied from the body. */
+  displayId?: string
   via?: 'DIRECT' | 'RELAY'
   /** The producer's clock at the moment of sending, when the transport knows it. */
   deviceTime?: unknown
@@ -38,7 +40,7 @@ export function assertPulseEnabled() {
 const envelope = z.object({
   schemaVersion: z.literal(1),
   batchId: z.uuid(),
-  producer: z.object({ id: z.string().min(8).max(160), type: z.literal('DRIVER_PHONE') }).strict(),
+  producer: z.object({ id: z.string().min(8).max(160), type: z.enum(['DRIVER_PHONE', 'SCREEN_NATIVE']) }).strict(),
   consentVersion: z.number().int(),
   dutySessionId: z.uuid(),
   shiftId: z.uuid().nullable(),
@@ -78,6 +80,8 @@ export async function ingestPulseBatch(principal: PulsePrincipal, batch: unknown
   const input = envelope.parse(batch)
   if (input.samples.length > config.maxSamplesPerBatch) throw new ApiError('BATCH_TOO_LARGE', `A batch holds at most ${config.maxSamplesPerBatch} samples`, 422)
   const { driverId } = principal
+  const source = input.producer.type === 'SCREEN_NATIVE' ? 'SCREEN' : 'PHONE'
+  if ((source === 'SCREEN') !== Boolean(principal.displayId)) throw notAssigned()
   if (!await prisma.driver.findFirst({ where: { id: driverId, userId: principal.userId, user: { accountStatus: 'ACTIVE' } }, select: { id: true } })) throw notAssigned()
   if (!await takeToken(prisma, `pulse:ingest:${driverId}`, { limit: config.batchesPerWindow, windowSeconds: 900, blockSeconds: 60 })) throw new ApiError('PULSE_RATE_LIMITED', 'Too many uploads. Try again shortly.', 429)
   const payloadHash = createHash('sha256').update(canonical(batch)).digest('hex')
@@ -89,22 +93,26 @@ export async function ingestPulseBatch(principal: PulsePrincipal, batch: unknown
     if ((await missingConsents(tx, driverId)).length) throw new ApiError('CONSENT_REQUIRED', 'Consent is required to record location', 403)
     const consent = await pulseConsent(tx, driverId, config)
     if (consent.state !== 'GRANTED' || input.consentVersion !== PULSE_CONSENT_VERSION) throw new ApiError('PULSE_CONSENT_REQUIRED', 'Pulse consent is required', 403)
-    const producer = await tx.driverDevice.findFirst({ where: { driverId, installationId: input.producer.id, revokedAt: null }, select: { id: true } })
+    const producer = source === 'PHONE'
+      ? await tx.driverDevice.findFirst({ where: { driverId, installationId: input.producer.id, revokedAt: null }, select: { id: true } })
+      : await tx.display.findFirst({ where: { id: principal.displayId, deviceId: input.producer.id, pairingStatus: 'PAIRED', deviceTokenHash: { not: null } }, select: { id: true } })
     const duty = await tx.dutySession.findFirst({ where: { id: input.dutySessionId, driverId } })
-    if (!producer || !duty || duty.driverDeviceId !== producer.id) throw notAssigned()
+    if (!producer || !duty || (source === 'PHONE' ? duty.driverDeviceId !== producer.id : duty.displayId !== principal.displayId || duty.status !== 'ACTIVE')) throw notAssigned()
     const prior = await tx.pulseBatch.findUnique({ where: { driverId_batchId: { driverId, batchId: input.batchId } } })
     if (prior && prior.payloadHash !== payloadHash) throw new ApiError('BATCH_CONFLICT', 'This batch id was used for different data', 409)
     if (prior?.complete) return prior.results as unknown as PulseReceipt
 
     const shift = input.shiftId ? await tx.driverShift.findFirst({ where: { id: input.shiftId, driverId } }) : null
+    if (source === 'SCREEN' && (!shift || shift.endedAt || shift.displayId !== principal.displayId || shift.vehicleId !== duty.vehicleId)) throw notAssigned()
+    if (source === 'SCREEN' && !await tx.driverAccess.findFirst({ where: { id: shift!.accessId, driverId, displayId: principal.displayId, vehicleId: shift!.vehicleId, revokedAt: null }, select: { id: true } })) throw notAssigned()
     if (input.shiftId && (!shift || (shift.endedAt && shift.endedAt <= duty.startedAt) || (duty.endedAt && shift.startedAt >= duty.endedAt))) throw notAssigned()
     if (input.rideId && !await tx.ride.findFirst({ where: { id: input.rideId, driverId }, select: { id: true } })) throw notAssigned()
     const window = await assignmentWindow(tx, duty, shift)
-    const assignmentKey = shift?.id ?? 'duty'
+    const assignmentKey = source === 'SCREEN' ? `${shift!.id}:SCREEN:${principal.displayId}` : shift?.id ?? 'duty'
     const session = await tx.pulseSession.upsert({
       where: { dutySessionId_assignmentKey: { dutySessionId: duty.id, assignmentKey } },
       update: {},
-      create: { driverId, dutySessionId: duty.id, shiftId: shift?.id, assignmentKey, vehicleId: shift?.vehicleId ?? duty.vehicleId, displayId: shift?.displayId ?? duty.displayId, organizationId: shift?.organizationId, startedAt: window.start },
+      create: { source, driverId, dutySessionId: duty.id, shiftId: shift?.id, assignmentKey, vehicleId: shift?.vehicleId ?? duty.vehicleId, displayId: shift?.displayId ?? duty.displayId, organizationId: shift?.organizationId, startedAt: window.start },
     })
 
     const now = Date.now()
@@ -137,7 +145,7 @@ export async function ingestPulseBatch(principal: PulsePrincipal, batch: unknown
       const before = pending.get(value.eventId) ?? existing.get(value.eventId)
       if (before) {
         const same = +new Date(before.observedAt) === +observedAt && before.latitude === value.latitude && before.longitude === value.longitude && before.accuracyM === value.accuracyM && before.sessionId === session.id
-          && before.source === 'PHONE' && before.sequence === value.sequence
+          && before.source === source && before.sequence === value.sequence
           && (before.speedMps ?? null) === (value.speedMps ?? null) && (before.speedAccuracyMps ?? null) === (value.speedAccuracyMps ?? null)
           && (before.bearingDeg ?? null) === (value.bearingDeg ?? null) && canonical(before.qualityFlags) === canonical(value.qualityFlags)
         return same ? { eventId, status: 'DUPLICATE' } : rejected('CONFLICT')
@@ -151,7 +159,7 @@ export async function ingestPulseBatch(principal: PulsePrincipal, batch: unknown
       if (window.excluded.some(([from, to]) => at > +from + SLACK_MS && at < +to - SLACK_MS)) return timing('ASSIGNMENT_CHANGED')
       if (held >= config.maxSamplesPerSession) return rejected('SESSION_FULL')
       held++
-      const row = { driverId, sessionId: session.id, eventId: value.eventId, source: 'PHONE', sequence: value.sequence, observedAt, clockOffsetMs: offset, latitude: value.latitude, longitude: value.longitude, accuracyM: value.accuracyM, speedMps: value.speedMps, speedAccuracyMps: value.speedAccuracyMps, bearingDeg: value.bearingDeg, qualityFlags: value.qualityFlags }
+      const row = { driverId, sessionId: session.id, eventId: value.eventId, source, sequence: value.sequence, observedAt, clockOffsetMs: offset, latitude: value.latitude, longitude: value.longitude, accuracyM: value.accuracyM, speedMps: value.speedMps, speedAccuracyMps: value.speedAccuracyMps, bearingDeg: value.bearingDeg, qualityFlags: value.qualityFlags }
       rows.push(row); pending.set(value.eventId, row)
       return { eventId, status: 'STORED' }
     }

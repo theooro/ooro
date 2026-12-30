@@ -1367,6 +1367,13 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                         TechnicianLine("Screen Player", "${BuildConfig.VERSION_NAME} · ${BuildConfig.VERSION_CODE}")
                         TechnicianLine("Backend", backendEnvironment())
                         TechnicianLine("Mock backend", if (BuildConfig.USE_MOCK_BACKEND) "Enabled" else "Disabled")
+                        val pulseState by com.ooro.screenplayer.pulse.ScreenPulseStatus.message.collectAsState()
+                        TechnicianLine("Pulse", pulseState)
+                        if (BuildConfig.PULSE_ENABLED) {
+                            OutlinedButton(onClick = vm::withdrawPulseLocally, modifier = Modifier.fillMaxWidth()) { Text("STOP OPTIONAL PULSE ON THIS SCREEN") }
+                            OutlinedButton(onClick = vm::allowPulseLocally, modifier = Modifier.fillMaxWidth()) { Text("ALLOW ONLY WITH CURRENT DRIVER CONSENT") }
+                        }
+                        TechnicianLine("Link relay", com.ooro.link.LinkBleCapabilities.inspect(context, com.ooro.link.LinkBleCapabilities.Role.SCREEN_PERIPHERAL, BuildConfig.LINK_ENABLED).state.name.replace('_', ' '))
                         TechnicianLine("DeviceOS Agent", if (agentInstalled) "Installed" else "Not detected")
                         Text("THERMAL SENSORS", color = Color(0xFF9AA4AE), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 7.dp))
                         if (thermalSensors.isEmpty()) Text("No readable system sensors", color = Color(0xFFB6C0CA), fontSize = 11.sp)

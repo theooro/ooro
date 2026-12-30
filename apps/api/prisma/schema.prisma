@@ -2640,6 +2640,8 @@ model WidgetSource {
 
 /// One sampling session: one duty session under one assignment. A shift change starts another.
 model PulseSession {
+  /// Native observation streams are summarised independently; never fuse unknown sources.
+  source           String            @default("PHONE")
   id               String            @id @default(uuid()) @db.Uuid
   driverId         String            @db.Uuid
   dutySessionId    String            @db.Uuid
