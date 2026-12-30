@@ -126,7 +126,9 @@ class LinkGattCentral(private val context: Context, private val gate: LinkGattPe
     private var nextFrame = 0
     private var attempts = 0
     private var authorized = false
+    private var ready = false
     private val running = AtomicBoolean(false)
+    private val scanScheduled = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cccd = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
@@ -135,45 +137,64 @@ class LinkGattCentral(private val context: Context, private val gate: LinkGattPe
             if (!running.get() || gatt != null) return
             onState("peer found; authorizing")
             runCatching { scanner?.stopScan(this) }
-            if (!gate.authorize(result.device)) { onState("peer authorization refused"); return }
+            if (!gate.authorize(result.device)) { onState("peer authorization refused"); scheduleScan(); return }
             authorized = true
-            gatt = result.device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+            gatt = runCatching { result.device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE) }
+                .getOrNull() ?: run { authorized = false; onState("connection unavailable; retrying scan"); scheduleScan(); return }
         }
-        override fun onScanFailed(errorCode: Int) { onState("BLE scan failed ($errorCode)") }
+        override fun onScanFailed(errorCode: Int) { onState("BLE scan failed ($errorCode); retry scheduled"); scheduleScan() }
     }
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            if (status != BluetoothGatt.GATT_SUCCESS) { onState("BLE disconnected; queue retained"); reset(g); return }
+            if (g !== this@LinkGattCentral.gatt) { runCatching { g.close() }; return }
+            if (status != BluetoothGatt.GATT_SUCCESS) { onState("BLE disconnected; queue retained"); reset(g); scheduleScan(); return }
             if (newState == BluetoothProfile.STATE_CONNECTED && authorized && gate.stillAuthorized()) {
-                onState("connected; negotiating MTU"); g.requestMtu(247)
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) reset(g)
+                onState("connected; negotiating MTU")
+                if (!g.requestMtu(247)) discoverServices(g)
+            } else if (newState == BluetoothProfile.STATE_CONNECTED) {
+                onState("peer authorization expired; relay stopped")
+                close()
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) { reset(g); scheduleScan() }
         }
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            if (g !== this@LinkGattCentral.gatt) return
             mtuPayload = (if (status == BluetoothGatt.GATT_SUCCESS) mtu else 23) - 3
-            g.discoverServices()
+            discoverServices(g)
         }
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            if (status != BluetoothGatt.GATT_SUCCESS || !gate.stillAuthorized()) { onState("service discovery refused"); close(); return }
+            if (g !== this@LinkGattCentral.gatt) return
+            if (!gate.stillAuthorized()) { onState("peer authorization expired; relay stopped"); close(); return }
+            if (status != BluetoothGatt.GATT_SUCCESS) { onState("service discovery refused; queue retained"); reset(g); scheduleScan(); return }
             val service = g.getService(LinkBleCapabilities.SERVICE_UUID)
             tx = service?.getCharacteristic(LinkGattPeripheral.PHONE_TO_SCREEN)
             val rx = service?.getCharacteristic(LinkGattPeripheral.SCREEN_TO_PHONE)
-            if (tx == null || rx == null || !g.setCharacteristicNotification(rx, true)) { onState("Link GATT service unavailable"); close(); return }
-            rx.getDescriptor(cccd)?.let { descriptor ->
-                descriptor.value = android.bluetooth.BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                g.writeDescriptor(descriptor)
-            }
-            onState("authorized Link GATT ready")
+            if (tx == null || rx == null || !g.setCharacteristicNotification(rx, true)) { onState("Link GATT service unavailable; queue retained"); reset(g); scheduleScan(); return }
+            val descriptor = rx.getDescriptor(cccd)
+            if (descriptor == null) { onState("Link notification channel unavailable; queue retained"); reset(g); scheduleScan(); return }
+            descriptor.value = android.bluetooth.BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            if (!g.writeDescriptor(descriptor)) { onState("Link notification setup failed; queue retained"); reset(g); scheduleScan(); return }
+            onState("authorizing Link notification channel")
         }
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: android.bluetooth.BluetoothGattDescriptor, status: Int) {
-            if (status == BluetoothGatt.GATT_SUCCESS && gate.stillAuthorized()) sendNext()
+            if (g !== this@LinkGattCentral.gatt || descriptor.uuid != cccd) return
+            if (status == BluetoothGatt.GATT_SUCCESS && gate.stillAuthorized()) {
+                ready = true
+                onState("authorized Link GATT ready")
+                sendNext()
+            } else if (!gate.stillAuthorized()) { onState("peer authorization expired; relay stopped"); close() }
+            else { onState("Link notification authorization failed; queue retained"); reset(g); scheduleScan() }
         }
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-            if (status == BluetoothGatt.GATT_SUCCESS && gate.stillAuthorized()) { attempts = 0; nextFrame++; sendNext() }
-            else if (++attempts <= MAX_RETRIES && gate.stillAuthorized()) sendNext()
-            else { onState("transfer interrupted; durable queue retained"); closeConnection() }
+            if (g !== this@LinkGattCentral.gatt || !ready || characteristic.uuid != LinkGattPeripheral.PHONE_TO_SCREEN) return
+            if (!gate.stillAuthorized()) { onState("peer authorization expired; relay stopped"); close() }
+            else if (status == BluetoothGatt.GATT_SUCCESS) { attempts = 0; nextFrame++; sendNext() }
+            else if (++attempts <= MAX_RETRIES) sendNext()
+            else { onState("transfer interrupted; durable queue retained"); reset(g); scheduleScan() }
         }
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-            if (characteristic.uuid == LinkGattPeripheral.SCREEN_TO_PHONE && gate.stillAuthorized()) onFrame(g.device, value.copyOf())
+            if (g !== this@LinkGattCentral.gatt) return
+            if (!gate.stillAuthorized()) { onState("peer authorization expired; relay stopped"); close(); return }
+            if (characteristic.uuid == LinkGattPeripheral.SCREEN_TO_PHONE) onFrame(g.device, value.copyOf())
         }
         @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
@@ -185,35 +206,71 @@ class LinkGattCentral(private val context: Context, private val gate: LinkGattPe
         if (!running.compareAndSet(false, true)) return true
         val bleScanner = manager.adapter?.bluetoothLeScanner ?: run { close(); onState("Bluetooth unavailable"); return false }
         scanner = bleScanner
-        bleScanner.startScan(listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(LinkBleCapabilities.SERVICE_UUID)).build()),
-            ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanCallback)
-        onState("scanning for authorized Link service")
-        return true
+        beginScan()
+        return running.get()
+    }
+
+    private fun beginScan() {
+        if (!running.get() || gatt != null) return
+        try {
+            scanner?.startScan(listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(LinkBleCapabilities.SERVICE_UUID)).build()),
+                ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanCallback)
+            onState("scanning for authorized Link service")
+        } catch (_: SecurityException) {
+            close()
+            onState("Bluetooth permission is required; durable queue retained")
+        } catch (_: IllegalStateException) {
+            onState("Bluetooth scan unavailable; retry scheduled")
+            scheduleScan()
+        }
+    }
+
+    private fun discoverServices(g: BluetoothGatt) {
+        if (g !== this.gatt) return
+        if (!g.discoverServices()) {
+            onState("Link service discovery unavailable; queue retained")
+            reset(g); scheduleScan()
+        }
+    }
+
+    private fun scheduleScan() {
+        if (!running.get() || !scanScheduled.compareAndSet(false, true)) return
+        mainHandler.postDelayed({ scanScheduled.set(false); beginScan() }, RETRY_DELAY_MS)
     }
 
     /** Caller passes only messages already held by the shared durable outbox. */
     @Synchronized fun enqueueMessages(messages: List<String>): Boolean {
-        if (!authorized || !gate.stillAuthorized() || messages.size > 20 || messages.any { it.length > LinkOutbox.MAX_EVENT_BYTES }) return false
+        if (!ready || !authorized || !gate.stillAuthorized() || messages.size > 20 || messages.any { it.length > LinkOutbox.MAX_EVENT_BYTES }) return false
         if (nextFrame < frames.size) return false
         frames = messages.flatMap { LinkBleFrames.split(it, mtuPayload) }; nextFrame = 0; attempts = 0
         sendNext(); return true
     }
     @Synchronized private fun sendNext() {
-        if (!running.get() || !authorized || !gate.stillAuthorized()) { closeConnection(); return }
+        if (!running.get()) return
+        if (!authorized || !gate.stillAuthorized()) { onState("peer authorization expired; relay stopped"); close(); return }
+        if (!ready) return
         if (nextFrame >= frames.size) { if (frames.isNotEmpty()) onState("frames transferred; backend receipt still required"); frames = emptyList(); nextFrame = 0; return }
         val characteristic = tx ?: return
+        val activeGatt = gatt ?: return
         characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         characteristic.value = frames[nextFrame]
-        if (gatt?.writeCharacteristic(characteristic) != true) {
-            if (++attempts > MAX_RETRIES) { onState("GATT backpressure; queue retained"); closeConnection() }
+        if (!activeGatt.writeCharacteristic(characteristic)) {
+            if (++attempts > MAX_RETRIES) { onState("GATT backpressure; queue retained"); reset(activeGatt); scheduleScan() }
             else mainHandler.postDelayed({ sendNext() }, RETRY_DELAY_MS)
         }
     }
-    private fun reset(g: BluetoothGatt) { if (gatt === g) { gatt = null; tx = null; authorized = false; frames = emptyList(); nextFrame = 0 } }
-    private fun closeConnection() { runCatching { gatt?.disconnect() }; runCatching { gatt?.close() }; gatt = null; tx = null; authorized = false }
+    private fun reset(g: BluetoothGatt) {
+        if (gatt === g) { gatt = null; tx = null; authorized = false; ready = false; frames = emptyList(); nextFrame = 0 }
+        runCatching { g.close() }
+    }
+    private fun closeConnection() {
+        runCatching { gatt?.disconnect() }; runCatching { gatt?.close() }
+        gatt = null; tx = null; authorized = false; ready = false; frames = emptyList(); nextFrame = 0
+    }
     override fun close() {
         if (!running.getAndSet(false)) return
         runCatching { scanner?.stopScan(scanCallback) }; scanner = null; closeConnection()
+        mainHandler.removeCallbacksAndMessages(null); scanScheduled.set(false)
         onState("Link GATT stopped")
     }
     companion object { private const val MAX_RETRIES = 3; private const val RETRY_DELAY_MS = 250L }

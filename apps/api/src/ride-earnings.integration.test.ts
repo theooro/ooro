@@ -19,7 +19,8 @@ async function rideFixture() {
   const display = await prisma.display.create({ data: { deviceId: `ride-${token}`, name: 'Synthetic ride screen', deviceTokenHash: hashSecret(token), vehicleId: vehicle.id } })
   await prisma.displayHeartbeat.create({ data: { displayId: display.id, occurredAt: new Date() } })
   await prisma.driverConsentEvent.createMany({ data: CONSENT_PURPOSES.map(purpose => ({ driverId, purpose, action: 'GRANTED', version: CONSENT_DOCUMENTS[purpose].version, locale: 'en', contentHash: consentHash(purpose, 'en'), source: 'DRIVER_APP' })) })
-  await prisma.dutySession.create({ data: { driverId, status: 'ACTIVE', startedAt: new Date() } })
+  const access = await prisma.driverAccess.create({ data: { driverId, vehicleId: vehicle.id, displayId: display.id } })
+  const duty = await prisma.dutySession.create({ data: { driverId, status: 'ACTIVE', startedAt: new Date() } })
   const plan = await prisma.compensationPlan.create({ data: { name: `Synthetic ${token}`, createdBy: user.id, approvedBy: user.id, approvedAt: new Date(), rules: { basePaise: 800, baseBasis: 'RIDE', minDutyMinutes: 0, maxBasePerDay: 1, ridePaise: 0, adPerMinutePaise: 100, compensateCachedPlays: false } } })
   await prisma.driverCompensation.create({ data: { driverId, planId: plan.id, effectiveFrom: new Date(Date.now() - 86_400_000), createdBy: user.id, approvedBy: user.id, approvedAt: new Date() } })
   const campaign = await prisma.campaign.create({ data: { name: `Synthetic earnings ${token}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST' } })
@@ -27,8 +28,17 @@ async function rideFixture() {
   await prisma.displayCampaignAssignment.create({ data: { campaignId: campaign.id, displayId: display.id } })
   await prisma.$executeRaw`UPDATE "DeliveryAuthorization" SET "validFrom" = "validFrom" - interval '1 hour' WHERE "campaignId" = ${campaign.id}::uuid AND "validFrom" > now() at time zone 'utc' - interval '30 minutes'`
   const bearer = (await issueTokens(user.id, 'DRIVER', driverId)).accessToken
-  const send = (eventType: string, eventId = randomUUID()) => app.inject({ method: 'POST', url: '/api/mobility/events', headers: { authorization: `Bearer ${bearer}` }, payload: { events: [{ eventId, provider: 'OORO_NATIVE', eventType }] } })
+  let assignmentEpoch = (await prisma.driverShift.create({ data: { accessId: access.id, driverId, vehicleId: vehicle.id, displayId: display.id } })).id
+  let startedRideOnCurrentShift = false
+  const send = (eventType: string, eventId = randomUUID()) => app.inject({ method: 'POST', url: '/api/mobility/events',
+    headers: { authorization: `Bearer ${bearer}`, 'x-ooro-event-ownership': 'snapshot-v1' },
+    payload: { events: [{ eventId, provider: 'OORO_NATIVE', eventType, timestamp: new Date().toISOString(), dutySessionId: duty.id, assignmentEpoch }] } })
   const start = async () => {
+    if (startedRideOnCurrentShift) {
+      await prisma.driverShift.update({ where: { id: assignmentEpoch }, data: { endedAt: new Date() } })
+      assignmentEpoch = (await prisma.driverShift.create({ data: { accessId: access.id, driverId, vehicleId: vehicle.id, displayId: display.id } })).id
+    }
+    startedRideOnCurrentShift = true
     for (const eventType of ['RIDE_ACCEPTED', 'PASSENGER_PICKED_UP']) assert.equal((await send(eventType)).statusCode, 200)
     const ride = await prisma.ride.findFirstOrThrow({ where: { driverId }, orderBy: { createdAt: 'desc' } })
     await prisma.rideLocation.create({ data: { rideId: ride.id, occurredAt: new Date(), latitude: 12.9, longitude: 77.5, accuracy: 5 } })

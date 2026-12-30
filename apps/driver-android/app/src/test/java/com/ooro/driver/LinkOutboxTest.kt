@@ -34,8 +34,8 @@ class LinkOutboxTest {
     @Before fun reset() { context.getSharedPreferences("ooro_link_outbox_v1", Context.MODE_PRIVATE).edit().clear().commit() }
     private fun b64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
     private fun b64(value: JSONObject) = b64(value.toString().toByteArray())
-    private fun signedPeerMessage(pair: KeyPair, grantId: String, expiresAt: Long = now + 60_000): String {
-        val header = b64(JSONObject().put("alg", "ES256").put("typ", "ooro-link-msg+jws").put("kid", "peer-key"))
+    private fun signedPeerMessage(pair: KeyPair, grantId: String, expiresAt: Long = now + 60_000, keyId: String = "peer-key"): String {
+        val header = b64(JSONObject().put("alg", "ES256").put("typ", "ooro-link-msg+jws").put("kid", keyId))
         val body = b64(JSONObject().put("v", 1).put("eid", UUID.randomUUID().toString()).put("typ", "PULSE_BATCH").put("obs", now)
             .put("exp", expiresAt).put("seq", 1).put("boot", UUID.randomUUID().toString())
             .put("gid", grantId).put("sealed", "a.b.c.d.e"))
@@ -167,6 +167,37 @@ class LinkOutboxTest {
 
         val expiredFrames = LinkBleFrames.split(signedPeerMessage(pair, grantId, expiresAt = now), 512)
         assertEquals(LinkBleFrames.Receiver.Result.REFUSED, receiver.accept(expiredFrames.single(), now, clockTrusted = true))
+    }
+
+    @Test fun twoPeerHarnessTransfersBothDirectionsAcrossInterruptedAndDuplicateFrames() {
+        val driverKey = keys(); val screenKey = keys(); val wrongKey = keys()
+        val grantId = UUID.randomUUID().toString(); val epoch = UUID.randomUUID().toString()
+        val driverInbox = queue("screen-key"); val screenInbox = queue("driver-key")
+        val driverReceiver = LinkBleFrames.Receiver(LinkPeerBinding(grantId, epoch, "driver-key", "screen-key",
+            Base64.getEncoder().encodeToString(screenKey.public.encoded), now + 120_000, setOf("PULSE_BATCH")), driverInbox)
+        val screenReceiver = LinkBleFrames.Receiver(LinkPeerBinding(grantId, epoch, "screen-key", "driver-key",
+            Base64.getEncoder().encodeToString(driverKey.public.encoded), now + 120_000, setOf("PULSE_BATCH")), screenInbox)
+
+        val phoneMessage = signedPeerMessage(driverKey, grantId, keyId = "driver-key")
+        val phoneFrames = LinkBleFrames.split(phoneMessage, 64)
+        assertTrue(phoneFrames.size > 1)
+        assertEquals(LinkBleFrames.Receiver.Result.FRAME_PENDING, screenReceiver.accept(phoneFrames.first(), now, true))
+        // Reconnection restarts the same durable message at frame zero with a new transfer id.
+        val recoveredPhoneFrames = LinkBleFrames.split(phoneMessage, 64)
+        val phoneResults = recoveredPhoneFrames.map { screenReceiver.accept(it, now, true) }
+        assertEquals(LinkBleFrames.Receiver.Result.STORED, phoneResults.last())
+        assertTrue(phoneResults.dropLast(1).all { it == LinkBleFrames.Receiver.Result.FRAME_PENDING })
+        assertEquals(LinkBleFrames.Receiver.Result.DUPLICATE, LinkBleFrames.split(phoneMessage, 512)
+            .single().let { screenReceiver.accept(it, now, true) })
+        val wrong = signedPeerMessage(wrongKey, grantId, keyId = "driver-key")
+        assertEquals(LinkBleFrames.Receiver.Result.REFUSED, LinkBleFrames.split(wrong, 512)
+            .single().let { screenReceiver.accept(it, now, true) })
+
+        val screenMessage = signedPeerMessage(screenKey, grantId, keyId = "screen-key")
+        val screenResults = LinkBleFrames.split(screenMessage, 64).map { driverReceiver.accept(it, now, true) }
+        assertEquals(LinkBleFrames.Receiver.Result.STORED, screenResults.last())
+        assertEquals(1, driverInbox.pending(now).size)
+        assertEquals(1, screenInbox.pending(now).size)
     }
 
     @Test fun deduplicationAndQuotaNeverEvictEarlierEvents() {
