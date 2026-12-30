@@ -32,12 +32,40 @@ interface LinkGattPeerGate {
     fun receive(device: BluetoothDevice, fromPhone: Boolean, frame: ByteArray): ByteArray?
 }
 
+internal object LinkGattCccdPolicy {
+    enum class Decision { ENABLE, DISABLE, REFUSE }
+
+    val DESCRIPTOR_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    val ENABLE_VALUE = byteArrayOf(0x01, 0x00)
+    val DISABLE_VALUE = byteArrayOf(0x00, 0x00)
+
+    fun decide(running: Boolean, authorized: Boolean, descriptorUuid: UUID, characteristicUuid: UUID,
+        preparedWrite: Boolean, offset: Int, value: ByteArray): Decision {
+        if (!running || !authorized || descriptorUuid != DESCRIPTOR_UUID || characteristicUuid != LinkGattPeripheral.SCREEN_TO_PHONE ||
+            preparedWrite || offset != 0) return Decision.REFUSE
+        return when {
+            value.contentEquals(ENABLE_VALUE) -> Decision.ENABLE
+            value.contentEquals(DISABLE_VALUE) -> Decision.DISABLE
+            else -> Decision.REFUSE
+        }
+    }
+
+    fun shouldCommitSubscription(decision: Decision, responseQueued: Boolean): Boolean =
+        responseQueued && decision != Decision.REFUSE
+}
+
+internal object LinkGattConnectionPolicy {
+    fun shouldAccept(running: Boolean, successful: Boolean, peerAuthorized: Boolean): Boolean =
+        running && successful && peerAuthorized
+}
+
 /** Screen-side peripheral. Advertisement contains only the service UUID and no device identity. */
 @SuppressLint("MissingPermission")
 class LinkGattPeripheral(private val context: Context, private val gate: LinkGattPeerGate,
     private val onState: (String) -> Unit = {}) : AutoCloseable {
     private val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val active = ConcurrentHashMap<String, BluetoothDevice>()
+    private val subscribed = ConcurrentHashMap.newKeySet<String>()
     private var server: BluetoothGattServer? = null
     private var advertiser: android.bluetooth.le.BluetoothLeAdvertiser? = null
     private var tx: BluetoothGattCharacteristic? = null
@@ -57,13 +85,59 @@ class LinkGattPeripheral(private val context: Context, private val gate: LinkGat
                 .setConnectable(true).setTimeout(0).build(), AdvertiseData.Builder().addServiceUuid(ParcelUuid(LinkBleCapabilities.SERVICE_UUID)).build(), listener)
         }
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS && gate.authorize(device)) active[device.address] = device
-            else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) active.remove(device.address)
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                val peerAuthorized = if (running.get() && status == BluetoothGatt.GATT_SUCCESS)
+                    runCatching { gate.authorize(device) }.getOrDefault(false) else false
+                if (LinkGattConnectionPolicy.shouldAccept(running.get(), status == BluetoothGatt.GATT_SUCCESS, peerAuthorized)) {
+                    active[device.address] = device
+                }
+                else {
+                    onState("Link peer authorization refused")
+                    disconnectPeer(device)
+                }
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
+                active.remove(device.address); subscribed.remove(device.address)
+            }
+        }
+        override fun onDescriptorWriteRequest(device: BluetoothDevice, requestId: Int,
+            descriptor: android.bluetooth.BluetoothGattDescriptor, preparedWrite: Boolean, responseNeeded: Boolean,
+            offset: Int, value: ByteArray) {
+            val authorized = running.get() && active[device.address] != null && gate.stillAuthorized()
+            val decision = LinkGattCccdPolicy.decide(running.get(), authorized, descriptor.uuid,
+                descriptor.characteristic.uuid, preparedWrite, offset, value)
+            val disconnect = decision == LinkGattCccdPolicy.Decision.REFUSE && !authorized
+            val priorValue = descriptor.value?.copyOf()
+            val response = when (decision) {
+                LinkGattCccdPolicy.Decision.ENABLE -> {
+                    descriptor.value = LinkGattCccdPolicy.ENABLE_VALUE.copyOf()
+                    BluetoothGatt.GATT_SUCCESS
+                }
+                LinkGattCccdPolicy.Decision.DISABLE -> {
+                    descriptor.value = LinkGattCccdPolicy.DISABLE_VALUE.copyOf()
+                    BluetoothGatt.GATT_SUCCESS
+                }
+                LinkGattCccdPolicy.Decision.REFUSE -> {
+                    if (authorized) BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED else BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION
+                }
+            }
+            val responseQueued = !responseNeeded || server?.sendResponse(device, requestId, response, 0, null) == true
+            if (LinkGattCccdPolicy.shouldCommitSubscription(decision, responseQueued)) {
+                when (decision) {
+                    LinkGattCccdPolicy.Decision.ENABLE -> subscribed.add(device.address)
+                    LinkGattCccdPolicy.Decision.DISABLE -> subscribed.remove(device.address)
+                    LinkGattCccdPolicy.Decision.REFUSE -> Unit
+                }
+            } else {
+                descriptor.value = priorValue ?: LinkGattCccdPolicy.DISABLE_VALUE.copyOf()
+                onState("Link notification response unavailable; peer queue retained")
+            }
+            if (disconnect) disconnectPeer(device)
         }
         override fun onCharacteristicWriteRequest(device: BluetoothDevice, requestId: Int, characteristic: BluetoothGattCharacteristic,
             preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray) {
             val allowed = running.get() && characteristic.uuid == PHONE_TO_SCREEN && offset == 0 && !preparedWrite &&
                 active[device.address] != null && gate.stillAuthorized()
+            if (!allowed && active[device.address] != null && !gate.stillAuthorized()) disconnectPeer(device)
             val ack = if (allowed) runCatching { gate.receive(device, true, value) }.getOrNull() else null
             if (responseNeeded) server?.sendResponse(device, requestId,
                 if (allowed) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, 0, ack)
@@ -82,7 +156,7 @@ class LinkGattPeripheral(private val context: Context, private val gate: LinkGat
             BluetoothGattCharacteristic.PERMISSION_WRITE)
         val screenToPhone = BluetoothGattCharacteristic(SCREEN_TO_PHONE,
             BluetoothGattCharacteristic.PROPERTY_NOTIFY, BluetoothGattCharacteristic.PERMISSION_READ)
-        screenToPhone.addDescriptor(android.bluetooth.BluetoothGattDescriptor(CCCD,
+        screenToPhone.addDescriptor(android.bluetooth.BluetoothGattDescriptor(LinkGattCccdPolicy.DESCRIPTOR_UUID,
             android.bluetooth.BluetoothGattDescriptor.PERMISSION_READ or android.bluetooth.BluetoothGattDescriptor.PERMISSION_WRITE))
         service.addCharacteristic(phoneToScreen); service.addCharacteristic(screenToPhone)
         if (!opened.addService(service)) { opened.close(); return failStart() }
@@ -92,24 +166,29 @@ class LinkGattPeripheral(private val context: Context, private val gate: LinkGat
     }
 
     fun notify(device: BluetoothDevice, frame: ByteArray): Boolean {
-        if (!running.get() || !gate.stillAuthorized() || frame.size !in 1..512 || active[device.address] == null) return false
+        if (!running.get() || frame.size !in 1..512 || active[device.address] == null) return false
+        if (!gate.stillAuthorized()) { disconnectPeer(device); return false }
+        if (!subscribed.contains(device.address)) return false
         val characteristic = tx ?: return false
         characteristic.value = frame
         return server?.notifyCharacteristicChanged(device, characteristic, false) == true
     }
 
     private fun failStart(): Boolean { close(); return false }
+    private fun disconnectPeer(device: BluetoothDevice) {
+        active.remove(device.address); subscribed.remove(device.address)
+        runCatching { server?.cancelConnection(device) }
+    }
     override fun close() {
         if (!running.getAndSet(false)) return
         advertiseCallback?.let { cb -> runCatching { advertiser?.stopAdvertising(cb) } }
         active.values.forEach { runCatching { server?.cancelConnection(it) } }
-        active.clear(); runCatching { server?.close() }; server = null; advertiser = null; tx = null
+        active.clear(); subscribed.clear(); runCatching { server?.close() }; server = null; advertiser = null; tx = null
     }
 
     companion object {
         val PHONE_TO_SCREEN = UUID.fromString("f738a71b-bc84-447c-a190-456b38f419b8")
         val SCREEN_TO_PHONE = UUID.fromString("f738a71b-bc84-447c-a190-456b38f419b9")
-        private val CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
 }
 

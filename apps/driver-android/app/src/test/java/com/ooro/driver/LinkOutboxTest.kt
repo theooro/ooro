@@ -7,6 +7,8 @@ import com.ooro.link.LinkReceiptVerifier
 import com.ooro.link.LinkSyncCoordinator
 import com.ooro.link.LinkBleFrames
 import com.ooro.link.LinkPeerBinding
+import com.ooro.link.LinkGattCccdPolicy
+import com.ooro.link.LinkGattConnectionPolicy
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
@@ -58,6 +60,37 @@ class LinkOutboxTest {
             .put("gid", JSONObject.NULL).put("sealed", "a.b.c.d.e$padding"))
         return "$header.$body.${b64(ByteArray(64))}"
     }
+
+    @Test fun cccdSubscriptionRequiresAuthorizedPeerAndExactDescriptorWrite() {
+        val descriptor = LinkGattCccdPolicy.DESCRIPTOR_UUID
+        val characteristic = com.ooro.link.LinkGattPeripheral.SCREEN_TO_PHONE
+        fun decide(authorized: Boolean = true, descriptorUuid: UUID = descriptor, characteristicUuid: UUID = characteristic,
+            prepared: Boolean = false, offset: Int = 0, value: ByteArray = LinkGattCccdPolicy.ENABLE_VALUE) =
+            LinkGattCccdPolicy.decide(true, authorized, descriptorUuid, characteristicUuid, prepared, offset, value)
+
+        assertEquals(LinkGattCccdPolicy.Decision.ENABLE, decide())
+        assertEquals(LinkGattCccdPolicy.Decision.DISABLE, decide(value = LinkGattCccdPolicy.DISABLE_VALUE))
+        assertEquals(LinkGattCccdPolicy.Decision.REFUSE, decide(authorized = false))
+        assertEquals(LinkGattCccdPolicy.Decision.REFUSE, decide(descriptorUuid = UUID.randomUUID()))
+        assertEquals(LinkGattCccdPolicy.Decision.REFUSE, decide(characteristicUuid = UUID.randomUUID()))
+        assertEquals(LinkGattCccdPolicy.Decision.REFUSE, decide(prepared = true))
+        assertEquals(LinkGattCccdPolicy.Decision.REFUSE, decide(offset = 1))
+        assertEquals(LinkGattCccdPolicy.Decision.REFUSE, decide(value = byteArrayOf(2, 0)))
+        assertEquals(LinkGattCccdPolicy.Decision.REFUSE,
+            LinkGattCccdPolicy.decide(false, true, descriptor, characteristic, false, 0, LinkGattCccdPolicy.ENABLE_VALUE))
+        assertTrue(LinkGattCccdPolicy.shouldCommitSubscription(LinkGattCccdPolicy.Decision.ENABLE, responseQueued = true))
+        assertTrue(LinkGattCccdPolicy.shouldCommitSubscription(LinkGattCccdPolicy.Decision.DISABLE, responseQueued = true))
+        assertFalse(LinkGattCccdPolicy.shouldCommitSubscription(LinkGattCccdPolicy.Decision.ENABLE, responseQueued = false))
+        assertFalse(LinkGattCccdPolicy.shouldCommitSubscription(LinkGattCccdPolicy.Decision.REFUSE, responseQueued = true))
+    }
+
+    @Test fun peripheralAcceptsOnlySuccessfulAuthorizedConnectionsWhileRunning() {
+        assertTrue(LinkGattConnectionPolicy.shouldAccept(running = true, successful = true, peerAuthorized = true))
+        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = false, successful = true, peerAuthorized = true))
+        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = true, successful = false, peerAuthorized = true))
+        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = true, successful = true, peerAuthorized = false))
+    }
+
     private fun receipt(entry: LinkOutbox.Entry, result: String = "ACCEPTED", key: PrivateKey = server.private,
                         source: String = entry.producerKeyId, digest: String = entry.digest, event: String = entry.eventId,
                         kid: String = "backend-key", typ: String = "ooro-link-receipt+jws", padding: String = ""): String {
