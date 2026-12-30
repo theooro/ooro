@@ -40,7 +40,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun DriverDashboardV2(vm: DriverAppViewModel) {
     var tab by remember { mutableStateOf("HOME") }
-    LaunchedEffect(Unit) { vm.refreshActivation(); vm.refreshDashboard() }
+    LaunchedEffect(Unit) { vm.refreshActivation(); vm.refreshDashboard(); vm.refreshPulse() }
     Scaffold(bottomBar = {
         NavigationBar {
             listOf("HOME" to "Home", "RIDES" to "Rides", "EARNINGS" to "Earnings", "PROFILE" to "Profile").forEach { (key, label) ->
@@ -155,6 +155,7 @@ private fun DriverProfileTab(vm: DriverAppViewModel, modifier: Modifier) {
         Text(data?.name ?: "Profile unavailable")
         Text(data?.city ?: "City not provided")
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) { Text("Verification: ${data?.onboardingStatus ?: "Unknown"}"); Text("Beneficiary: ${data?.beneficiaryStatus ?: "Not submitted"}") } }
+        com.ooro.driver.pulse.PulsePanel(vm)
         Text("Permissions refresh from Android settings when the app resumes.")
         TextButton(onClick = { vm.logout() }) { Text("Log out") }
     }

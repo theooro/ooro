@@ -16,6 +16,8 @@ import java.time.Instant
 class DriverSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val db = DriverDatabase.get(applicationContext)
+        val pulse = com.ooro.driver.pulse.PulseNative(db, com.ooro.driver.pulse.PulseSettings(applicationContext))
+        pulse.expireAll() // Optional retention also runs when the pilot is off or no account is signed in.
         val session = SecureSessionStore(applicationContext)
         val driverId = session.get()?.driverId ?: return Result.success()
         var retry = false
@@ -40,6 +42,8 @@ class DriverSyncWorker(context: Context, params: WorkerParameters) : CoroutineWo
                         if (DriverDutyLocationService.trackingSessionId == dutyId) applicationContext.stopService(Intent(applicationContext, DriverDutyLocationService::class.java))
                     }) retry = true
             }
+            // Optional analytics cannot hold back consent withdrawal, rides or duty uploads.
+            queue { if (pulse.upload(driverId, { session.get()?.driverId }, api)) retry = true }
         }.onFailure { retry = true }
         return if (retry) Result.retry() else Result.success()
     }

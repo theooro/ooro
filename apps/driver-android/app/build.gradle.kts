@@ -32,7 +32,7 @@ android {
     sourceSets["main"].java.srcDir(rootProject.file("../../packages/link-android/src/main/kotlin"))
     namespace = "com.ooro.driver"
     compileSdk = 35
-    defaultConfig { applicationId = "com.ooro.driver"; minSdk = 26; targetSdk = 35; versionCode = 2; versionName = "0.1.1-rc.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; testBuildType = "isolated" }
+    defaultConfig { buildConfigField("boolean", "PULSE_ENABLED", "false"); applicationId = "com.ooro.driver"; minSdk = 26; targetSdk = 35; versionCode = 2; versionName = "0.1.1-rc.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; testBuildType = "isolated" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
@@ -41,6 +41,7 @@ android {
         debug { manifestPlaceholders["allowCleartext"] = true; buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8080\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "true"); buildConfigField("boolean", "ALLOW_DEBUG_SIMULATION", "true"); buildConfigField("boolean", "INTERNAL_NOTIFICATION_FIXTURE", "true") }
         create("isolated") {
             initWith(getByName("debug")); applicationIdSuffix = ".isolated"; versionNameSuffix = "-isolated"; matchingFallbacks += listOf("debug")
+            buildConfigField("boolean", "PULSE_ENABLED", (providers.gradleProperty("ooroPulsePilot").orNull == "true").toString())
             // Acceptance against a local API: -PooroLiveApiUrl=http://10.0.2.2:8080
             providers.gradleProperty("ooroLiveApiUrl").orNull?.let { url -> buildConfigField("String", "API_BASE_URL", "\"$url\""); buildConfigField("boolean", "USE_MOCK_BACKEND", "false") }
         }

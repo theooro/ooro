@@ -22,6 +22,12 @@ data class ShiftOption(val accessId: String, val registration: String, val activ
 /** Starting duty takes the screen shift only when there is exactly one, so a rental driver never takes over the wrong vehicle. */
 fun autoShiftChoice(options: List<ShiftOption>): ShiftOption? = options.singleOrNull()?.takeUnless { it.mine }
 interface DriverApi {
+    suspend fun pulseConsent(): com.ooro.driver.pulse.PulseConsent = throw UnsupportedOperationException("Pulse unavailable")
+    suspend fun grantPulseConsent(consent: com.ooro.driver.pulse.PulseConsent) { throw UnsupportedOperationException("Pulse unavailable") }
+    suspend fun withdrawPulseConsent() { throw UnsupportedOperationException("Pulse unavailable") }
+    suspend fun sendPulseBatch(payload: String): com.ooro.driver.pulse.PulseReceipt = throw UnsupportedOperationException("Pulse unavailable")
+    suspend fun pulseTrips(): List<com.ooro.driver.pulse.PulseTrip> = emptyList()
+
     suspend fun requestDim(): DimRequest = throw UnsupportedOperationException()
     suspend fun dimStatus(commandId: String): String = throw UnsupportedOperationException()
     suspend fun pairableVehicles(): List<PairableVehicle> = emptyList()
@@ -175,6 +181,28 @@ class HttpDriverApi(private val baseUrl: String, private val renew: suspend (Str
             throw ApiException(connection.responseCode, message.ifBlank { "Request failed (HTTP ${connection.responseCode})" }, runCatching { JSONObject(body).optJSONObject("error")?.optString("code") }.getOrNull())
         }
         connection.inputStream.bufferedReader().use { it.readText() }
+    }
+    override suspend fun pulseConsent(): com.ooro.driver.pulse.PulseConsent {
+        val row = data(request("/api/driver/pulse/consent", "GET"))
+        return com.ooro.driver.pulse.PulseConsent(row.getString("state"), row.getInt("version"), row.getString("contentHash"), row.getBoolean("collectable"), row.getString("title"), row.getString("body"), row.getBoolean("draft"))
+    }
+    override suspend fun grantPulseConsent(consent: com.ooro.driver.pulse.PulseConsent) {
+        request("/api/driver/pulse/consent", "POST", JSONObject().put("version", consent.version).put("locale", "en").put("contentHash", consent.contentHash).toString())
+    }
+    override suspend fun withdrawPulseConsent() { request("/api/driver/pulse/consent/withdraw", "POST", "{}") }
+    override suspend fun sendPulseBatch(payload: String): com.ooro.driver.pulse.PulseReceipt {
+        val row = data(request("/api/driver/pulse/batches", "POST", payload))
+        val results = row.getJSONArray("results")
+        return com.ooro.driver.pulse.PulseReceipt(row.getString("batchId"), row.getString("receiptId"), (0 until results.length()).map { results.getJSONObject(it) }.filter { !it.isNull("eventId") }.associate {
+            it.getString("eventId") to (it.getString("status") to it.optString("reason").takeIf(String::isNotBlank))
+        })
+    }
+    override suspend fun pulseTrips(): List<com.ooro.driver.pulse.PulseTrip> {
+        val rows = data(request("/api/driver/pulse/trips?limit=10", "GET")).getJSONArray("trips")
+        return (0 until rows.length()).map { rows.getJSONObject(it) }.map { row ->
+            val summary = row.optJSONObject("summary")
+            com.ooro.driver.pulse.PulseTrip(row.getString("id"), row.getString("startedAt"), summary?.takeUnless { it.isNull("coverage") }?.getDouble("coverage"), summary?.takeUnless { it.isNull("distanceMeters") }?.getDouble("distanceMeters"), summary?.optString("confidence"))
+        }
     }
     override suspend fun driverAuthConfig(): DriverAuthConfig { val row = data(request("/api/driver/auth/config", "GET")); return DriverAuthConfig(row.optBoolean("emailEnabled"), row.optBoolean("googleEnabled"), row.optBoolean("phoneEnabled"), row.optString("googleWebClientId").takeIf { it.isNotBlank() }) }
     override suspend fun requestEmailOtp(email: String) { request("/api/driver/auth/email/request-otp", "POST", JSONObject().put("email", email.trim()).toString()) }
