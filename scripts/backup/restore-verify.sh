@@ -52,7 +52,17 @@ crypt --decrypt "$manifest" > "$scratch/expected" || die "cannot decrypt the man
 [[ $(head -n 1 "$scratch/expected") == "dump-sha256 = $(sha256sum < "$dump" | cut -d' ' -f1)" ]] || die "the dump does not match its manifest"
 crypt --decrypt "$dump" > /dev/null || die "cannot decrypt the dump"
 
-crypt --decrypt "$dump" | pg pg_restore --exit-on-error --single-transaction --no-owner --no-privileges --dbname="$PGDATABASE" \
+# Newer pg_dump clients emit SET transaction_timeout, which PostgreSQL 16 and
+# older do not recognize. Convert the custom archive to SQL and remove only
+# that optional session setting when restoring to an older server. The restore
+# still runs in one transaction and stops on the first error.
+server_version=$(query -c 'SHOW server_version_num')
+crypt --decrypt "$dump" | pg pg_restore --exit-on-error --no-owner --no-privileges --file="$scratch/restore.sql" \
+  || die "could not read the encrypted dump; target was not changed"
+if (( server_version < 170000 )); then
+  sed -i '/^SET transaction_timeout = 0;$/d' "$scratch/restore.sql"
+fi
+pg psql -X --set=ON_ERROR_STOP=1 --single-transaction --dbname="$PGDATABASE" --file="$scratch/restore.sql" \
   || die "restore failed; nothing was committed"
 
 { head -n 1 "$scratch/expected"; query < "$here/manifest.sql" | sed '/^__END__$/d'; } > "$scratch/actual"

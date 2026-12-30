@@ -10,6 +10,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.ooro.driver.data.DriverDatabase
 import com.ooro.driver.data.SecureSessionStore
 import com.ooro.driver.data.Session
+import com.ooro.driver.domain.DutySessionSummary
 import com.ooro.driver.domain.NormalizedRideEvent
 import com.ooro.driver.domain.RideEventType
 import com.ooro.driver.network.MockDriverApi
@@ -58,6 +59,10 @@ class IndependentCaptureOwnershipTest {
         try {
             SessionRenewal.signIn(Session("alice-access", "alice-refresh", "alice"))
             assertEquals("alice", store.get()!!.driverId)
+            val dashboardField = DriverAppViewModel::class.java.getDeclaredField("_dashboard").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val dashboard = dashboardField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<DashboardState>
+            dashboard.value = dashboard.value.copy(dutySession = DutySessionSummary("duty-alice", "ACTIVE", Instant.parse("2026-12-29T00:00:00Z")))
             val event = NormalizedRideEvent(eventId = "captured-by-alice", provider = "RAPIDO", eventType = RideEventType.RIDE_ACCEPTED, timestamp = Instant.parse("2026-12-29T00:00:00Z"), confidence = 1.0)
             val capture = DriverAppViewModel::class.java.getDeclaredMethod("handleRideEvent", NormalizedRideEvent::class.java).apply { isAccessible = true }
             capture.invoke(vm, event)

@@ -35,7 +35,7 @@ class IndependentLegacyQueueMigrationTest {
             raw.execSQL("ALTER TABLE ride_locations_v4 RENAME TO ride_locations")
             raw.execSQL("PRAGMA user_version = 4")
             seed.close()
-            val migrated = Room.databaseBuilder(context, DriverDatabase::class.java, name).allowMainThreadQueries().addMigrations(MIGRATION_4_5).build()
+            val migrated = Room.databaseBuilder(context, DriverDatabase::class.java, name).allowMainThreadQueries().addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
             try {
                 // Opening through Room validates the full migrated schema, unlike minimal table stubs.
                 assertEquals("bob", migrated.driverState().current()!!.driverId)
