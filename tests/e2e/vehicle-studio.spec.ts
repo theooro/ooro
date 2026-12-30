@@ -9,7 +9,7 @@ test("studio ships semantic content, canonical and fallback without JavaScript",
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Your brand.In the real world.");
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", "https://theooro.com/studio");
   await expect(page.getByRole("heading", { name: "From concept to campaign." })).toBeVisible();
-  await expect(page.getByText(/Simulation only — this preview does not publish or schedule a campaign/)).toBeVisible();
+  await expect(page.getByText(/This tool does not quote prices, calculate reach or reserve inventory/)).toBeVisible();
   expect(await page.content()).toContain("prepare a campaign brief");
   await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
   const graph = await page.locator('script[type="application/ld+json"]').last().textContent();
