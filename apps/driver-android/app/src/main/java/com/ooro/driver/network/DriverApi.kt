@@ -43,7 +43,7 @@ interface DriverApi {
     suspend fun refreshSession(session: Session): Session
     suspend fun logout(refreshToken: String)
     suspend fun pairDisplay(code: String, driverId: String, vehicleId: String): DisplayBinding
-    suspend fun sendRideEvents(events: List<NormalizedRideEvent>)
+    suspend fun sendRideEvents(events: List<NormalizedRideEvent>): UploadReceipt
     suspend fun sendLocations(samples: List<LocationSample>)
     suspend fun sendProof(proofs: List<ProofOfPlay>)
     suspend fun requestPayout(amountMinor: Long, method: String): PayoutResponse
@@ -104,7 +104,7 @@ class MockDriverApi(
     override suspend fun refreshSession(session: Session) = session
     override suspend fun logout(refreshToken: String) = Unit
     override suspend fun pairDisplay(code: String, driverId: String, vehicleId: String): DisplayBinding { require(code.replace(" ", "").uppercase() in setOf("OORO-DEMO", "742981")) { "Invalid development display code" }; return DisplayBinding("OORO-DEMO", vehicleId, "Demo Display", DisplayState.IDLE_SLEEP, Instant.now(), "1.0.0", 1, networkType = NetworkType.WIFI) }
-    override suspend fun sendRideEvents(events: List<NormalizedRideEvent>) = Unit
+    override suspend fun sendRideEvents(events: List<NormalizedRideEvent>) = UploadReceipt(events.map { it.eventId }.toSet(), emptyMap())
     override suspend fun sendLocations(samples: List<LocationSample>) = Unit
     override suspend fun sendProof(proofs: List<ProofOfPlay>) = Unit
     override suspend fun requestPayout(amountMinor: Long, method: String) = PayoutResponse("payout-demo", PayoutStatus.PROCESSING)
@@ -151,6 +151,21 @@ class MockDriverApi(
 /** What the server did with each record sent. Anything in neither list must be kept and sent again. */
 data class UploadReceipt(val accepted: Set<String>, val rejected: Map<String, String>)
 
+/** A partial/unknown response leaves unresolved IDs queued for retry. */
+fun mobilityEventsReceipt(body: String): UploadReceipt {
+    val data = JSONObject(body).optJSONArray("data") ?: return UploadReceipt(emptySet(), emptyMap())
+    val accepted = linkedSetOf<String>()
+    val rejected = linkedMapOf<String, String>()
+    for (i in 0 until data.length()) {
+        val item = data.optJSONObject(i) ?: continue
+        val id = item.optString("eventId").takeIf(String::isNotBlank) ?: continue
+        val refusal = item.optJSONObject("rejected")
+        if (refusal != null) rejected[id] = refusal.optString("code", "REJECTED")
+        else if (!item.has("error")) accepted += id
+    }
+    return UploadReceipt(accepted, rejected)
+}
+
 /** A server that predates per-record answers stored everything it answered 2xx to. */
 fun uploadReceipt(body: String, sent: List<String>): UploadReceipt {
     val data = JSONObject(body).optJSONObject("data")
@@ -166,15 +181,15 @@ class HttpDriverApi(private val baseUrl: String, private val renew: suspend (Str
     private fun data(response: String): JSONObject = JSONObject(response).optJSONObject("data") ?: JSONObject(response)
     private fun arrayData(response: String): org.json.JSONArray = JSONObject(response).optJSONArray("data") ?: org.json.JSONArray(response)
     /** Access tokens are short-lived, so one refusal is answered by renewing the session and trying once more. */
-    private suspend fun request(path: String, method: String, body: String? = null): String {
+    private suspend fun request(path: String, method: String, body: String? = null, headers: Map<String, String> = emptyMap()): String {
         val used = token()
-        return try { attempt(path, method, body) } catch (refused: ApiException) {
+        return try { attempt(path, method, body, headers) } catch (refused: ApiException) {
             if (refused.status != 401 || used == null || path.startsWith("/api/auth/") || !renew(used)) throw refused
-            attempt(path, method, body)
+            attempt(path, method, body, headers)
         }
     }
-    private suspend fun attempt(path: String, method: String, body: String? = null): String = withContext(Dispatchers.IO) {
-        val connection = (URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection).apply { requestMethod = method; connectTimeout = 10_000; readTimeout = 15_000; setRequestProperty("Accept", "application/json"); setRequestProperty("X-Ooro-Device-Time", System.currentTimeMillis().toString()); token()?.let { setRequestProperty("Authorization", "Bearer $it") }; if (body != null) { doOutput = true; setRequestProperty("Content-Type", "application/json"); outputStream.use { it.write(body.toByteArray()) } } }
+    private suspend fun attempt(path: String, method: String, body: String? = null, headers: Map<String, String> = emptyMap()): String = withContext(Dispatchers.IO) {
+        val connection = (URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection).apply { requestMethod = method; connectTimeout = 10_000; readTimeout = 15_000; setRequestProperty("Accept", "application/json"); setRequestProperty("X-Ooro-Device-Time", System.currentTimeMillis().toString()); headers.forEach { (name, value) -> setRequestProperty(name, value) }; token()?.let { setRequestProperty("Authorization", "Bearer $it") }; if (body != null) { doOutput = true; setRequestProperty("Content-Type", "application/json"); outputStream.use { it.write(body.toByteArray()) } } }
         if (connection.responseCode !in 200..299) {
             val body = (connection.errorStream ?: connection.inputStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
             val message = runCatching { JSONObject(body).optJSONObject("error")?.optString("message") }.getOrNull().orEmpty()
@@ -252,7 +267,14 @@ class HttpDriverApi(private val baseUrl: String, private val renew: suspend (Str
         return row.getString("status")
     }
     override suspend fun pairDisplay(code: String, driverId: String, vehicleId: String): DisplayBinding { val result = data(request("/api/displays/pair", "POST", JSONObject().put("pairingCode", code.replace(" ", "")).put("vehicleId", vehicleId).toString())); return DisplayBinding(result.getString("displayId"), vehicleId, result.optString("displayName", "OORO Display"), DisplayState.IDLE_SLEEP) }
-    override suspend fun sendRideEvents(events: List<NormalizedRideEvent>) { request("/api/mobility/events", "POST", JSONObject().put("events", org.json.JSONArray(events.map { JSONObject().put("eventId", it.eventId).put("provider", it.provider).put("eventType", it.eventType.name).put("timestamp", it.timestamp.toString()).put("confidence", it.confidence).put("source", "NOTIFICATION").put("sourcePackage", it.sourcePackage).put("evidenceClass", it.evidence.name).put("diagnosticCode", it.diagnosticCode) })).toString()) }
+    override suspend fun sendRideEvents(events: List<NormalizedRideEvent>): UploadReceipt {
+        val rows = org.json.JSONArray(events.map { event -> JSONObject().put("eventId", event.eventId).put("provider", event.provider)
+            .put("eventType", event.eventType.name).put("timestamp", event.timestamp.toString()).put("confidence", event.confidence)
+            .put("source", "NOTIFICATION").put("sourcePackage", event.sourcePackage).put("evidenceClass", event.evidence.name)
+            .put("diagnosticCode", event.diagnosticCode).put("dutySessionId", event.dutySessionId)
+            .put("assignmentEpoch", event.assignmentEpoch) })
+        return mobilityEventsReceipt(request("/api/mobility/events", "POST", JSONObject().put("events", rows).toString(), mapOf("X-Ooro-Event-Ownership" to "snapshot-v1")))
+    }
     override suspend fun sendLocations(samples: List<LocationSample>) { samples.groupBy { it.rideId }.forEach { (rideId, points) -> request("/api/rides/$rideId/locations", "POST", JSONObject().put("points", org.json.JSONArray(points.map { JSONObject().put("timestamp", it.timestamp.toString()).put("latitude", it.latitude).put("longitude", it.longitude).put("accuracy", it.accuracyMeters).put("speed", it.speedMps).put("bearing", it.bearing) })).toString()) } }
     override suspend fun sendProof(proofs: List<ProofOfPlay>) { request("/api/device/proof-of-play", "POST", JSONObject().put("events", org.json.JSONArray(proofs.map { JSONObject().put("proofId", it.proofId).put("rideId", it.rideId).put("displayId", it.displayId).put("creativeId", it.creativeId).put("playbackStartedAt", it.playbackStartedAt.toString()).put("playbackEndedAt", it.playbackEndedAt?.toString()).put("expectedDuration", it.expectedDurationSeconds).put("actualDuration", it.actualDurationSeconds).put("manifestVersion", it.manifestVersion).put("playerVersion", it.playerVersion).put("playbackCompleted", it.playbackCompleted) })).toString()) }
     override suspend fun requestPayout(amountMinor: Long, method: String): PayoutResponse { val result = data(request("/api/payouts", "POST", JSONObject().put("amountMinor", amountMinor).put("payoutMethodId", method).put("idempotencyKey", "android-${System.currentTimeMillis()}-$amountMinor").toString())); return PayoutResponse(result.getString("id"), PayoutStatus.valueOf(result.optString("status", "PROCESSING"))) }

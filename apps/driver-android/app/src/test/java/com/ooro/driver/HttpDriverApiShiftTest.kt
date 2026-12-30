@@ -3,6 +3,8 @@ package com.ooro.driver
 import com.ooro.driver.network.HttpDriverApi
 import com.ooro.driver.network.ShiftOption
 import com.ooro.driver.network.autoShiftChoice
+import com.ooro.driver.domain.NormalizedRideEvent
+import com.ooro.driver.domain.RideEventType
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertFalse
@@ -19,6 +21,7 @@ import kotlin.concurrent.thread
 /** Drives the real HTTP client against a stub that answers like the API. */
 class HttpDriverApiShiftTest {
     private val requests = mutableListOf<Pair<String, String>>()
+    private val requestHeaders = mutableListOf<Pair<String, String>>()
     private val replies = mutableMapOf<String, String>()
     private val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
 
@@ -33,7 +36,12 @@ class HttpDriverApiShiftTest {
         fun line() = buildString { while (true) { val c = input.read(); if (c < 0 || c == '\n'.code) break; if (c != '\r'.code) append(c.toChar()) } }
         val (method, path) = line().split(" ")
         var length = 0
-        while (true) { val header = line(); if (header.isEmpty()) break; if (header.startsWith("Content-Length:", true)) length = header.substringAfter(':').trim().toInt() }
+        while (true) {
+            val header = line()
+            if (header.isEmpty()) break
+            if (header.startsWith("Content-Length:", true)) length = header.substringAfter(':').trim().toInt()
+            if (header.startsWith("X-Ooro-Event-Ownership:", true)) requestHeaders += "X-Ooro-Event-Ownership" to header.substringAfter(':').trim()
+        }
         val body = ByteArray(length).also { var read = 0; while (read < length) read += input.read(it, read, length - read) }
         val key = "$method $path"
         requests += key to String(body)
@@ -56,6 +64,12 @@ class HttpDriverApiShiftTest {
         val body = JSONObject(requests.single().second)
         assertEquals("v1", body.getString("vehicleId"))
         assertEquals("abcd2345", body.getString("pairingCode"))
+    }
+
+    @Test fun rideEventUploadDeclaresCapturedOwnershipCapability() = runBlocking {
+        replies["POST /api/mobility/events"] = """{"data":[]}"""
+        api.sendRideEvents(listOf(NormalizedRideEvent(provider = "UBER", eventType = RideEventType.RIDE_ACCEPTED, confidence = 0.9)))
+        assertEquals("snapshot-v1", requestHeaders.last { it.first == "X-Ooro-Event-Ownership" }.second)
     }
 
     @Test fun startingAShiftNamesTheShiftItReplaces() = runBlocking {

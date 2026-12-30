@@ -246,7 +246,44 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
     fun logout() { context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java)); viewModelScope.launch { runCatching { endOwnShifts() }; val ended = SessionRenewal.signOut(); runCatching { if (ended != null) api.logout(ended.refreshToken) }; _mode.value = AppMode.LOGIN; _dashboard.value = DashboardState(); _pulse.value = com.ooro.driver.pulse.PulseUiState() } }
     fun clearMessage() { _message.value = null }
     fun simulate(event: RideEventType) { if (!BuildConfig.ALLOW_DEBUG_SIMULATION) return; handleRideEvent(NormalizedRideEvent(provider = "DEBUG", eventType = event, confidence = 1.0)) }
-    private fun handleRideEvent(event: NormalizedRideEvent) { val current = _dashboard.value.activeRide; val machine = RideStateMachine(); val next = if (current == null) { RideCandidate(provider = event.provider, state = runCatching { machine.reduce(RideState.IDLE, event.eventType) }.getOrDefault(RideState.IDLE)) } else current.copy(state = runCatching { machine.reduce(current.state, event.eventType) }.getOrDefault(current.state), pickupAt = if (event.eventType == RideEventType.PASSENGER_PICKED_UP) event.timestamp else current.pickupAt, completedAt = if (event.eventType == RideEventType.RIDE_COMPLETED) event.timestamp else current.completedAt); _dashboard.value = _dashboard.value.copy(activeRide = next, display = when (next.state) { RideState.ACTIVE_VERIFIED -> _dashboard.value.display?.copy(state = DisplayState.ACTIVE_PLAYBACK); RideState.CANCELLED, RideState.COMPLETED -> _dashboard.value.display?.copy(state = DisplayState.ENDING_SESSION); else -> _dashboard.value.display }); viewModelScope.launch { database.rides().save(RideEntity(next.id, next.provider, next.state.name, next.createdAt.toString(), next.pickupAt?.toString(), next.completedAt?.toString(), next.verification?.score, next.verification?.status?.name, next.verifiedAdSeconds)); database.rides().addEvent(RideEventEntity(eventId = event.eventId, rideId = next.id, provider = event.provider, type = event.eventType.name, timestamp = event.timestamp.toString(), confidence = event.confidence, sourcePackage = event.sourcePackage, evidence = event.evidence.name, diagnosticCode = event.diagnosticCode, driverId = sessionStore.get()?.driverId)) } }
+    private fun handleRideEvent(event: NormalizedRideEvent) {
+        val dutySessionId = _dashboard.value.dutySession?.id
+        val assignmentEpoch = _shifts.value.firstOrNull { it.mine }?.activeShiftId
+        val ownership = snapshotRideEventOwnership(sessionStore.get()?.driverId, dutySessionId, assignmentEpoch)
+        val current = _dashboard.value.activeRide
+        val machine = RideStateMachine()
+        val next = if (current == null) {
+            RideCandidate(provider = event.provider, state = runCatching { machine.reduce(RideState.IDLE, event.eventType) }.getOrDefault(RideState.IDLE))
+        } else current.copy(
+            state = runCatching { machine.reduce(current.state, event.eventType) }.getOrDefault(current.state),
+            pickupAt = if (event.eventType == RideEventType.PASSENGER_PICKED_UP) event.timestamp else current.pickupAt,
+            completedAt = if (event.eventType == RideEventType.RIDE_COMPLETED) event.timestamp else current.completedAt,
+        )
+        _dashboard.value = _dashboard.value.copy(activeRide = next, display = when (next.state) {
+            RideState.ACTIVE_VERIFIED -> _dashboard.value.display?.copy(state = DisplayState.ACTIVE_PLAYBACK)
+            RideState.CANCELLED, RideState.COMPLETED -> _dashboard.value.display?.copy(state = DisplayState.ENDING_SESSION)
+            else -> _dashboard.value.display
+        })
+        viewModelScope.launch {
+            val ride = RideEntity(next.id, next.provider, next.state.name, next.createdAt.toString(), next.pickupAt?.toString(), next.completedAt?.toString(), next.verification?.score, next.verification?.status?.name, next.verifiedAdSeconds)
+            val row = RideEventEntity(
+                eventId = event.eventId, rideId = next.id, provider = event.provider, type = event.eventType.name,
+                timestamp = event.timestamp.toString(), confidence = event.confidence, sourcePackage = event.sourcePackage,
+                evidence = event.evidence.name, diagnosticCode = event.diagnosticCode,
+                driverId = ownership?.driverId, dutySessionId = ownership?.dutySessionId,
+                assignmentEpoch = ownership?.assignmentEpoch,
+                quarantineReason = when { ownership == null -> "CAPTURE_OWNER_UNAVAILABLE"; ownership.assignmentEpoch == null -> "CAPTURE_ASSIGNMENT_UNKNOWN"; else -> null },
+            )
+            if (ownership == null) {
+                database.rides().save(ride)
+                database.rides().addEvent(row)
+            } else {
+                persistRideEventCapture(ownership, { database.rides().save(ride) }) { snapshot ->
+                    database.rides().addEvent(row.copy(driverId = snapshot.driverId, dutySessionId = snapshot.dutySessionId, assignmentEpoch = snapshot.assignmentEpoch))
+                }
+            }
+        }
+    }
     override fun onCleared() { NormalizedRideEventBus.unsubscribe(eventListener); otpCountdownJob?.cancel(); super.onCleared() }
     companion object { fun factory(context: Context) = object : ViewModelProvider.Factory { override fun <T : ViewModel> create(modelClass: Class<T>): T { val db = DriverDatabase.get(context); val store = SecureSessionStore(context); val mockPrefs = context.getSharedPreferences("driver_mock", Context.MODE_PRIVATE); val api = if (BuildConfig.USE_MOCK_BACKEND) MockDriverApi(scenario = { mockPrefs.getString("scenario", "APPROVED") ?: "APPROVED" }, submittedProvider = { mockPrefs.getBoolean("submitted", false) }, markSubmitted = { mockPrefs.edit().putBoolean("submitted", true).apply() }) else HttpDriverApi(BuildConfig.API_BASE_URL) { store.get()?.accessToken }; return DriverAppViewModel(db, store, api, context) as T } } }
 }

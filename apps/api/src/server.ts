@@ -1830,22 +1830,34 @@ app.post('/api/device/commands/:commandId/ack', async (request, reply) => {
 })
 app.post('/api/device/unpair', async (request, reply) => { const display = await authenticateDisplay(request); await prisma.display.update({ where: { id: display.id }, data: { deviceTokenHash: null, state: 'UNPAIRED', pairingStatus: 'UNPAIRED', pairedAt: null } }); return ok(request, { unpaired: true }, reply) })
 
-const eventSchema = z.object({ eventId: z.string().min(4).max(160), provider: z.enum(MOBILITY_PROVIDERS), eventType: z.enum(MOBILITY_EVENT_TYPES), timestamp: z.coerce.date().optional(), occurredAt: z.coerce.date().optional(), confidence: z.number().min(0).max(1).default(1), source: z.string().max(80).optional(), sourcePackage: z.string().max(200).optional(), parserVersion: z.number().int().positive().optional() })
-function processMobilityEvent(driver: any, event: z.infer<typeof eventSchema>, requestId: string) {
+const eventSchema = z.object({ eventId: z.string().min(4).max(160), provider: z.enum(MOBILITY_PROVIDERS), eventType: z.enum(MOBILITY_EVENT_TYPES), timestamp: z.coerce.date().optional(), occurredAt: z.coerce.date().optional(), confidence: z.number().min(0).max(1).default(1), source: z.string().max(80).optional(), sourcePackage: z.string().max(200).optional(), parserVersion: z.number().int().positive().optional(), dutySessionId: z.string().uuid().optional(), assignmentEpoch: z.string().uuid().optional() })
+function processMobilityEvent(driver: any, event: z.infer<typeof eventSchema>, requestId: string, phoneNow: unknown) {
   // One transaction, one event at a time per driver: the ride, its session and its earning change together,
   // so a repeat, a race or a restart can neither earn twice nor record an event that changed nothing.
   return prisma.$transaction(async (db) => {
     await lockDriver(db, driver.id)
-    return applyMobilityEvent(db, driver, event, requestId)
+    if (event.provider !== 'OORO_NATIVE' && !isApprovedNotificationSource(event.provider, event.sourcePackage)) throw new ApiError('UNAPPROVED_MOBILITY_SOURCE', 'This notification source is not approved', 422)
+    const integration = await db.mobilityIntegration.findUnique({ where: { driverId_provider: { driverId: driver.id, provider: event.provider } } })
+    if (event.provider !== 'OORO_NATIVE' && !integration?.enabled) throw new ApiError('MOBILITY_PROVIDER_DISABLED', 'Enable this mobility provider before sending events', 409)
+    if (!event.dutySessionId || !event.assignmentEpoch) throw new ApiError('LEGACY_ASSIGNMENT_UNKNOWN', 'The captured driver assignment is missing; this event remains quarantined', 409)
+    const observedAt = event.occurredAt ?? event.timestamp ?? new Date()
+    const correctedAt = new Date(observedAt.getTime() - onPhoneClock(0, phoneNow))
+    const startedBy = new Date(correctedAt.getTime() + 60_000)
+    const endedAfter = new Date(correctedAt.getTime() - 60_000)
+    const [duty, shift] = await Promise.all([
+      db.dutySession.findFirst({ where: { id: event.dutySessionId, driverId: driver.id, startedAt: { lte: startedBy }, OR: [{ endedAt: null }, { endedAt: { gte: endedAfter } }] }, select: { id: true } }),
+      db.driverShift.findFirst({ where: { id: event.assignmentEpoch, driverId: driver.id, startedAt: { lte: correctedAt }, OR: [{ endedAt: null }, { endedAt: { gte: correctedAt } }] }, select: { id: true, vehicleId: true, displayId: true } }),
+    ])
+    if (!duty) throw new ApiError('STALE_DUTY_SESSION', 'The captured event is outside its recorded duty session', 409)
+    if (!shift) throw new ApiError('STALE_ASSIGNMENT', 'The captured event is outside its recorded driver assignment', 409)
+    return applyMobilityEvent(db, driver, event, requestId, shift)
   }, { maxWait: 10_000, timeout: 15_000 })
 }
-async function applyMobilityEvent(db: Prisma.TransactionClient, driver: any, event: z.infer<typeof eventSchema>, requestId: string) {
-  if (event.provider !== 'OORO_NATIVE' && !isApprovedNotificationSource(event.provider, event.sourcePackage)) throw new ApiError('UNAPPROVED_MOBILITY_SOURCE', 'This notification source is not approved', 422)
+async function applyMobilityEvent(db: Prisma.TransactionClient, driver: any, event: z.infer<typeof eventSchema>, requestId: string, assignment: { id: string; vehicleId: string; displayId: string }) {
   const evidenceClass = classifyEvidence(event.eventType, event.confidence)
-  const vehicle = await db.vehicle.findFirst({ where: { driverId: driver.id }, orderBy: { createdAt: 'asc' } }); const display = vehicle ? await db.display.findFirst({ where: { vehicleId: vehicle.id } }) : null
+  const vehicle = await db.vehicle.findUnique({ where: { id: assignment.vehicleId } })
+  const display = await db.display.findUnique({ where: { id: assignment.displayId } })
   const occurredAt = event.occurredAt ?? event.timestamp ?? new Date()
-  const integration = await db.mobilityIntegration.findUnique({ where: { driverId_provider: { driverId: driver.id, provider: event.provider } } })
-  if (event.provider !== 'OORO_NATIVE' && !integration?.enabled) throw new ApiError('MOBILITY_PROVIDER_DISABLED', 'Enable this mobility provider before sending events', 409)
   const recorded = (await db.mobilityEvent.createManyAndReturn({ data: [{ eventId: event.eventId, driverId: driver.id, vehicleId: vehicle?.id, provider: event.provider, eventType: event.eventType, occurredAt, confidence: event.confidence, source: event.source, sourcePackage: event.sourcePackage, evidenceClass, diagnosticCode: evidenceClass === 'UNKNOWN' ? 'UNRECOGNIZED_EVENT' : undefined, parserVersion: event.parserVersion }], skipDuplicates: true }))[0]
   if (!recorded) {
     // Ids are unique across drivers. Only the driver's own event is a resend; anyone else's would be dropped unseen.
@@ -1853,10 +1865,10 @@ async function applyMobilityEvent(db: Prisma.TransactionClient, driver: any, eve
     if (held?.driverId !== driver.id) throw new ApiError('EVENT_ID_CONFLICT', 'This event id is already in use', 409)
     return { duplicate: true }
   }
-  let candidate: any = await db.rideCandidate.findFirst({ where: { driverId: driver.id, provider: event.provider, state: { in: event.eventType === 'RIDE_ACCEPTED' || event.eventType === 'RIDE_REQUESTED' ? ['TO_PICKUP','DETECTED','CONVERTED'] : ['TO_PICKUP','DETECTED','CONVERTED','VERIFYING','ENDING'] } }, orderBy: { lastEventAt: 'desc' }, include: { ride: true } })
+  let candidate: any = await db.rideCandidate.findFirst({ where: { driverId: driver.id, provider: event.provider, state: { in: event.eventType === 'RIDE_ACCEPTED' || event.eventType === 'RIDE_REQUESTED' ? ['TO_PICKUP','DETECTED','CONVERTED'] : ['TO_PICKUP','DETECTED','CONVERTED','VERIFYING','ENDING'] }, ...(assignment ? { ride: { is: { shiftId: assignment.id } } } : {}) }, orderBy: { lastEventAt: 'desc' }, include: { ride: true } })
   let ride: any = candidate?.ride
   if (event.eventType === 'RIDE_ACCEPTED' || event.eventType === 'RIDE_REQUESTED') {
-    if (!candidate) { candidate = await db.rideCandidate.create({ data: { driverId: driver.id, vehicleId: vehicle?.id, displayId: display?.id, provider: event.provider, source: event.source ?? 'MOBILITY', state: 'TO_PICKUP', lastEventAt: occurredAt } }); ride = await db.ride.create({ data: { candidateId: candidate.id, driverId: driver.id, vehicleId: vehicle?.id, displayId: display?.id, provider: event.provider, source: event.source ?? 'MOBILITY', state: 'RIDE_ACCEPTED' } }) } }
+    if (!candidate) { candidate = await db.rideCandidate.create({ data: { driverId: driver.id, vehicleId: vehicle?.id, displayId: display?.id, provider: event.provider, source: event.source ?? 'MOBILITY', state: 'TO_PICKUP', lastEventAt: occurredAt } }); ride = await db.ride.create({ data: { candidateId: candidate.id, driverId: driver.id, vehicleId: vehicle?.id, displayId: display?.id, shiftId: assignment?.id, provider: event.provider, source: event.source ?? 'MOBILITY', state: 'RIDE_ACCEPTED' } }) } }
   if (!candidate || !ride) return { event: recorded, ignored: true }
   const next = stateForEvent(ride.state, event.eventType)
   if (next) {
@@ -1898,7 +1910,7 @@ async function cancelRide(db: Prisma.TransactionClient, rideId: string, requestI
   await db.campaignSession.updateMany({ where: { rideId, endedAt: null }, data: { status: 'CANCELLED', endedAt: new Date() } })
 }
 /** Refusals that sending the same event again cannot change. Anything else fails the request, so the phone retries. */
-const finalMobilityRefusals = new Set(['UNAPPROVED_MOBILITY_SOURCE', 'MOBILITY_PROVIDER_DISABLED', 'INVALID_RIDE_TRANSITION', 'EVENT_ID_CONFLICT'])
+const finalMobilityRefusals = new Set(['UNAPPROVED_MOBILITY_SOURCE', 'MOBILITY_PROVIDER_DISABLED', 'INVALID_RIDE_TRANSITION', 'EVENT_ID_CONFLICT', 'STALE_DUTY_SESSION', 'STALE_ASSIGNMENT', 'LEGACY_ASSIGNMENT_UNKNOWN'])
 /** Whether an event uploaded with no duty active was captured while one was running. */
 async function capturedOnDuty(driverId: string, event: z.infer<typeof eventSchema>, phoneNow: unknown) {
   // A clock too far out to correct proves nothing either way, so the event is kept.
@@ -1911,6 +1923,12 @@ async function capturedOnDuty(driverId: string, event: z.infer<typeof eventSchem
 app.post('/api/mobility/events', async (request, reply) => {
   const auth = await requireAuth(request)
   const driver = await driverFrom(auth)
+  // Older clients delete their whole local batch after any 2xx reply and do not carry the captured
+  // assignment. Fail the request itself so those binaries retain their queue until the Room upgrade
+  // can quarantine ownerless rows; a per-event 200 rejection would make them silently discard it.
+  if (request.headers['x-ooro-event-ownership'] !== 'snapshot-v1') {
+    throw new ApiError('CLIENT_UPGRADE_REQUIRED', 'This app version cannot safely upload queued ride events', 409)
+  }
   const input = bodyOf(request, z.object({ events: z.array(z.unknown()).min(1).max(50).optional(), event: z.unknown().optional() }))
   const events: unknown[] = input.events ?? (input.event ? [input.event] : [])
   if (!events.length) throw new ApiError('VALIDATION_ERROR', 'At least one event is required', 422)
@@ -1929,7 +1947,7 @@ app.post('/api/mobility/events', async (request, reply) => {
       else refuse('DUTY_SESSION_REQUIRED', 'Notification ride events require an active duty session')
       continue
     }
-    try { results.push({ eventId, ...await processMobilityEvent(driver, event, request.id) }) }
+    try { results.push({ eventId, ...await processMobilityEvent(driver, event, request.id, request.headers['x-ooro-device-time']) }) }
     catch (error) {
       if (!(error instanceof ApiError) || !finalMobilityRefusals.has(error.code)) throw error
       refuse(error.code, error.message)

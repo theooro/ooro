@@ -6,6 +6,7 @@ import com.ooro.driver.domain.DutyLocationSample
 import com.ooro.driver.network.ApiException
 import com.ooro.driver.network.UploadReceipt
 import com.ooro.driver.network.uploadReceipt
+import com.ooro.driver.network.mobilityEventsReceipt
 import com.ooro.driver.sync.uploadDutyLocations
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -71,5 +72,12 @@ class DutyLocationUploadTest {
     @Test fun readsPerRecordAnswersAndOlderServers() {
         assertEquals(UploadReceipt(setOf("a"), mapOf("b" to "INVALID")), uploadReceipt("""{"data":{"accepted":1,"acceptedIds":["a"],"rejected":[{"id":"b","reason":"INVALID"},{"id":null,"reason":"INVALID"}]}}""", listOf("a", "b")))
         assertEquals(UploadReceipt(setOf("a", "b"), emptyMap()), uploadReceipt("""{"data":{"accepted":2}}""", listOf("a", "b")))
+    }
+
+    @Test fun mobilityReceiptOnlyAcknowledgesExplicitResults() {
+        assertEquals(UploadReceipt(setOf("accepted"), mapOf("stale" to "STALE_ASSIGNMENT")), mobilityEventsReceipt(
+            """{"data":[{"eventId":"accepted","rideId":"r"},{"eventId":"stale","rejected":{"code":"STALE_ASSIGNMENT","message":"old assignment"}},{"eventId":"missing","error":"timeout"}]}""",
+        ))
+        assertEquals(UploadReceipt(emptySet(), emptyMap()), mobilityEventsReceipt("""{"data":[]}"""))
     }
 }

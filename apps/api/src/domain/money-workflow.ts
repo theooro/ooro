@@ -67,14 +67,14 @@ export async function movePayout(tx: Prisma.TransactionClient, id: string, input
   if (input.to === 'COMPLETED' && !reference) throw new ApiError('REFERENCE_REQUIRED', 'Enter the bank or UPI reference of the transfer', 422)
   if (['REJECTED', 'FAILED', 'REVERSED'].includes(input.to) && !input.reason) throw new ApiError('REASON_REQUIRED', 'Say why', 422)
   if (input.to === 'COMPLETED' && await tx.payout.findFirst({ where: { providerRef: reference, id: { not: id } }, select: { id: true } })) throw new ApiError('REFERENCE_USED', 'This transfer reference already paid another payout', 409)
-  if (input.to === 'PROCESSING' && (await driverBalance(tx, payout.driverId)).availableBalanceMinor < 0n) {
-    throw new ApiError('PAYOUT_RECONCILIATION_HOLD', 'Available funds are under Finance reconciliation; this payout cannot start processing', 409)
-  }
   // Money leaves only for an account that is verified now, by somebody other than the person releasing it.
   if (input.to === 'PROCESSING' || input.to === 'COMPLETED') {
     const method = await tx.payoutMethod.findUniqueOrThrow({ where: { id: payout.payoutMethodId } })
     if (!method.verified || method.status !== 'VERIFIED' || !method.reviewedBy) throw new ApiError('PAYOUT_METHOD_UNVERIFIED', 'The payout account is not verified', 409)
     secondPerson(actor.userId, method.reviewedBy, ...(input.to === 'PROCESSING' ? [payout.reviewedBy] : []))
+  }
+  if (input.to === 'PROCESSING' && (await driverBalance(tx, payout.driverId)).availableBalanceMinor < 0n) {
+    throw new ApiError('PAYOUT_RECONCILIATION_HOLD', 'Available funds are under Finance reconciliation; this payout cannot start processing', 409)
   }
   const updated = await tx.payout.update({ where: { id }, data: { status: input.to, ...(input.to === 'UNDER_REVIEW' ? { reviewedBy: actor.userId } : {}), ...(input.to === 'PROCESSING' ? { approvedBy: actor.userId } : {}), ...(input.to === 'COMPLETED' ? { providerRef: reference } : {}), ...(input.reason ? { failureReason: input.reason } : {}) } })
   await audit(tx, actor, `PAYOUT_${input.to}`, 'Payout', id, { status: payout.status }, { status: input.to, amountMinor: payout.amountMinor.toString(), reference: reference ?? null, reason: input.reason ?? null })

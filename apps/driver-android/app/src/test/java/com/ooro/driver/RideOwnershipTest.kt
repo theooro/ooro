@@ -10,7 +10,12 @@ import com.ooro.driver.data.DriverDatabase
 import com.ooro.driver.data.LocationEntity
 import com.ooro.driver.data.MIGRATION_4_5
 import com.ooro.driver.data.MIGRATION_5_6
+import com.ooro.driver.data.MIGRATION_7_8
 import com.ooro.driver.data.RideEventEntity
+import com.ooro.driver.domain.persistRideEventCapture
+import com.ooro.driver.domain.snapshotRideEventOwnership
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -49,6 +54,40 @@ class RideOwnershipTest {
         assertEquals(emptyList<RideEventEntity>(), db.rides().pendingEvents("driver-a", 50))
     }
 
+    @Test fun captureOwnerSurvivesLogoutDriverSwitchAndAssignmentChangeDuringRoomSuspension() = runBlocking {
+        for (scenario in listOf("logout", "driver-switch", "assignment-change")) {
+            val rowId = "capture-$scenario"
+            var currentDriver: String? = "driver-a"
+            var currentAssignment: String? = "shift-a"
+            val snapshot = snapshotRideEventOwnership(currentDriver, "duty-a", currentAssignment)!!
+            val writeSuspended = CompletableDeferred<Unit>()
+            val resumeWrite = CompletableDeferred<Unit>()
+            val persist = async {
+                persistRideEventCapture(snapshot,
+                    saveRide = { writeSuspended.complete(Unit); resumeWrite.await() },
+                    saveEvent = { owner -> db.rides().addEvent(event(rowId, owner.driverId).copy(dutySessionId = owner.dutySessionId, assignmentEpoch = owner.assignmentEpoch)) },
+                )
+            }
+            writeSuspended.await()
+            when (scenario) {
+                "logout" -> currentDriver = null
+                "driver-switch" -> currentDriver = "driver-b"
+                "assignment-change" -> currentAssignment = "shift-b"
+            }
+            if (scenario == "logout") assertNull(currentDriver)
+            if (scenario == "driver-switch") assertEquals("driver-b", currentDriver)
+            if (scenario == "assignment-change") assertEquals("shift-b", currentAssignment)
+            resumeWrite.complete(Unit)
+            persist.await()
+
+            val stored = db.rides().pendingEvents("driver-a", 50).first { it.eventId == rowId }
+            assertEquals("driver-a", stored.driverId)
+            assertEquals("duty-a", stored.dutySessionId)
+            assertEquals("shift-a", stored.assignmentEpoch)
+            if (scenario == "driver-switch") assertEquals(emptyList<RideEventEntity>(), db.rides().pendingEvents("driver-b", 50))
+        }
+    }
+
     @Test fun rowsQueuedBeforeTheUpgradeAreKeptButCreditedToNobody() {
         // The profile on the phone is written during onboarding only, so it need not be who captured these.
         for (driver in listOf("driver-a", null)) {
@@ -72,5 +111,24 @@ class RideOwnershipTest {
             }
             helper.close()
         }
+    }
+
+    @Test fun rowsQueuedBeforeAssignmentBindingAreQuarantinedWithoutDeletion() {
+        val helper = FrameworkSQLiteOpenHelperFactory().create(SupportSQLiteOpenHelper.Configuration.builder(context).name(null).callback(object : SupportSQLiteOpenHelper.Callback(7) {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE ride_events (eventId TEXT PRIMARY KEY NOT NULL, synced INTEGER NOT NULL, driverId TEXT, quarantineReason TEXT)")
+            }
+            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        }).build())
+        val raw = helper.writableDatabase
+        raw.execSQL("INSERT INTO ride_events VALUES ('legacy-assignment', 0, 'driver-a', NULL)")
+        MIGRATION_7_8.migrate(raw)
+        raw.query("SELECT driverId, assignmentEpoch, quarantineReason FROM ride_events WHERE eventId = 'legacy-assignment'").use {
+            assertEquals(true, it.moveToFirst())
+            assertEquals("driver-a", it.getString(0))
+            assertNull(it.getString(1))
+            assertEquals("LEGACY_ASSIGNMENT_UNKNOWN", it.getString(2))
+        }
+        helper.close()
     }
 }

@@ -65,7 +65,8 @@ test('playback earns no more than the creative lasts, and only for a named campa
   const unnamed = fixture.proof(rideId, 60, { campaignId: undefined, creativeId: undefined })
   assert.equal((await fixture.upload([fixture.proof(rideId, 2_000_000_000, { expectedDuration: 1 }), fixture.proof(rideId, 60), unnamed])).statusCode, 200)
   await fixture.send('RIDE_COMPLETED')
-  assert.deepEqual((await fixture.earnings()).map(entry => entry.amountMinor), [200n, 800n])
+  // The huge claimed play is capped to one second and the unnamed play is rejected; only one 60-second proof earns.
+  assert.deepEqual((await fixture.earnings()).map(entry => entry.amountMinor), [100n, 800n])
 })
 
 test('finance can verify and release the earning of a real completed ride', { skip: !enabled }, async () => {

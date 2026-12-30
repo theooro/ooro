@@ -107,9 +107,13 @@ async function put(tx: Tx, line: Line) {
 }
 
 export async function accrueRide(tx: Tx, rideId: string) {
+  const identity = await tx.ride.findUnique({ where: { id: rideId }, select: { driverId: true } })
+  if (!identity) return
+  await lockDriver(tx, identity.driverId)
+  // Cancellation and completion use this same driver lock. The initial lookup only identifies the
+  // lock key; all financial decisions must use state read after the lock is held.
   const ride = await tx.ride.findUnique({ where: { id: rideId }, select: { driverId: true, state: true, startedAt: true, completedAt: true, events: { where: { eventType: 'RIDE_CANCELLED' }, select: { id: true }, take: 1 } } })
-  if (!ride) return
-  await lockDriver(tx, ride.driverId)
+  if (!ride || ride.driverId !== identity.driverId) return
   // Advertiser evidence and approved duty pay are independent and remain unchanged.
   if (ride.state === 'CANCELLED' || ride.events.length) {
     await flagCancelledRideEarnings(tx, rideId)

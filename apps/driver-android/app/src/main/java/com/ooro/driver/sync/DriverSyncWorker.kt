@@ -29,8 +29,18 @@ class DriverSyncWorker(context: Context, params: WorkerParameters) : CoroutineWo
             queue { if (!com.ooro.driver.PendingWithdrawals.flush(applicationContext, session.get()?.driverId, api)) retry = true }
             queue { val events = db.rides().pendingEvents(driverId, 50)
             if (events.isNotEmpty()) {
-                api.sendRideEvents(events.map { NormalizedRideEvent(eventId = it.eventId, provider = it.provider, eventType = runCatching { RideEventType.valueOf(it.type) }.getOrDefault(RideEventType.UNKNOWN), timestamp = Instant.parse(it.timestamp), confidence = it.confidence, sourcePackage = it.sourcePackage, evidence = runCatching { com.ooro.driver.domain.EventEvidence.valueOf(it.evidence) }.getOrDefault(com.ooro.driver.domain.EventEvidence.UNKNOWN), diagnosticCode = it.diagnosticCode) })
-                db.rides().markEventsSynced(events.map { it.eventId })
+                val missingEpoch = events.filter { it.assignmentEpoch.isNullOrBlank() }
+                if (missingEpoch.isNotEmpty()) db.rides().quarantineEvents(missingEpoch.map { it.eventId }, "ASSIGNMENT_UNKNOWN")
+                val ready = events - missingEpoch.toSet()
+                if (ready.isNotEmpty()) {
+                    val receipt = api.sendRideEvents(ready.map { NormalizedRideEvent(eventId = it.eventId, provider = it.provider, eventType = runCatching { RideEventType.valueOf(it.type) }.getOrDefault(RideEventType.UNKNOWN), timestamp = Instant.parse(it.timestamp), confidence = it.confidence, sourcePackage = it.sourcePackage, evidence = runCatching { com.ooro.driver.domain.EventEvidence.valueOf(it.evidence) }.getOrDefault(com.ooro.driver.domain.EventEvidence.UNKNOWN), diagnosticCode = it.diagnosticCode, dutySessionId = it.dutySessionId, assignmentEpoch = it.assignmentEpoch) })
+                    val sentIds = ready.map { it.eventId }.toSet()
+                    val accepted = receipt.accepted intersect sentIds
+                    val rejected = receipt.rejected.filterKeys { it in sentIds }
+                    if (accepted.isNotEmpty()) db.rides().markEventsSynced(accepted.toList())
+                    rejected.entries.groupBy({ it.value }, { it.key }).forEach { (reason, ids) -> db.rides().quarantineEvents(ids, reason) }
+                    if (accepted.size + rejected.size < ready.size) retry = true
+                }
             } }
             queue { val locations = db.locations().pending(driverId, 50)
             if (locations.isNotEmpty()) {

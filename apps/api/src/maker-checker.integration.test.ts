@@ -36,6 +36,7 @@ test('whoever enters or verifies an earning cannot release it', { skip: !enabled
 test('a payout is approved by someone other than its reviewer', { skip: !enabled }, async () => {
   const reviewer = await as('FINANCE'), approver = await as('FINANCE'), driver = await driverRecord()
   const method = await verifiedMethod(driver.id, randomUUID())
+  await prisma.earningEntry.create({ data: { driverId: driver.id, type: 'BONUS', amountMinor: 100n, status: 'AVAILABLE', sourceKey: `maker-checker-${randomUUID()}` } })
   const payout = await prisma.payout.create({ data: { driverId: driver.id, payoutMethodId: method.id, amountMinor: 100n, idempotencyKey: randomUUID() } })
   const move = (who: typeof reviewer, to: string) => who.send(`payouts/${payout.id}/transition`, { to })
   assert.equal((await move(reviewer, 'UNDER_REVIEW')).status, 200)
@@ -45,6 +46,7 @@ test('a payout is approved by someone other than its reviewer', { skip: !enabled
 
 test('money is released only to an account that somebody else verified', { skip: !enabled }, async () => {
   const verifier = await as('FINANCE'), releaser = await as('FINANCE'), driver = await driverRecord()
+  await prisma.earningEntry.create({ data: { driverId: driver.id, type: 'BONUS', amountMinor: 100n, status: 'AVAILABLE', sourceKey: `maker-checker-${randomUUID()}` } })
   const method = await prisma.payoutMethod.create({ data: { driverId: driver.id, type: 'UPI', maskedValue: 'x', secretRef: 'x' } })
   const payout = await prisma.payout.create({ data: { driverId: driver.id, payoutMethodId: method.id, amountMinor: 100n, idempotencyKey: randomUUID(), status: 'UNDER_REVIEW' } })
   const move = (who: typeof verifier, to: string) => who.send(`payouts/${payout.id}/transition`, { to, reference: `UTR-${payout.id}`, reason: 'Synthetic' })

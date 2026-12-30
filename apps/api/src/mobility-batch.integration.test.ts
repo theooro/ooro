@@ -18,7 +18,10 @@ async function driverFixture() {
   await prisma.driverConsentEvent.createMany({ data: CONSENT_PURPOSES.map(purpose => ({ driverId, purpose, action: 'GRANTED', version: CONSENT_DOCUMENTS[purpose].version, locale: 'en', contentHash: consentHash(purpose, 'en'), source: 'DRIVER_APP' })) })
   await prisma.mobilityIntegration.create({ data: { driverId, provider: 'UBER', enabled: true, status: 'ACTIVE' } })
   const bearer = (await issueTokens(user.id, 'DRIVER', driverId)).accessToken
-  const send = (events: object[]) => app.inject({ method: 'POST', url: '/api/mobility/events', headers: { authorization: `Bearer ${bearer}`, 'x-ooro-device-time': String(Date.now()) }, payload: { events } })
+  const send = (events: object[], ownerSnapshot = true) => app.inject({ method: 'POST', url: '/api/mobility/events', headers: {
+    authorization: `Bearer ${bearer}`, 'x-ooro-device-time': String(Date.now()),
+    ...(ownerSnapshot ? { 'x-ooro-event-ownership': 'snapshot-v1' } : {}),
+  }, payload: { events } })
   const recorded = async () => (await prisma.mobilityEvent.findMany({ where: { driverId }, orderBy: { eventId: 'asc' } })).map(row => row.eventId)
   const rides = () => prisma.ride.count({ where: { driverId } })
   return { driverId, send, recorded, rides }
@@ -30,12 +33,16 @@ const codes = (body: Reply) => body.data.map((result) => result.rejected?.code ?
 
 test('an unacceptable event is refused on its own and the rest of the batch is stored', { skip: !enabled }, async () => {
   const driver = await driverFixture()
-  await prisma.dutySession.create({ data: { driverId: driver.driverId, status: 'ACTIVE' } })
+  const duty = await prisma.dutySession.create({ data: { driverId: driver.driverId, status: 'ACTIVE' } })
+  const vehicle = await prisma.vehicle.create({ data: { driverId: driver.driverId, type: 'AUTO', registrationNumber: `MOB-${randomUUID()}`, manufacturer: 'Synthetic', model: 'Test', status: 'ACTIVE' } })
+  const display = await prisma.display.create({ data: { deviceId: `mobility-${randomUUID()}`, name: 'Synthetic mobility display', vehicleId: vehicle.id, state: 'READY', deviceTokenHash: `mobility-token-${randomUUID()}` } })
+  const access = await prisma.driverAccess.create({ data: { driverId: driver.driverId, vehicleId: vehicle.id, displayId: display.id } })
+  const shift = await prisma.driverShift.create({ data: { accessId: access.id, driverId: driver.driverId, vehicleId: vehicle.id, displayId: display.id } })
   const events = [
     notification({ provider: 'OLA', sourcePackage: 'com.olacabs.oladriver' }),
     notification({ sourcePackage: 'com.example.fake' }),
     notification({ eventType: 'NOT_A_TYPE' }),
-    notification(),
+    notification({ dutySessionId: duty.id, assignmentEpoch: shift.id }),
   ]
   for (const attempt of [1, 2]) {
     const reply = await driver.send(events)
@@ -45,6 +52,58 @@ test('an unacceptable event is refused on its own and the rest of the batch is s
   }
   assert.deepEqual(await driver.recorded(), [events[3]!.eventId])
   assert.equal(await driver.rides(), 1)
+})
+
+test('legacy clients cannot upload ownerless queues or discard them on a 2xx rejection', { skip: !enabled }, async () => {
+  const driver = await driverFixture()
+  await prisma.dutySession.create({ data: { driverId: driver.driverId, status: 'ACTIVE' } })
+  const oldApp = await driver.send([notification()], false)
+  assert.equal(oldApp.statusCode, 409)
+  assert.equal(oldApp.json().error.code, 'CLIENT_UPGRADE_REQUIRED')
+  assert.deepEqual(await driver.recorded(), [])
+  assert.equal(await driver.rides(), 0)
+
+  const upgradedButUnowned = await driver.send([notification()])
+  assert.equal(upgradedButUnowned.statusCode, 200)
+  assert.deepEqual(codes(upgradedButUnowned.json()), ['LEGACY_ASSIGNMENT_UNKNOWN'])
+  assert.deepEqual(await driver.recorded(), [])
+  assert.equal(await driver.rides(), 0)
+})
+
+test('a captured assignment epoch cannot be uploaded after the driver changes screen shift', { skip: !enabled }, async () => {
+  const driver = await driverFixture()
+  const vehicle = await prisma.vehicle.create({ data: { driverId: driver.driverId, type: 'AUTO', registrationNumber: `MOB-${randomUUID()}`, manufacturer: 'Synthetic', model: 'Test', status: 'ACTIVE' } })
+  const display = await prisma.display.create({ data: { deviceId: `mobility-${randomUUID()}`, name: 'Synthetic mobility display', vehicleId: vehicle.id, state: 'READY', deviceTokenHash: `mobility-token-${randomUUID()}` } })
+  const access = await prisma.driverAccess.create({ data: { driverId: driver.driverId, vehicleId: vehicle.id, displayId: display.id } })
+  const shift = await prisma.driverShift.create({ data: { accessId: access.id, driverId: driver.driverId, vehicleId: vehicle.id, displayId: display.id } })
+  const duty = await prisma.dutySession.create({ data: { driverId: driver.driverId, status: 'ACTIVE' } })
+  const captured = notification({ dutySessionId: duty.id, assignmentEpoch: shift.id })
+  const first = await driver.send([captured])
+  assert.deepEqual(codes(first.json()), ['ACCEPTED'])
+
+  await prisma.driverShift.update({ where: { id: shift.id }, data: { endedAt: new Date() } })
+  await prisma.driverShift.create({ data: { accessId: access.id, driverId: driver.driverId, vehicleId: vehicle.id, displayId: display.id } })
+  const stale = notification({ dutySessionId: duty.id, assignmentEpoch: shift.id })
+  const refused = await driver.send([stale])
+  assert.deepEqual(codes(refused.json()), ['STALE_ASSIGNMENT'])
+  assert.deepEqual(await driver.recorded(), [captured.eventId])
+})
+
+test('a valid event queued after the original duty ends is still accepted for its captured shift', { skip: !enabled }, async () => {
+  const driver = await driverFixture()
+  const vehicle = await prisma.vehicle.create({ data: { driverId: driver.driverId, type: 'AUTO', registrationNumber: `MOB-${randomUUID()}`, manufacturer: 'Synthetic', model: 'Test', status: 'ACTIVE' } })
+  const display = await prisma.display.create({ data: { deviceId: `mobility-${randomUUID()}`, name: 'Synthetic delayed display', vehicleId: vehicle.id, state: 'READY', deviceTokenHash: `mobility-token-${randomUUID()}` } })
+  const access = await prisma.driverAccess.create({ data: { driverId: driver.driverId, vehicleId: vehicle.id, displayId: display.id } })
+  const shift = await prisma.driverShift.create({ data: { accessId: access.id, driverId: driver.driverId, vehicleId: vehicle.id, displayId: display.id, startedAt: minutesAgo(120), endedAt: minutesAgo(30) } })
+  const duty = await prisma.dutySession.create({ data: { driverId: driver.driverId, status: 'ENDED', startedAt: minutesAgo(120), endedAt: minutesAgo(30) } })
+  const queued = notification({ timestamp: minutesAgo(60).toISOString(), dutySessionId: duty.id, assignmentEpoch: shift.id })
+  const waiting = await driver.send([queued])
+  assert.deepEqual([waiting.statusCode, waiting.json().error?.code], [409, 'DUTY_SESSION_REQUIRED'])
+
+  await prisma.dutySession.create({ data: { driverId: driver.driverId, status: 'ACTIVE' } })
+  const retried = await driver.send([queued])
+  assert.deepEqual(codes(retried.json()), ['ACCEPTED'])
+  assert.deepEqual(await driver.recorded(), [queued.eventId])
 })
 
 test('an event captured off duty is refused for good and never credited', { skip: !enabled }, async () => {
@@ -59,8 +118,12 @@ test('an event captured off duty is refused for good and never credited', { skip
 
 test('an event captured on duty but uploaded after it waits on the phone for the next duty', { skip: !enabled }, async () => {
   const driver = await driverFixture()
-  await prisma.dutySession.create({ data: { driverId: driver.driverId, status: 'ENDED', startedAt: minutesAgo(120), endedAt: minutesAgo(60) } })
-  const late = notification({ timestamp: minutesAgo(90).toISOString() })
+  const duty = await prisma.dutySession.create({ data: { driverId: driver.driverId, status: 'ENDED', startedAt: minutesAgo(120), endedAt: minutesAgo(60) } })
+  const vehicle = await prisma.vehicle.create({ data: { driverId: driver.driverId, type: 'AUTO', registrationNumber: `MOB-${randomUUID()}`, manufacturer: 'Synthetic', model: 'Test', status: 'ACTIVE' } })
+  const display = await prisma.display.create({ data: { deviceId: `mobility-${randomUUID()}`, name: 'Synthetic delayed display', vehicleId: vehicle.id, state: 'READY', deviceTokenHash: `mobility-token-${randomUUID()}` } })
+  const access = await prisma.driverAccess.create({ data: { driverId: driver.driverId, vehicleId: vehicle.id, displayId: display.id } })
+  const shift = await prisma.driverShift.create({ data: { accessId: access.id, driverId: driver.driverId, vehicleId: vehicle.id, displayId: display.id, startedAt: minutesAgo(120), endedAt: minutesAgo(60) } })
+  const late = notification({ timestamp: minutesAgo(90).toISOString(), dutySessionId: duty.id, assignmentEpoch: shift.id })
   const offDuty = notification({ timestamp: minutesAgo(30).toISOString() })
 
   // Older apps delete everything on success, so success would lose this event.
