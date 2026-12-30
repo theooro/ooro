@@ -13,7 +13,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     const campaign = await webPrisma.campaign.findFirst({ where: { AND: [{ id }, scope] }, select: { id: true } });
     if (!campaign) return NextResponse.json({ error: { message: "Campaign not found" } }, { status: 404 });
     const [completedPlays, qrScans] = await Promise.all([
-      webPrisma.proofOfPlay.count({ where: { campaignId: id, playbackCompleted: true } }),
+      webPrisma.proofOfPlay.count({ where: { campaignId: id, playbackCompleted: true, status: "VALID" } }),
       webPrisma.qrScan.count({ where: { campaignId: id } }),
     ]);
     return NextResponse.json({ data: { completedPlays, qrScans, scanRate: completedPlays === 0 ? null : (qrScans / completedPlays) * 100 } });

@@ -197,6 +197,31 @@ Document malware scanning uses a private ClamAV (`ops/staging-clamav/docker-comp
 
 Pull requests to `main` must pass `validate` (types, lint, API, DeviceOS and Layout Studio tests, builds) and `e2e` (every browser suite, including the flag-gated ones, on disposable databases). Run the browser suites locally with `scripts/ci/e2e.sh public|gated|workspaces`; the header of that script lists what it needs. A skipped test fails the run.
 
+## Capacity and scaling
+
+Measured on one development machine (12 cores, 7 GB RAM, default PostgreSQL, one API process sharing the host) with `scripts/load/fleet-load.mjs`. These are not production figures; rerun it on staging.
+
+| Screens | Publish one campaign to all (request / background / activate) | Manifest requests/s | Heartbeats/s |
+|---|---|---|---|
+| 500 | 20 ms / 0.1 s / 30 ms | ~620 | ~300 |
+| 10,000 | 0.1 s / 2 s / 0.25 s | ~870 | ~310 |
+| 40,000 | 0.4 s / 18 s / 1 s | not run | not run |
+
+Proof upload stored ~540 plays/s (50 per request, about 5 s per request under 50 concurrent uploads). No errors in any run. Empty history, no QR codes, no real network or media downloads.
+
+Projected load per screen: a heartbeat every 90 s, a manifest request every 180 s, and about one play per 10 s of screen time.
+
+| Screens | Heartbeats/s | Manifests/s | Plays/s | Heartbeat rows per day | What to add before this size |
+|---|---|---|---|---|---|
+| 500 | 6 | 3 | 50 | 0.5 M (~0.2 GB) | Heartbeat retention; watch disk |
+| 1,000 | 11 | 6 | 100 | 1 M | Same |
+| 5,000 | 56 | 28 | 500 | 5 M (~1.8 GB) | Faster proof ingest; database on its own host; 2 API processes |
+| 10,000 | 111 | 56 | 1,000 | 10 M | Time partitions for heartbeats and plays; connection pooler |
+| 25,000–50,000 | 280–560 | 140–280 | 2,500–5,000 | 24–48 M | Cached manifests; queued proof ingest; separate worker host; rollup reporting; read replica |
+| 100,000 | 1,100 | 560 | 10,000 | 96 M (~36 GB) | All of the above, plus archival and load tests on the target infrastructure |
+
+Each new creative is downloaded once per assigned screen (screens × file size), so serve media through a CDN. Add API processes when CPU stays above 60% or p95 heartbeat latency passes 500 ms; the API keeps no session state, and publish jobs are claimed with row locks, so more processes are safe.
+
 ## Release, migration and rollback
 
 1. Confirm the target database identity. Back it up and test a restore.
@@ -207,6 +232,12 @@ Pull requests to `main` must pass `validate` (types, lint, API, DeviceOS and Lay
 5. Smoke test: `BASE_URL=… API_URL=… scripts/release/staging-smoke.sh` (set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_MFA_CODE` and `SMOKE_REQUIRE_ADMIN=true` in a protected shell for admin checks).
 6. After a production release, run `API_URL=… scripts/release/admin-smoke.sh` with `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_MFA_CODE` of an enrolled administrator in a protected shell; it reads only (apart from sign-in and sign-out) and fails if Radius or live layout assignment is enabled.
 7. Production only after staging acceptance and explicit authorization.
+
+**Campaign operations release.** Migrations add two indexes with `CREATE INDEX CONCURRENTLY` (so they do not block heartbeats) and two new tables for bulk publishing; rollback is redeploying the previous web and API commit, and the indexes and tables can stay. Run `prisma migrate deploy` before the new web and API take traffic. Publish jobs are processed by the standalone API process, so it must be running. If an index build is interrupted, drop the invalid index before rerunning. Before production, on staging:
+
+- Submit a video as a client. The web service needs `ffmpeg`, and videos submitted before this release must be uploaded again before they can be scheduled.
+- Record a payment as Finance and publish one campaign to a test screen, then pause it.
+- Check running sponsored campaigns: the next save or resume is refused on a screen with no free sponsored slot.
 
 For radius permit migrations, stop new permits and drain holds first. The guest order decimal migration widens integer columns; do not reverse it.
 

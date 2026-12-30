@@ -27,8 +27,8 @@ export async function GET() {
     });
     const campaignIds = campaigns.map(campaign => campaign.id);
     const [verifiedProofs, completedProofs, scans] = campaignIds.length ? await Promise.all([
-      webPrisma.proofOfPlay.groupBy({ by: ["campaignId", "creativeId"], where: { campaignId: { in: campaignIds }, creativeId: { not: null }, status: "VERIFIED" }, _count: { _all: true } }),
-      webPrisma.proofOfPlay.groupBy({ by: ["campaignId", "creativeId"], where: { campaignId: { in: campaignIds }, creativeId: { not: null }, playbackCompleted: true }, _count: { _all: true } }),
+      webPrisma.proofOfPlay.groupBy({ by: ["campaignId", "creativeId"], where: { campaignId: { in: campaignIds }, creativeId: { not: null }, status: "VALID" }, _count: { _all: true } }),
+      webPrisma.proofOfPlay.groupBy({ by: ["campaignId", "creativeId"], where: { campaignId: { in: campaignIds }, creativeId: { not: null }, status: { in: ["VALID", "PARTIAL"] }, playbackCompleted: true }, _count: { _all: true } }),
       webPrisma.qrScan.groupBy({ by: ["campaignId", "creativeId"], where: { campaignId: { in: campaignIds } }, _count: { _all: true } }),
     ]) : [[], [], []];
 

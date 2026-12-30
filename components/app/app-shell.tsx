@@ -26,7 +26,7 @@ const customerGroups = (type?: string): readonly NavGroup[] => {
 };
 const adminNavigation: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string, AdminPermission]>]> = [
   ["WORKSPACE", [["Overview", "/admin", "admin:read"]]],
-  ["CAMPAIGNS", [["Campaigns", "/admin/campaigns", "campaign:read"], ["Creative library", "/admin/creatives", "creative:write"], ["Proof of play", "/admin/proof-of-play", "campaign:read"], ["Local radius", "/admin/radius", "campaign:approve"]]],
+  ["CAMPAIGNS", [["Campaigns", "/admin/campaigns", "campaign:read"], ["Creative library", "/admin/creatives", "creative:write"], ["Proof of play", "/admin/proof-of-play", "campaign:read"], ["Local radius", "/admin/radius", "campaign:approve"], ["Payments", "/admin/payments", "finance:read"]]],
   ["SCREENS & FLEET", [["Screens", "/admin/screens", "device:read"], ["Layout Studio", "/admin/layout-studio", "device:read"], ["Screen groups", "/admin/screen-groups", "operations:write"], ["Vehicles & routes", "/admin/network", "operations:write"], ["Drivers", "/admin/drivers", "driver:read"], ["Device health", "/admin/device-health", "device:read"], ["DeviceOS", "/admin/deviceos", "device:read"], ["Live map", "/admin/map", "device:read"], ["Inventory", "/admin/inventory", "campaign:read"]]],
   ["ACCOUNTS", [["Brands", "/admin/brands", "verification:read"], ["Businesses", "/admin/businesses", "verification:read"], ["Network applications", "/admin/network-applications", "verification:read"]]],
   ["COMMERCIAL", [["Orders", "/admin/orders", "finance:read"], ["Agencies", "/admin/agencies", "admin:write"], ["Forecast settings", "/admin/forecast", "admin:write"]]],

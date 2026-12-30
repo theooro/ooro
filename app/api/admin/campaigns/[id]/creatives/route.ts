@@ -1,3 +1,5 @@
+import { assertSponsoredPlacement, foreignAssetKeys } from "@/apps/api/src/domain/campaign-guards";
+import { CampaignPublishError } from "@/apps/api/src/domain/campaign-publish";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireAdminPermission, AdminAuthError } from "@/lib/auth/backend-session";
@@ -23,6 +25,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       if (!campaign || campaign.status === "ARCHIVED") return { error: "CAMPAIGN_UNAVAILABLE" as const };
       const sources = await tx.creative.findMany({ where: { id: { in: creativeIds }, status: "APPROVED" }, include: { asset: true } });
       if (sources.length !== creativeIds.length || sources.some(item => !item.asset?.active || !item.asset.url || !/^[a-f0-9]{64}$/i.test(item.asset.checksum ?? ""))) return { error: "APPROVED_VERIFIED_CREATIVE_REQUIRED" as const };
+      if ((await foreignAssetKeys(tx, campaignId, sources.map(item => item.asset!.storageKey))).length) return { error: "CREATIVE_BELONGS_TO_ANOTHER_CLIENT" as const };
       sources.sort((a, b) => creativeIds.indexOf(a.id) - creativeIds.indexOf(b.id));
       if (sources.some(item => deliverySlots[item.id] === "SPONSORED" && item.type.toUpperCase() !== "IMAGE")) return { error: "SPONSORED_IMAGE_REQUIRED" as const };
       const current = await tx.creative.findMany({ where: { campaignId, status: { not: "ARCHIVED" } }, select: { displayOrder: true, asset: { select: { storageKey: true } } } });
@@ -41,6 +44,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         } });
         attached.push({ sourceCreativeId: source.id, creativeId: clone.id });
       }
+      if (campaign.status === "ACTIVE") await assertSponsoredPlacement(tx, campaignId);
       const displayIds = campaign.assignments.map(item => item.displayId);
       if (displayIds.length) await tx.displayCommand.createMany({ data: displayIds.map(displayId => ({ displayId, commandType: "REFRESH_MANIFEST", expiresAt: null })) });
       await tx.auditLog.create({ data: { actorId: admin.userId, actorRole: admin.role, action: "CAMPAIGN_LIBRARY_CREATIVES_ATTACHED", entityType: "Campaign", entityId: campaignId, after: { attached, manifestRefreshQueued: displayIds.length } } });
@@ -50,6 +54,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       const messages: Record<string, [number, string]> = {
         CAMPAIGN_UNAVAILABLE: [404, "Choose an available campaign."],
         APPROVED_VERIFIED_CREATIVE_REQUIRED: [422, "Only approved creatives with verified active assets can be added."],
+        CREATIVE_BELONGS_TO_ANOTHER_CLIENT: [422, "A selected file belongs to another client. Only that client's campaigns can use it."],
         CREATIVE_ALREADY_ATTACHED: [409, "One or more selected assets are already in this campaign."],
       };
       const [status, message] = messages[result.error] ?? [409, "The selected library creatives could not be attached."];
@@ -57,6 +62,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     }
     return NextResponse.json({ data: { ...result, campaignId, campaignDeliveryRulesApply: true } }, { status: 201 });
   } catch (error) {
+    if (error instanceof CampaignPublishError) return NextResponse.json({ error: { code: error.code, message: error.message } }, { status: 422 });
     const status = error instanceof AdminAuthError ? error.status : 503;
     return NextResponse.json({ error: { message: error instanceof AdminAuthError ? "Campaign scheduling permission is required." : "Library creatives could not be added." } }, { status });
   }
@@ -87,6 +93,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       for (const [displayOrder, id] of creativeIds.entries()) {
         await tx.creative.update({ where: { id }, data: { displayOrder } });
       }
+      if (campaign.status === "ACTIVE") await assertSponsoredPlacement(tx, campaignId);
       const displayIds = campaign.assignments.map(item => item.displayId);
       if (displayIds.length) await tx.displayCommand.createMany({ data: displayIds.map(displayId => ({ displayId, commandType: "REFRESH_MANIFEST", expiresAt: null })) });
       await tx.auditLog.create({ data: {
@@ -105,6 +112,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     }
     return NextResponse.json({ data: { ...result, campaignId } });
   } catch (error) {
+    if (error instanceof CampaignPublishError) return NextResponse.json({ error: { code: error.code, message: error.message } }, { status: 422 });
     const status = error instanceof AdminAuthError ? error.status : 503;
     return NextResponse.json({ error: { message: error instanceof AdminAuthError ? "Campaign scheduling permission is required." : "Creative order could not be saved." } }, { status });
   }

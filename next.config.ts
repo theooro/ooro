@@ -10,6 +10,11 @@ const nextConfig: NextConfig = {
   // avoids the Next 15 CSS chunk manifest pointing at the virtual
   // `static/css/app/layout.css` path when only hashed chunks were emitted.
   experimental: { cssChunking: false },
+  // Shared domain code in apps/api uses the ".js" specifiers its own compiler requires.
+  webpack: (config) => {
+    config.resolve.extensionAlias = { ".js": [".ts", ".js"] };
+    return config;
+  },
   async redirects() {
     return [
       ...seoRedirects(),

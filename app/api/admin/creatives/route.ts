@@ -1,3 +1,5 @@
+import { assertSponsoredPlacement, isOnlyCreativeOfLiveCampaign } from "@/apps/api/src/domain/campaign-guards";
+import { CampaignPublishError } from "@/apps/api/src/domain/campaign-publish";
 import { NextResponse } from "next/server";
 import { requireAdminPermission, AdminAuthError } from "@/lib/auth/backend-session";
 import { webPrisma } from "@/lib/web-prisma";
@@ -28,6 +30,8 @@ export async function GET() {
   }
 }
 
+const lastCreative = () => NextResponse.json({ error: { code: "ACTIVE_CAMPAIGN_REQUIRES_CREATIVE", message: "Pause the campaign or add another approved creative before removing this one." } }, { status: 409 });
+
 export async function DELETE(request: Request) {
   try {
     const admin = await requireAdminPermission("creative:write");
@@ -36,6 +40,7 @@ export async function DELETE(request: Request) {
     if (!creativeId) return NextResponse.json({ error: { message: "Creative id is required." } }, { status: 422 });
     const previous = await webPrisma.creative.findUnique({ where: { id: creativeId }, include: { campaign: { select: { status: true } } } });
     if (!previous || previous.status === "ARCHIVED") return NextResponse.json({ error: { message: "Creative not found." } }, { status: 404 });
+    if (await isOnlyCreativeOfLiveCampaign(webPrisma, creativeId)) return lastCreative();
     const result = await webPrisma.$transaction(async tx => {
       const archived = await tx.creative.update({ where: { id: creativeId }, data: { status: "ARCHIVED" } });
       const targets = await tx.displayCampaignAssignment.findMany({ where: { campaignId: previous.campaignId, active: true }, select: { displayId: true } });
@@ -77,6 +82,8 @@ export async function PATCH(request: Request) {
 
     if (body.qrEnabled && !body.qrTargetUrl?.trim()) return NextResponse.json({ error: { message: "A QR destination is required when QR is enabled." } }, { status: 422 });
     if (body.qrTargetUrl && !safeDestination(body.qrTargetUrl, false)) return NextResponse.json({ error: { message: "QR destination must be HTTPS." } }, { status: 422 });
+    if (body.status === "ARCHIVED" && await isOnlyCreativeOfLiveCampaign(webPrisma, body.creativeId!)) return lastCreative();
+    if (await webPrisma.creative.count({ where: { id: body.creativeId!, status: "ARCHIVED" } })) return NextResponse.json({ error: { message: "Archived creatives cannot be changed." } }, { status: 409 });
     const creative = await webPrisma.$transaction(async tx => {
       const previous = await tx.creative.findUniqueOrThrow({ where: { id: body.creativeId! } });
       const metadataChanged = body.brandName !== undefined || body.promotionalText !== undefined;
@@ -85,6 +92,7 @@ export async function PATCH(request: Request) {
         ...(metadataChanged ? { brandName: body.brandName?.trim() || null, promotionalText: body.promotionalText?.trim() || null } : {}),
         ...(body.qrEnabled === undefined ? {} : { qrEnabled: body.qrEnabled, qrTargetUrl: body.qrTargetUrl?.trim() || null, qrLabel: body.qrLabel?.trim() || null, qrVersion: { increment: 1 } }),
       } });
+      if (body.status === "APPROVED" && await tx.campaign.count({ where: { id: previous.campaignId, status: "ACTIVE" } })) await assertSponsoredPlacement(tx, previous.campaignId);
       const targets = await tx.displayCampaignAssignment.findMany({ where: { campaignId: previous.campaignId, active: true } });
       await tx.displayCommand.createMany({ data: targets.map(target => ({ displayId: target.displayId, commandType: "REFRESH_MANIFEST" as const, expiresAt: null })) });
       await tx.auditLog.create({ data: { actorId: admin.userId, actorRole: admin.role, action: body.qrEnabled !== undefined ? "CREATIVE_QR_UPDATED" : metadataChanged ? "CREATIVE_PROMOTION_UPDATED" : "CREATIVE_REVIEWED", entityType: "Creative", entityId: previous.id, before: { status: previous.status }, after: { status: body.status } } });
@@ -92,6 +100,7 @@ export async function PATCH(request: Request) {
     });
     return NextResponse.json({ data: safe(creative) });
   } catch (error) {
+    if (error instanceof CampaignPublishError) return NextResponse.json({ error: { code: error.code, message: error.message } }, { status: 422 });
     return NextResponse.json({ error: { message: error instanceof AdminAuthError ? "Admin access required" : "Creative could not be updated" } }, { status: error instanceof AdminAuthError ? error.status : 503 });
   }
 }

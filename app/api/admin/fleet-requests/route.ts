@@ -14,13 +14,16 @@ export async function GET(request: Request) {
     const params = new URL(request.url).searchParams;
     const status = params.get("status");
     if (status && !statusSchema.safeParse(status).success) return NextResponse.json({ error: { message: "Invalid request status filter." } }, { status: 422 });
+    const skip = Math.max(0, Math.floor(Number(params.get("skip")) || 0));
+    const total = await webPrisma.fleetRequest.count({ where: status ? { status } : {} });
     const rows = await webPrisma.fleetRequest.findMany({
+      skip,
       where: status ? { status } : {},
       select: { id: true, organizationId: true, requestType: true, status: true, details: true, reviewNotes: true, reviewedAt: true, scheduledFor: true, completedAt: true, createdAt: true, updatedAt: true, organization: { select: { name: true } }, history: { select: { fromStatus: true, toStatus: true, note: true, actorType: true, createdAt: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] } },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       take: 200,
     });
-    return NextResponse.json({ data: rows }, { headers: { "cache-control": "no-store" } });
+    return NextResponse.json({ data: rows, total }, { headers: { "cache-control": "no-store" } });
   } catch (cause) { return fail(cause, "Unable to load fleet requests."); }
 }
 

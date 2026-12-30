@@ -25,6 +25,7 @@ const labels: Record<string, string> = {
   V3_SPONSOR_SLOT_REVOKED: 'Sponsored placement cleared',
   RADIUS_REVIEW: 'Radius booking reviewed',
   SCREENS_ASSIGNED: 'Screens assigned to campaign',
+  CAMPAIGN_PAYMENT_RECORDED: 'Campaign payment recorded',
   DIM_REQUEST: 'Screen dim requested',
   GRANT: 'Access granted',
   REVOKE: 'Access revoked',
