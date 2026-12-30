@@ -127,7 +127,7 @@ class LinkGattPeripheral(private val context: Context, private val gate: LinkGat
                     LinkGattCccdPolicy.Decision.DISABLE -> subscribed.remove(device.address)
                     LinkGattCccdPolicy.Decision.REFUSE -> Unit
                 }
-            } else {
+            } else if (decision != LinkGattCccdPolicy.Decision.REFUSE) {
                 descriptor.value = priorValue ?: LinkGattCccdPolicy.DISABLE_VALUE.copyOf()
                 onState("Link notification response unavailable; peer queue retained")
             }
