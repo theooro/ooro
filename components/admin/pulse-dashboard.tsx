@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { PageHeader, SectionCard } from "@/components/app/app-ui";
 
 type Trip = {
-  id: string; startedAt: string; registrationNumber: string | null;
+  id: string; source?: string; startedAt: string; registrationNumber: string | null;
   summary: { distanceMeters: number | null; coverage: number; confidence: string; flags: string[]; final: boolean } | null;
 };
 type Report = {
@@ -19,19 +19,20 @@ export function PulseDashboard() {
   const [report, setReport] = useState<Report | null>(null);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [source, setSource] = useState("PHONE");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const request = useRef(0);
-  const filters = useRef({ from: "", to: "" });
+  const filters = useRef({ from: "", to: "", source: "PHONE" });
 
   async function load(cursor?: string) {
     const current = ++request.current;
-    const selected = cursor ? filters.current : { from, to };
+    const selected = cursor ? filters.current : { from, to, source };
     if (selected.from && selected.to && selected.from > selected.to) { setError("End date must be on or after start date."); return; }
     filters.current = selected;
     setBusy(true); setError("");
     if (!cursor) setReport(null);
-    const query = new URLSearchParams({ limit: "25", ...(selected.from ? { from: selected.from } : {}), ...(selected.to ? { to: selected.to } : {}), ...(cursor ? { cursor } : {}) });
+    const query = new URLSearchParams({ limit: "25", source: selected.source, ...(selected.from ? { from: selected.from } : {}), ...(selected.to ? { to: selected.to } : {}), ...(cursor ? { cursor } : {}) });
     try {
       const response = await fetch(`/api/admin/pulse?${query}`, { cache: "no-store" });
       const payload = await response.json().catch(() => null);
@@ -49,8 +50,10 @@ export function PulseDashboard() {
     <form className="flex flex-wrap items-end gap-3" onSubmit={event => { event.preventDefault(); void load(); }}>
       <label>From (India date)<input type="date" value={from} onChange={event => setFrom(event.target.value)} className="block min-h-11 rounded border px-3" /></label>
       <label>To (India date)<input type="date" value={to} onChange={event => setTo(event.target.value)} className="block min-h-11 rounded border px-3" /></label>
+      <label>Observation source<select value={source} onChange={event => setSource(event.target.value)} className="block min-h-11 rounded border px-3"><option value="PHONE">Driver phone</option><option value="SCREEN">Native screen GNSS</option></select></label>
       <button className={button} disabled={busy}>Apply filters</button>
     </form>
+    <p>Phone and native screen observations remain separate. No cross-source fusion or driving score is shown.</p>
     {busy && <p role="status">Loading Pulse report…</p>}
     {error && <p role="alert">{error} <button className={button} onClick={() => void load()}>Retry</button></p>}
     {report && <>

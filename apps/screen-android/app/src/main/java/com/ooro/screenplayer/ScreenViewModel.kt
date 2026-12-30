@@ -680,6 +680,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         }
         runCatching { CommandProcessor(context, api, store).poll() }
             .onFailure { error -> Log.w("OoroScreen", "command poll failed displayId=${c.screenId}", error) }
+        // Optional analytics runs after manifests, heartbeat and commands and never changes ad authority.
+        runCatching { com.ooro.screenplayer.pulse.ScreenPulse(context, db).sync(c, api) }
     }
     private fun keepCachedPlayback(credentials: DeviceCredentials? = store.credentials()) {
         val timeAuthorized = !store.authorizationRevocationPending() && credentials != null && active != null && currentOfflineAuthorizationRemainingMillis() > 0L

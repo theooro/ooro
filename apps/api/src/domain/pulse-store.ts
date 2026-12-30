@@ -34,9 +34,9 @@ export async function recomputePulse(db: PrismaClient, session: Pick<PulseSessio
     if (!current || current.samplesPurgedAt) return
     const shift = current.shiftId ? await tx.driverShift.findUnique({ where: { id: current.shiftId } }) : null
     const window = await assignmentWindow(tx, current.dutySession, shift)
-    const samples = await tx.pulseSample.findMany({ where: { sessionId: current.id } })
+    const samples = await tx.pulseSample.findMany({ where: { sessionId: current.id, source: current.source } })
     const figures = { ...aggregatePulse(samples, window, pulseConfig()), algorithmVersion: PULSE_ALGORITHM, computedAt: now, final: window.end !== null }
-    await tx.pulseTripSummary.upsert({ where: { sessionId: current.id }, create: { sessionId: current.id, ...figures }, update: figures })
+    await tx.pulseTripSummary.upsert({ where: { sessionId: current.id, source: current.source }, create: { sessionId: current.id, ...figures }, update: figures })
     await tx.pulseSession.update({ where: { id: current.id }, data: { dirty: false } })
   }, { timeout: 30_000 })
 }

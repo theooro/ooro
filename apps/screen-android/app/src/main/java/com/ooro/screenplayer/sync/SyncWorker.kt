@@ -167,6 +167,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     runCatching { CommandProcessor(applicationContext, api, store).poll() }
                         .onFailure { error -> Log.w("OoroScreen", "proof worker scheduled command poll failed attempt=$attempt ${safeProofFailure(error)}") }
                 }
+                runCatching { com.ooro.screenplayer.pulse.ScreenPulse(applicationContext, db).sync(credentials, api) }
                 Log.i("OoroScreen", "proof worker completed no pending proofs attempt=$attempt")
                 return Result.success()
             }

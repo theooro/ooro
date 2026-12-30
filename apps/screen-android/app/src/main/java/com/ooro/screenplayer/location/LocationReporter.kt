@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
 
 data class LocationSnapshot(val latitude: Double, val longitude: Double, val accuracyMeters: Double, val speedMps: Double?, val headingDegrees: Double?, val occurredAt: Long)
 object LocationSnapshots {
@@ -22,12 +23,16 @@ object LocationSnapshots {
 object LocationCadence { fun heartbeatIntervalMs(speedMps: Double?): Long = if (speedMps != null && speedMps.isFinite() && speedMps >= 1.2) 15_000L else 30_000L }
 
 class LocationReporter(private val context: Context) {
+    private val pulseScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     @Volatile private var cached: LocationSnapshot? = null
     @Volatile private var started = false
     internal val listener = createLocationListener { value ->
         Log.d("OoroScreen", "LOCATION_CALLBACK_RECEIVED accuracyBucket=${accuracyBucket(value.accuracy)}")
         LocationSnapshots.fromLocation(value)?.let { snapshot ->
             cached = snapshot
+            if (com.ooro.screenplayer.BuildConfig.PULSE_ENABLED) pulseScope.launch {
+                runCatching { com.ooro.screenplayer.pulse.ScreenPulse(context, com.ooro.screenplayer.data.OoroDatabase.get(context)).capture(value) }
+            }
             Log.d("OoroScreen", "LOCATION_SNAPSHOT_UPDATED snapshotAvailable=true locationAgeSeconds=${ageSeconds(cached!!.occurredAt)}")
         }
     }
@@ -43,7 +48,7 @@ class LocationReporter(private val context: Context) {
         cached = latest()
         Log.d("OoroScreen", "LOCATION_REPORTER_STARTED snapshotAvailable=${cached != null}")
     }
-    fun stop() { runCatching { context.getSystemService(LocationManager::class.java).removeUpdates(listener) }; started = false; cached = null }
+    fun stop() { com.ooro.screenplayer.pulse.ScreenPulseAuthorization.clear(); runCatching { context.getSystemService(LocationManager::class.java).removeUpdates(listener) }; started = false; cached = null }
     fun latest(): LocationSnapshot? {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED && ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) return null
         val manager = context.getSystemService(LocationManager::class.java)
