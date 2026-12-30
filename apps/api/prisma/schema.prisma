@@ -2627,3 +2627,76 @@ model WidgetSource {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
+
+/// OORO Link. ownerKind and producerKind are SCREEN (Display.id) or DRIVER (Driver.id).
+/// One active key per owner is enforced by a partial index in the migration.
+model LinkDeviceKey {
+  id             String    @id @default(uuid()) @db.Uuid
+  ownerKind      String
+  ownerId        String    @db.Uuid
+  publicKey      String    @unique
+  /// The screen's device token hash at registration, so unpairing retires the key.
+  credentialHash String?
+  createdAt      DateTime  @default(now())
+  revokedAt      DateTime?
+  revokeReason   String?
+
+  @@index([ownerKind, ownerId])
+}
+
+model LinkGrant {
+  id                   String    @id @default(uuid()) @db.Uuid
+  shiftId              String    @db.Uuid
+  displayId            String    @db.Uuid
+  driverId             String    @db.Uuid
+  screenKeyId          String    @db.Uuid
+  driverKeyId          String    @db.Uuid
+  screenCredentialHash String
+  issuedAt             DateTime
+  expiresAt            DateTime
+  revokedAt            DateTime?
+  revokeReason         String?
+  relayedMessages      Int       @default(0)
+  relayedBytes         Int       @default(0)
+
+  @@index([shiftId, expiresAt])
+}
+
+model LinkMessage {
+  producerKind String
+  producerId   String    @db.Uuid
+  eventId      String    @db.Uuid
+  messageType  String
+  digest       String
+  outcome      String
+  code         String?
+  receipt      String
+  grantId      String?   @db.Uuid
+  observedAt   DateTime
+  receivedAt   DateTime
+  directSeenAt DateTime?
+  relaySeenAt  DateTime?
+
+  @@id([producerKind, producerId, eventId])
+  @@index([producerKind, producerId, receivedAt])
+}
+
+model LinkContact {
+  producerKind   String
+  producerId     String    @db.Uuid
+  lastDirectAt   DateTime?
+  lastRelayedAt  DateTime?
+  queueDepth     Int?
+  oldestQueuedAt DateTime?
+
+  @@id([producerKind, producerId])
+}
+
+model LinkReject {
+  day     DateTime @db.Date
+  scopeId String
+  reason  String
+  count   Int      @default(1)
+
+  @@id([day, scopeId, reason])
+}
