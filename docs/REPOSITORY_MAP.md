@@ -55,7 +55,7 @@ Team means engineering area, not a named person.
 | Screen Player | `apps/screen-android` | `MainActivity.kt`, `ScreenViewModel.kt` | `apps/screen-android/app/src/test` | device API | Android |
 | DeviceOS agent | `apps/deviceos-android` | `SyncWorker.kt` | `apps/deviceos-android/app/src/test` | DeviceOS API | DeviceOS |
 | DeviceOS API | `apps/deviceos-api` | `src/standalone.ts` | `apps/deviceos-api/src` | PostgreSQL, S3 | DeviceOS |
-| GPS | `apps/screen-android/app/src/main/java/com/ooro/screenplayer/location` | `LocationReporter.kt`; `apps/api/src/domain/display-location.ts` | `apps/api/src/domain/display-location.test.ts` | permissions | Android |
+| GPS | Driver duty sampling in `apps/driver-android/app/src/main/java/com/ooro/driver/duty/DriverDutyLocationService.kt` and `location/LocationSamplingPolicy.kt`; screen-reported location in `apps/screen-android/app/src/main/java/com/ooro/screenplayer/location/LocationReporter.kt`; API validation in `apps/api/src/domain/display-location.ts` | Fused sampling policy unit tests and `apps/api/src/domain/display-location.test.ts` | permissions | Android |
 | Device pairing | `apps/api/src/domain/display-pairing-state.ts` | admin Screens pages | `apps/api/src/display-recovery.integration.test.ts` | player | Backend, Android |
 | Device provisioning | `apps/screen-android/app/src/main/java/com/ooro/screenplayer/kiosk` | `OoroDeviceAdminReceiver.kt` | `apps/screen-android/app/src/test` | hardware | Hardware |
 | OTA updates | `apps/api/src/domain/deviceos-deployment.ts`, `apps/deviceos-android/app/src/main/java/com/ooro/deviceagent/install` | admin DeviceOS page | `apps/api/src/deviceos-release.integration.test.ts` | signing | DeviceOS |

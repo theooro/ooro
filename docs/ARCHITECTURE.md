@@ -122,6 +122,8 @@ A separate product from scheduled campaigns (`apps/api/src/radius.ts`, `/radius`
 
 Players connect outbound only: heartbeat, manifest, verified downloads, atomic activation, playback, queued proof upload. Manifests refresh about every three minutes while the network is validated and carry a 15-minute authorization lease. Offline playback needs the paired identity, a previously authenticated manifest, a locally checksum-verified asset and a server delivery grant. Sponsored (V3) placement goes blank when its authorization lapses. A device cannot receive a pause or revoke while disconnected. Location is telemetry except for radius eligibility.
 
+During an active Driver App duty session, the fused provider requests high-accuracy fixes at a one-second interval when measured or inferred movement is at least 1 m/s, and adapts to 15 seconds when stationary. Fine location permission is required for high-accuracy mode; coarse-only sessions use balanced priority at 30 seconds. These are requested intervals, not guaranteed Android delivery rates. Native GNSS fallback, map matching, and screen positioning through authenticated Link are not yet implemented and must not be represented as available location sources.
+
 ## Unified Screen OS configuration
 
 The private integration baseline is unified player `c36af2e`, 0.3.5-rc.6 (version code 15). Backend configuration is in `apps/api/src/screen-os.ts`, domain contracts in `domain/screen-os*.ts`, and the screen detail page hosts the configuration interface. Only `apps/api` migrates its new configuration/source tables.
