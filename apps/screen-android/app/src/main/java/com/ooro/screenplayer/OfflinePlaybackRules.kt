@@ -99,6 +99,7 @@ internal enum class CachedStartupBlock {
     SCREEN_ID_MISMATCH,
     AUTHORIZATION_EXPIRED,
     NO_ELIGIBLE_VERIFIED_ASSET,
+    TRUSTED_TIME_UNKNOWN,
 }
 
 internal data class CachedStartupResolution(
@@ -114,12 +115,13 @@ internal fun resolveCachedStartup(
     pairedScreenId: String?,
     verifiedItemIds: Set<String>,
     scheduler: ScheduleEngine,
-    now: Instant,
+    now: Instant?,
     allowExpiredForOfflinePlayback: Boolean = false,
 ): CachedStartupResolution {
     if (manifest == null) return CachedStartupResolution(null, null, CachedStartupBlock.NO_MANIFEST)
     if (pairedScreenId == null) return CachedStartupResolution(null, null, CachedStartupBlock.UNPAIRED)
     if (manifest.screenId != pairedScreenId) return CachedStartupResolution(null, null, CachedStartupBlock.SCREEN_ID_MISMATCH)
+    if (now == null) return CachedStartupResolution(manifest, null, CachedStartupBlock.TRUSTED_TIME_UNKNOWN)
     val authorized = manifestIsAuthorizedAt(manifest, now)
     if (!authorized && !allowExpiredForOfflinePlayback) return CachedStartupResolution(manifest, null, CachedStartupBlock.AUTHORIZATION_EXPIRED)
     val firstItem = if (authorized) nextVerifiedManifestItem(manifest, scheduler, now, 0, verifiedItemIds)

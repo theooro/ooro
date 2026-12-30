@@ -45,12 +45,23 @@ internal fun classifyNetworkFailure(error: Throwable): DeviceFailureKind {
     }
 }
 
-interface DeviceApi { suspend fun health(); suspend fun pair(request: PairRequest): PairResponse; suspend fun manifest(credentials: DeviceCredentials): DeviceManifest; suspend fun heartbeat(credentials: DeviceCredentials, status: PlayerStatus, manifestVersion: Long, telemetry: HeartbeatTelemetry = HeartbeatTelemetry()); suspend fun uploadProof(credentials: DeviceCredentials, events: List<ProofOfPlay>): ProofUploadResult; suspend fun pendingCommands(credentials: DeviceCredentials): List<DeviceCommand> = emptyList(); suspend fun acknowledgeCommand(credentials: DeviceCredentials, result: CommandResult) {}; suspend fun unpair(credentials: DeviceCredentials) }
+data class ManifestSyncResponse(
+    val manifest: DeviceManifest,
+    /** HTTPS Date response header from the authenticated manifest request. */
+    val serverUtc: Instant?,
+    /** Monotonic reading taken when the response headers were received. */
+    val receivedElapsedRealtimeMillis: Long?,
+)
+
+interface DeviceApi { suspend fun health(); suspend fun pair(request: PairRequest): PairResponse; suspend fun manifest(credentials: DeviceCredentials): DeviceManifest
+    suspend fun manifestSync(credentials: DeviceCredentials): ManifestSyncResponse = ManifestSyncResponse(manifest(credentials), null, null)
+    suspend fun heartbeat(credentials: DeviceCredentials, status: PlayerStatus, manifestVersion: Long, telemetry: HeartbeatTelemetry = HeartbeatTelemetry()); suspend fun uploadProof(credentials: DeviceCredentials, events: List<ProofOfPlay>): ProofUploadResult; suspend fun pendingCommands(credentials: DeviceCredentials): List<DeviceCommand> = emptyList(); suspend fun acknowledgeCommand(credentials: DeviceCredentials, result: CommandResult) {}; suspend fun unpair(credentials: DeviceCredentials) }
 
 class MockDeviceApi : DeviceApi {
     override suspend fun health() = Unit
     override suspend fun pair(request: PairRequest) = PairResponse(DeviceCredentials(request.deviceId, "demo-screen", "demo-workspace", "demo-token-${request.deviceId}", "Demo Screen"))
     override suspend fun manifest(credentials: DeviceCredentials) = DeviceManifest(1, credentials.screenId, BuildConfig.DEFAULT_TIMEZONE, listOf(ManifestItem("demo-image", "demo-campaign", "demo-creative", CreativeType.IMAGE, "", null, 8, 1, null, null, emptySet(), null, null, "demo-asset")), null)
+    override suspend fun manifestSync(credentials: DeviceCredentials): ManifestSyncResponse = ManifestSyncResponse(manifest(credentials), Instant.now(), android.os.SystemClock.elapsedRealtime())
     override suspend fun heartbeat(credentials: DeviceCredentials, status: PlayerStatus, manifestVersion: Long, telemetry: HeartbeatTelemetry) = Unit
     override suspend fun uploadProof(credentials: DeviceCredentials, events: List<ProofOfPlay>) = ProofUploadResult(events.size, events.map { it.eventId }.toSet())
     override suspend fun unpair(credentials: DeviceCredentials) = Unit
@@ -58,19 +69,32 @@ class MockDeviceApi : DeviceApi {
 
 class HttpDeviceApi(private val baseUrl: String) : DeviceApi {
     init { require(BuildConfig.DEBUG || baseUrl.startsWith("https://")) { "Release screen builds require HTTPS" } }
-    private suspend fun request(path: String, method: String, token: String?, body: String? = null): String = withContext(Dispatchers.IO) {
-        val connection = try { (URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection).apply { requestMethod = method; connectTimeout = 10_000; readTimeout = 15_000; setRequestProperty("Accept", "application/json"); token?.let { setRequestProperty("Authorization", "Bearer $it") }; if (body != null) { doOutput = true; setRequestProperty("Content-Type", "application/json"); outputStream.use { it.write(body.toByteArray()) } } } } catch (error: IOException) { throw DeviceApiException(classifyNetworkFailure(error), endpoint = path, cause = error) }
+    private data class HttpResponse(val body: String, val serverUtc: Instant?, val receivedElapsedRealtimeMillis: Long?)
+    private suspend fun requestResponse(path: String, method: String, token: String?, body: String? = null): HttpResponse = withContext(Dispatchers.IO) {
+        val connection = try { (URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection).apply { requestMethod = method; connectTimeout = 10_000; readTimeout = 15_000; useCaches = false; setRequestProperty("Accept", "application/json"); token?.let { setRequestProperty("Authorization", "Bearer $it") }; if (body != null) { doOutput = true; setRequestProperty("Content-Type", "application/json"); outputStream.use { it.write(body.toByteArray()) } } } } catch (error: IOException) { throw DeviceApiException(classifyNetworkFailure(error), endpoint = path, cause = error) }
         val status = try { connection.responseCode } catch (error: IOException) { throw DeviceApiException(classifyNetworkFailure(error), endpoint = path, cause = error) }
         if (status !in 200..299) {
             val errorBody = runCatching { (connection.errorStream ?: connection.inputStream).bufferedReader().use { it.readText() } }.getOrDefault("")
             val detail = runCatching { JSONObject(errorBody).optJSONObject("error")?.optString("code") }.getOrNull().orEmpty()
             throw DeviceApiException(classifyDeviceFailure(status, detail.takeIf { it.isNotBlank() }), status, path)
         }
-        return@withContext connection.inputStream.bufferedReader().use { it.readText() }
+        val serverDateMillis = connection.getHeaderFieldDate("Date", -1L)
+        val receivedElapsed = android.os.SystemClock.elapsedRealtime()
+        val responseBody = connection.inputStream.bufferedReader().use { it.readText() }
+        return@withContext HttpResponse(responseBody, serverDateMillis.takeIf { it > 0L }?.let(Instant::ofEpochMilli), receivedElapsed)
     }
+    private suspend fun request(path: String, method: String, token: String?, body: String? = null): String = requestResponse(path, method, token, body).body
     override suspend fun health() { request("/api/health", "GET", null) }
     override suspend fun pair(request: PairRequest): PairResponse { val json = request.toJson(); val body = request("/api/device/pair", "POST", null, json); val envelope = JSONObject(body); val obj = envelope.optJSONObject("data") ?: envelope; return PairResponse(DeviceCredentials(request.deviceId, obj.getString("screenId"), obj.optString("workspaceId"), obj.getString("deviceToken"), obj.optString("deviceName", "OORO Screen"))) }
-    override suspend fun manifest(credentials: DeviceCredentials): DeviceManifest { com.ooro.screenplayer.RuntimeDiagnostics.increment(com.ooro.screenplayer.RuntimeDiagnostics.Counter.MANIFEST_REQUEST); val envelope = JSONObject(request("/api/device/manifest", "GET", credentials.token)); return ManifestCodec.parse((envelope.optJSONObject("data") ?: envelope).toString()) }
+    override suspend fun manifest(credentials: DeviceCredentials): DeviceManifest = manifestSync(credentials).manifest
+    override suspend fun manifestSync(credentials: DeviceCredentials): ManifestSyncResponse {
+        check(baseUrl.startsWith("https://", ignoreCase = true)) { "trusted time requires an HTTPS server response" }
+        com.ooro.screenplayer.RuntimeDiagnostics.increment(com.ooro.screenplayer.RuntimeDiagnostics.Counter.MANIFEST_REQUEST)
+        val response = requestResponse("/api/device/manifest", "GET", credentials.token)
+        val envelope = JSONObject(response.body)
+        val manifest = ManifestCodec.parse((envelope.optJSONObject("data") ?: envelope).toString())
+        return ManifestSyncResponse(manifest, response.serverUtc, response.receivedElapsedRealtimeMillis)
+    }
     override suspend fun heartbeat(credentials: DeviceCredentials, status: PlayerStatus, manifestVersion: Long, telemetry: HeartbeatTelemetry) { com.ooro.screenplayer.RuntimeDiagnostics.increment(com.ooro.screenplayer.RuntimeDiagnostics.Counter.HEARTBEAT_REQUEST); val location = telemetry.location; request("/api/device/heartbeat", "POST", credentials.token, JSONObject().put("screenId", credentials.screenId).put("deviceId", credentials.deviceId).put("status", status.name).put("screenState", status.name).put("playbackState", telemetry.playbackState).put("manifestVersion", manifestVersion).put("appVersion", BuildConfig.VERSION_NAME).put("androidVersion", android.os.Build.VERSION.RELEASE).put("manufacturer", android.os.Build.MANUFACTURER).put("model", android.os.Build.MODEL).put("networkType", telemetry.networkType).put("networkConnected", telemetry.networkConnected).put("storageFree", telemetry.storageFree).put("storageTotal", telemetry.storageTotal).put("currentCampaignId", telemetry.campaignId).put("currentCreativeId", telemetry.creativeId).put("currentAssetId", telemetry.assetId).put("playbackStartedAt", telemetry.playbackStartedAt?.toString()).put("playbackPositionMs", telemetry.playbackPositionMs).put("expectedDurationMs", telemetry.expectedDurationMs).put("latitude", location?.latitude).put("longitude", location?.longitude).put("accuracyMeters", location?.accuracyMeters).put("speedMps", location?.speedMps).put("headingDegrees", location?.headingDegrees).put("locationOccurredAt", location?.occurredAt?.let { Instant.ofEpochMilli(it).toString() }).put("timestamp", Instant.now().toString()).toString()) }
     override suspend fun uploadProof(credentials: DeviceCredentials, events: List<ProofOfPlay>): ProofUploadResult {
         val payload = JSONArray().apply {

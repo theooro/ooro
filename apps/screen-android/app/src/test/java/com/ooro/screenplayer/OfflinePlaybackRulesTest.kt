@@ -72,6 +72,15 @@ class OfflinePlaybackRulesTest {
         assertEquals("a", nextVerifiedManifestItem(afterRestart, newScheduler, now, 0, setOf("a"))?.id)
     }
 
+    @Test fun cachedStartupFailsClosedWhenTrustedTimeIsUnknown() {
+        val cached = manifest(listOf(item("cached")))
+        val result = resolveCachedStartup(cached, cached.screenId, setOf("cached"), ScheduleEngine(), null,
+            allowExpiredForOfflinePlayback = true)
+        assertEquals(CachedStartupBlock.TRUSTED_TIME_UNKNOWN, result.block)
+        assertNull(result.firstItem)
+        assertEquals(cached, result.manifest)
+    }
+
     @Test fun refreshFailureDoesNotAuthorizeCommitOfAnUnverifiedCandidate() {
         assertFalse(canCommitDownloadedManifest(requiredCount = 2, verifiedCount = 1))
         assertTrue(canCommitDownloadedManifest(requiredCount = 2, verifiedCount = 2))
@@ -96,6 +105,41 @@ class OfflinePlaybackRulesTest {
         assertTrue(manifestIsAuthorizedAt(manifest(listOf(item("a")), now.plusNanos(1)), now))
         assertFalse(manifestIsAuthorizedAt(manifest(listOf(item("a")), now), now))
         assertFalse(manifestIsAuthorizedAt(manifest(listOf(item("a")), now.minusNanos(1)), now))
+    }
+
+    @Test fun trustedScheduleBoundariesUseManifestTimezoneAcrossDstTransitions() {
+        val zone = ZoneId.of("America/New_York")
+        val spring = item("spring").copy(
+            startAt = Instant.parse("2026-03-08T00:00:00Z"),
+            endAt = Instant.parse("2026-03-09T00:00:00Z"),
+            daysOfWeek = setOf(java.time.DayOfWeek.SUNDAY),
+            startTime = java.time.LocalTime.of(2, 30),
+            endTime = java.time.LocalTime.of(4, 0),
+        )
+        assertFalse(spring.isActive(Instant.parse("2026-03-08T06:59:59Z"), zone)) // 01:59:59 EST
+        assertTrue(spring.isActive(Instant.parse("2026-03-08T07:00:00Z"), zone)) // DST jumps to 03:00 EDT
+        assertFalse(spring.isActive(Instant.parse("2026-03-08T08:00:00Z"), zone)) // end is exclusive at 04:00 EDT
+
+        val fall = spring.copy(
+            id = "fall",
+            startAt = Instant.parse("2026-11-01T00:00:00Z"),
+            endAt = Instant.parse("2026-11-02T00:00:00Z"),
+            startTime = java.time.LocalTime.of(1, 15),
+            endTime = java.time.LocalTime.of(1, 45),
+        )
+        assertTrue(fall.isActive(Instant.parse("2026-11-01T05:30:00Z"), zone)) // first 01:30
+        assertTrue(fall.isActive(Instant.parse("2026-11-01T06:30:00Z"), zone)) // repeated 01:30
+        assertFalse(fall.isActive(Instant.parse("2026-11-01T06:45:00Z"), zone)) // exclusive end in second hour
+    }
+
+    @Test fun startOnlyAndEndOnlyDailyWindowsRespectTheirConfiguredBoundary() {
+        val zone = ZoneId.of("Asia/Kolkata")
+        val startOnly = item("start-only").copy(startTime = java.time.LocalTime.of(8, 0), endTime = null)
+        assertFalse(startOnly.isActive(Instant.parse("2026-11-05T02:29:59Z"), zone))
+        assertTrue(startOnly.isActive(Instant.parse("2026-11-05T02:30:00Z"), zone))
+        val endOnly = item("end-only").copy(startTime = null, endTime = java.time.LocalTime.of(18, 0))
+        assertTrue(endOnly.isActive(Instant.parse("2026-11-05T12:29:59Z"), zone))
+        assertFalse(endOnly.isActive(Instant.parse("2026-11-05T12:30:00Z"), zone))
     }
 
     @Test fun sponsoredOfflineAssetRequiresV3LeaseScheduleImageAndVerifiedChecksum() {

@@ -62,7 +62,9 @@ data class ManifestItem(val id: String, val campaignId: String, val creativeId: 
         if (daysOfWeek.isNotEmpty() && local.dayOfWeek !in daysOfWeek) return false
         val time = local.toLocalTime()
         return when {
-            startTime == null || endTime == null -> true
+            startTime == null && endTime == null -> true
+            startTime == null -> time < endTime
+            endTime == null -> time >= startTime
             startTime <= endTime -> time >= startTime && time < endTime
             else -> time >= startTime || time < endTime
         }

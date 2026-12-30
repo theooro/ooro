@@ -2,6 +2,7 @@ package com.ooro.screenplayer
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.testing.TestListenableWorkerBuilder
@@ -13,6 +14,10 @@ import com.ooro.screenplayer.player.ScheduleEngine
 import com.ooro.screenplayer.repository.ProofOfPlayRepository
 import com.ooro.screenplayer.sync.SyncWorker
 import com.ooro.screenplayer.sync.SyncWorkerDependencies
+import com.ooro.screenplayer.trustedtime.TrustedTimePolicy
+import com.ooro.screenplayer.trustedtime.TrustedTimeResult
+import com.ooro.screenplayer.trustedtime.toAnchor
+import com.ooro.screenplayer.trustedtime.toEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
@@ -331,5 +336,93 @@ class OfflinePersistenceIntegrationTest {
         assertEquals(androidx.work.ListenableWorker.Result.success(), TestListenableWorkerBuilder<SyncWorker>(context).build().doWork())
         assertEquals(listOf(listOf("stable-retry-id"), listOf("stable-retry-id")), api.submittedIds)
         assertEquals(0, reopened.proofDao().pendingCount())
+    }
+
+    @Test fun persistedTrustedAnchorRestoresOfflineScheduleAfterRoomReopenWithoutChangingProofQueue() = runBlocking {
+        val issuedAt = Instant.parse("2026-06-01T12:00:00Z")
+        val elapsedAtIssue = 50_000L
+        val bootIdentity = "test-boot-1"
+        val bytes = "persisted cached creative".toByteArray()
+        val checksum = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val itemId = "trusted-time-restart-${System.nanoTime()}"
+        val item = ManifestItem(itemId, "approved-campaign", "approved-creative", CreativeType.IMAGE,
+            "https://assets.example/creative", checksum, 10, 1, issuedAt.minusSeconds(60), issuedAt.plusSeconds(86_400), emptySet(), null, null)
+        val manifest = DeviceManifest(9, credentials.screenId, "UTC", listOf(item), issuedAt.plusSeconds(900))
+        val cacheDirectory = File(context.filesDir, "creative-cache").also { it.mkdirs() }
+        val cachedFile = File(cacheDirectory, itemId).apply { writeBytes(bytes) }
+        val first = open()
+        val anchor = TrustedTimePolicy.createAnchor(issuedAt, elapsedAtIssue, bootIdentity,
+            credentials.deviceId, credentials.screenId, null).getOrThrow()
+        first.manifestDao().put(ManifestEntity(version = manifest.version, timezone = manifest.timezone,
+            validUntil = manifest.validUntil.toString(), json = ManifestCodec.encode(manifest)))
+        first.trustedTimeDao().put(anchor.toEntity())
+        first.proofDao().add(ProofEntity("existing-offline-proof", "{}", false, issuedAt.toEpochMilli()))
+        assertEquals(1, first.proofDao().pendingCount())
+        first.close(); db = null
+
+        val reopened = open()
+        val restoredAnchor = reopened.trustedTimeDao().active()!!.toAnchor()
+        val trustedNow = TrustedTimePolicy.resolve(restoredAnchor, elapsedAtIssue + 10 * 60 * 60 * 1_000L,
+            bootIdentity, credentials.deviceId, credentials.screenId) as TrustedTimeResult.Known
+        assertEquals(issuedAt.plusSeconds(10 * 60 * 60L), trustedNow.instant)
+        val restoredManifest = ManifestCodec.parse(reopened.manifestDao().active()!!.json)
+        val verified = AssetManager(context).verifiedItemIds(restoredManifest.items)
+        assertEquals(setOf(item.id), verified)
+        val startup = resolveCachedStartup(restoredManifest, credentials.screenId, verified,
+            ScheduleEngine(), trustedNow.instant, allowExpiredForOfflinePlayback = true)
+        assertEquals(CachedStartupBlock.NONE, startup.block)
+        assertEquals(item.id, startup.firstItem?.id)
+        assertEquals("cache restoration and asset verification must not create or delete proofs", 1, reopened.proofDao().pendingCount())
+        cachedFile.delete()
+        File(cacheDirectory, ".$itemId.sha256").delete()
+        Unit
+    }
+
+    @Test fun authenticatedReconnectCommitsNewManifestAndTrustedAnchorTogether() = runBlocking {
+        val first = open()
+        val issuedAt = Instant.parse("2026-06-01T12:00:00Z")
+        val initialAnchor = TrustedTimePolicy.createAnchor(issuedAt, 10_000L, "test-boot-2",
+            credentials.deviceId, credentials.screenId, null).getOrThrow()
+        val item = ManifestItem("reconnect-item", "campaign", "creative", CreativeType.IMAGE,
+            "https://assets.example/reconnect", "a".repeat(64), 10, 1, issuedAt, issuedAt.plusSeconds(3_600), emptySet(), null, null)
+        val initial = DeviceManifest(1, credentials.screenId, "UTC", listOf(item), issuedAt.plusSeconds(900))
+        first.commitAcceptedManifest(
+            ManifestEntity(version = initial.version, timezone = initial.timezone, validUntil = initial.validUntil.toString(), json = ManifestCodec.encode(initial)),
+            initialAnchor.toEntity(),
+        )
+
+        val refreshedAt = issuedAt.plusSeconds(600)
+        val refreshedAnchor = TrustedTimePolicy.createAnchor(refreshedAt, 610_000L, "test-boot-2",
+            credentials.deviceId, credentials.screenId, initialAnchor).getOrThrow()
+        val refreshedManifest = initial.copy(version = 2, validUntil = refreshedAt.plusSeconds(900))
+        first.commitAcceptedManifest(
+            ManifestEntity(version = refreshedManifest.version, timezone = refreshedManifest.timezone, validUntil = refreshedManifest.validUntil.toString(), json = ManifestCodec.encode(refreshedManifest)),
+            refreshedAnchor.toEntity(),
+        )
+        first.close(); db = null
+
+        val reopened = open()
+        assertEquals(2L, reopened.manifestDao().active()!!.version)
+        assertEquals(refreshedAnchor.serverUtcMillis, reopened.trustedTimeDao().active()!!.serverUtcMillis)
+        assertEquals(refreshedAnchor.integritySha256, reopened.trustedTimeDao().active()!!.integritySha256)
+    }
+
+    @Test fun versionOneRoomDatabaseMigratesWithoutDroppingManifestOrProofTables() = runBlocking {
+        val raw = context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null)
+        raw.execSQL("CREATE TABLE campaign_manifest (id TEXT NOT NULL, version INTEGER NOT NULL, timezone TEXT NOT NULL, validUntil TEXT, json TEXT NOT NULL, PRIMARY KEY(id))")
+        raw.execSQL("CREATE TABLE proof_of_play (eventId TEXT NOT NULL, payload TEXT NOT NULL, synced INTEGER NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY(eventId))")
+        raw.execSQL("CREATE TABLE app_error (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, message TEXT NOT NULL, createdAt INTEGER NOT NULL)")
+        raw.execSQL("INSERT INTO campaign_manifest (id, version, timezone, validUntil, json) VALUES ('active', 3, 'UTC', NULL, '{}')")
+        raw.execSQL("INSERT INTO proof_of_play (eventId, payload, synced, createdAt) VALUES ('queued-before-migration', '{}', 0, 1)")
+        raw.version = 1
+        raw.close()
+
+        val upgraded = Room.databaseBuilder(context, OoroDatabase::class.java, name)
+            .addMigrations(OoroDatabase.MIGRATION_1_2)
+            .allowMainThreadQueries()
+            .build().also { db = it }
+        assertEquals(3L, upgraded.manifestDao().active()!!.version)
+        assertEquals(listOf("queued-before-migration"), upgraded.proofDao().pending(10).map { it.eventId })
+        assertNull(upgraded.trustedTimeDao().active())
     }
 }

@@ -32,12 +32,28 @@ import android.net.Network
 import android.os.SystemClock
 import com.ooro.screenplayer.location.LocationReporter
 import com.ooro.screenplayer.location.LocationSnapshot
+import com.ooro.screenplayer.trustedtime.AndroidTrustedTimeEnvironment
+import com.ooro.screenplayer.trustedtime.TrustedTimeAnchor
+import com.ooro.screenplayer.trustedtime.TrustedTimeEnvironment
+import com.ooro.screenplayer.trustedtime.TrustedTimePolicy
+import com.ooro.screenplayer.trustedtime.TrustedTimeResult
+import com.ooro.screenplayer.trustedtime.TrustedTimeUnknownReason
+import com.ooro.screenplayer.trustedtime.MAX_TRUSTED_TIME_ANCHOR_AGE_MILLIS
+import com.ooro.screenplayer.trustedtime.toAnchor
+import com.ooro.screenplayer.trustedtime.toEntity
 import java.time.Instant
 
 sealed interface ScreenState { data object Preparing : ScreenState; data class Setup(val message: String? = null, val repair: Boolean = false) : ScreenState; data class AuthRecovery(val kind: DeviceFailureKind, val message: String, val reconnecting: Boolean = false, val cachedManifest: DeviceManifest? = null) : ScreenState; data class Player(val manifest: DeviceManifest) : ScreenState; data class Admin(val manifest: DeviceManifest?) : ScreenState }
 internal fun shouldEnqueueProofSync(pendingProofCount: Int): Boolean = pendingProofCount > 0
 
-class ScreenViewModel(private val context: Context, private val store: DeviceStore, private val api: DeviceApi, private val db: OoroDatabase, private val assets: AssetManager) : ViewModel() {
+class ScreenViewModel(
+    private val context: Context,
+    private val store: DeviceStore,
+    private val api: DeviceApi,
+    private val db: OoroDatabase,
+    private val assets: AssetManager,
+    private val timeEnvironment: TrustedTimeEnvironment = AndroidTrustedTimeEnvironment(context),
+) : ViewModel() {
     private val _pairedScreenId = MutableStateFlow(store.credentials()?.screenId)
     val pairedScreenId: StateFlow<String?> = _pairedScreenId
     private val _state = MutableStateFlow<ScreenState>(if (store.credentials() == null) ScreenState.Setup() else ScreenState.Preparing)
@@ -81,8 +97,11 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     val cachedPlaybackAllowed: StateFlow<Boolean> = _cachedPlaybackAllowed
     private val _playbackOffset = MutableStateFlow(0)
     val playbackOffset: StateFlow<Int> = _playbackOffset
-    private val _scheduleClock = MutableStateFlow(Instant.now())
+    private val _trustedTime = MutableStateFlow<TrustedTimeResult>(TrustedTimeResult.Unknown(TrustedTimeUnknownReason.NO_ANCHOR))
+    val trustedTime: StateFlow<TrustedTimeResult> = _trustedTime.asStateFlow()
+    private val _scheduleClock = MutableStateFlow(Instant.EPOCH)
     val scheduleClock: StateFlow<Instant> = _scheduleClock.asStateFlow()
+    private var lastTrustedClockElapsedMillis: Long = 0L
     private val _verifiedAssetIds = MutableStateFlow<Set<String>>(emptySet())
     val verifiedAssetIds: StateFlow<Set<String>> = _verifiedAssetIds
     private var reconnectJob: Job? = null
@@ -177,14 +196,15 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         viewModelScope.launch {
             cachedStartupReady.await()
             while (true) {
-                val now = Instant.now()
+                val timeResult = refreshTrustedTime("timer")
+                val now = (timeResult as? TrustedTimeResult.Known)?.instant
                 val manifest = active
                 val delayMillis = scheduleReevaluationDelayMillis(
                     manifest?.copy(items = manifest.items + listOfNotNull(manifest.sponsoredItem)),
-                    now,
+                    now ?: Instant.EPOCH,
                 )
-                delay(delayMillis)
-                refreshScheduleEligibility("timer")
+                val ageLeft = (timeResult as? TrustedTimeResult.Known)?.let { (MAX_TRUSTED_TIME_ANCHOR_AGE_MILLIS - it.ageMillis).coerceAtLeast(1L) }
+                delay(if (ageLeft == null) 60_000L else minOf(delayMillis, ageLeft))
             }
         }
         viewModelScope.launch {
@@ -195,10 +215,11 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                     Log.e("OoroScreen", "cached manifest rejected; no cached playlist will be selected", error)
                 }.getOrNull() }
                 val identityMatched = parsed?.takeIf { it.screenId == pairedScreenId }
+                val trustedNow = (refreshTrustedTime("cached_restore") as? TrustedTimeResult.Known)?.instant
                 _verifiedAssetIds.value = identityMatched?.let { manifest ->
                     runCatching { assets.verifiedItemIds(manifest.items + listOfNotNull(manifest.sponsoredItem)) }.getOrDefault(emptySet())
                 } ?: emptySet()
-                val startup = resolveCachedStartup(parsed, pairedScreenId, _verifiedAssetIds.value, scheduler, Instant.now(), allowExpiredForOfflinePlayback = true)
+                val startup = resolveCachedStartup(parsed, pairedScreenId, _verifiedAssetIds.value, scheduler, trustedNow, allowExpiredForOfflinePlayback = true)
                 active = startup.manifest
                 _cachedPlaybackAllowed.value = startup.manifest != null && startup.manifest.screenId == pairedScreenId
                 _diagnostics.value = _diagnostics.value.copy(manifestLastSyncAt = lastManifestSyncAt(context))
@@ -210,11 +231,12 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                     if (pairedScreenId != null) {
                         _state.value = ScreenState.Player(cached)
                         if (startup.block == CachedStartupBlock.NONE) {
-                            _diagnostic.value = if (manifestIsAuthorizedAt(cached, Instant.now())) "Verified cached playlist ready · refreshing manifest"
+                            _diagnostic.value = if (trustedNow != null && manifestIsAuthorizedAt(cached, trustedNow)) "Verified cached playlist ready · refreshing manifest"
                                 else "Playing verified offline cache · refreshing manifest when connected"
                             scheduleManifestRefresh(cached)
                         } else if (startup.block == CachedStartupBlock.AUTHORIZATION_EXPIRED) _diagnostic.value = "Cached ad authorization expired · reconnect to refresh approved content"
                         else if (startup.block == CachedStartupBlock.NO_ELIGIBLE_VERIFIED_ASSET) _diagnostic.value = "No eligible verified cached ad · reconnect to refresh approved content"
+                        else if (startup.block == CachedStartupBlock.TRUSTED_TIME_UNKNOWN) _diagnostic.value = trustedTimeDiagnostic(_trustedTime.value)
                     }
                 }
             } catch (error: Exception) {
@@ -248,9 +270,50 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         refreshScheduleEligibility(source)
     }
     private fun refreshScheduleEligibility(source: String) {
-        val now = Instant.now()
-        _scheduleClock.value = now
-        Log.i("OoroScreen", "schedule eligibility reevaluated source=$source epochMs=${now.toEpochMilli()}")
+        viewModelScope.launch {
+            val result = refreshTrustedTime(source)
+            when (result) {
+                is TrustedTimeResult.Known -> Log.i("OoroScreen", "schedule eligibility reevaluated source=$source trustedEpochMs=${result.instant.toEpochMilli()} anchorAgeMs=${result.ageMillis}")
+                is TrustedTimeResult.Unknown -> Log.w("OoroScreen", "schedule eligibility unavailable source=$source reason=${result.reason}")
+            }
+        }
+    }
+
+    private suspend fun refreshTrustedTime(source: String): TrustedTimeResult {
+        val credentials = store.credentials()
+        val persisted = runCatching { db.trustedTimeDao().active()?.toAnchor() }.getOrElse {
+            Log.w("OoroScreen", "trusted time anchor read failed source=$source")
+            null
+        }
+        val elapsedNow = timeEnvironment.elapsedRealtimeMillis()
+        val result = if (credentials == null) TrustedTimeResult.Unknown(TrustedTimeUnknownReason.DEVICE_IDENTITY_MISMATCH)
+        else TrustedTimePolicy.resolve(
+            persisted,
+            elapsedNow,
+            timeEnvironment.bootIdentity(),
+            credentials.deviceId,
+            credentials.screenId,
+        )
+        _trustedTime.value = result
+        if (result is TrustedTimeResult.Known) {
+            _scheduleClock.value = result.instant
+            lastTrustedClockElapsedMillis = elapsedNow
+        } else {
+            _scheduleClock.value = Instant.EPOCH
+            _diagnostic.value = trustedTimeDiagnostic(result)
+        }
+        return result
+    }
+
+    private fun trustedTimeDiagnostic(result: TrustedTimeResult): String = when ((result as? TrustedTimeResult.Unknown)?.reason) {
+        TrustedTimeUnknownReason.NO_ANCHOR -> "Trusted time unavailable · connect to OORO to establish a secure time anchor"
+        TrustedTimeUnknownReason.BOOT_CHANGED, TrustedTimeUnknownReason.MONOTONIC_CLOCK_RESET -> "Trusted time anchor invalid after reboot · reconnect to establish secure time"
+        TrustedTimeUnknownReason.ANCHOR_TOO_OLD -> "Trusted time anchor expired · reconnect to establish secure time"
+        TrustedTimeUnknownReason.DEVICE_IDENTITY_MISMATCH -> "Trusted time anchor belongs to a different paired screen · reconnect to verify identity"
+        TrustedTimeUnknownReason.SERVER_TIME_ROLLBACK -> "Server time moved backwards · schedule evaluation paused for technician review"
+        TrustedTimeUnknownReason.SERVER_TIME_UNAVAILABLE -> "Trusted server time unavailable · schedule evaluation paused"
+        TrustedTimeUnknownReason.INTEGRITY_CHECK_FAILED, TrustedTimeUnknownReason.MALFORMED_ANCHOR -> "Trusted time anchor failed integrity validation · reconnect to establish secure time"
+        null -> "Trusted time unavailable · reconnect to OORO"
     }
     fun sync() { viewModelScope.launch { cachedStartupReady.await(); syncMutex.withLock { syncInternal() } } }
     private fun hasValidatedInternet(): Boolean = runCatching {
@@ -289,16 +352,38 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         }
 
         val manifestResult = runCatching {
-            val incoming = api.manifest(c)
-            val receivedAt = Instant.now()
+            val syncResponse = api.manifestSync(c)
+            val incoming = syncResponse.manifest
+            val receivedAt = requireNotNull(syncResponse.serverUtc) { "authenticated manifest response did not include trusted server time" }
+            val elapsedAtResponse = requireNotNull(syncResponse.receivedElapsedRealtimeMillis) { "manifest response did not include monotonic receipt time" }
+            val bootIdentity = requireNotNull(timeEnvironment.bootIdentity()) { "platform boot identity unavailable; trusted time cannot be established" }
+            check(incoming.screenId == c.screenId) { "manifest screen identity does not match the paired device" }
             check(manifestIsAuthorizedAt(incoming, receivedAt)) { "manifest authorization is missing or expired" }
             val currentlyPlayingItems = active?.items.orEmpty().filter { it.id == session?.itemId }
             val required = incoming.items.filter { it.url.isNotBlank() }
             val cachedMainIds = required.mapNotNull { item -> assets.ensure(item)?.let { item.id } }.toSet()
             val sponsorCached = incoming.sponsoredItem?.let { item -> runCatching { assets.ensure(item) }.getOrNull() != null } == true
             val cachedIds = cachedMainIds + if (sponsorCached) setOfNotNull(incoming.sponsoredItem?.id) else emptySet()
-            if (!canCommitManifestResponse(incoming, required.size, cachedMainIds.size, Instant.now())) error("manifest is expired or required assets are unavailable")
-            db.manifestDao().put(ManifestEntity(version=incoming.version,timezone=incoming.timezone,validUntil=incoming.validUntil?.toString(),json=ManifestCodec.encode(incoming)))
+            val elapsedNow = timeEnvironment.elapsedRealtimeMillis()
+            check(elapsedNow >= elapsedAtResponse) { "monotonic clock reset during manifest sync" }
+            val trustedAtCommit = receivedAt.plusMillis(elapsedNow - elapsedAtResponse)
+            if (!canCommitManifestResponse(incoming, required.size, cachedMainIds.size, trustedAtCommit)) error("manifest is expired or required assets are unavailable")
+            val previousAnchor = runCatching { db.trustedTimeDao().active()?.toAnchor() }.getOrNull()
+            val previousTrustedNow = (TrustedTimePolicy.resolve(
+                previousAnchor,
+                elapsedAtResponse,
+                bootIdentity,
+                c.deviceId,
+                c.screenId,
+            ) as? TrustedTimeResult.Known)?.instant
+            val anchor = TrustedTimePolicy.createAnchor(
+                receivedAt, elapsedAtResponse, bootIdentity, c.deviceId, c.screenId, previousAnchor, previousTrustedNow,
+            ).getOrElse { throw it }
+            db.commitAcceptedManifest(
+                ManifestEntity(version=incoming.version,timezone=incoming.timezone,validUntil=incoming.validUntil?.toString(),json=ManifestCodec.encode(incoming)),
+                anchor.toEntity(),
+            )
+            refreshTrustedTime("manifest_sync")
             recordManifestSync(context)
             active=incoming
             _cachedPlaybackAllowed.value = false
@@ -325,7 +410,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             val current = session
             api.heartbeat(c, if (current != null) PlayerStatus.PLAYING else if (manifestResult.isSuccess) PlayerStatus.READY else PlayerStatus.DEGRADED, active?.version ?: 0, withDeviceHealth(HeartbeatTelemetry(location.current(), current?.campaignId, current?.creativeId, current?.assetId, current?.let { "PLAYING" } ?: "IDLE", current?.startedAt, playbackPositionMs, current?.expectedDurationMs)))
             Log.w("OoroScreen", "heartbeat accepted displayId=${c.screenId} tokenPresent=true paired=true")
-            _diagnostic.value = if (manifestResult.isSuccess) "Manifest accepted · heartbeat accepted" else "LKG/fallback active · heartbeat accepted"
+            _diagnostic.value = if (_trustedTime.value is TrustedTimeResult.Unknown) trustedTimeDiagnostic(_trustedTime.value)
+                else if (manifestResult.isSuccess) "Manifest accepted · heartbeat accepted" else "LKG/fallback active · heartbeat accepted"
         }.onFailure { error ->
             if (error is DeviceApiException && error.kind.requiresRepair()) showRecovery(error) else _diagnostic.value = "Heartbeat failed · cached content remains active"
             Log.w("OoroScreen", "heartbeat failed displayId=${c.screenId} tokenPresent=true paired=true", error)
@@ -340,7 +426,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     }
     private fun scheduleManifestRefresh(manifest: DeviceManifest) {
         manifestRefreshJob?.cancel()
-        val delayMillis = manifestRefreshDelayMillis(manifest.validUntil, Instant.now()) ?: run {
+        val now = (_trustedTime.value as? TrustedTimeResult.Known)?.instant ?: return
+        val delayMillis = manifestRefreshDelayMillis(manifest.validUntil, now) ?: run {
             Log.w("OoroScreen", "cached manifest has no future refresh window; startup/reconnect sync remains responsible")
             return
         }
@@ -373,12 +460,44 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     }
 
     fun currentItem(manifest: DeviceManifest, offset: Int = _playbackOffset.value, verifiedIds: Set<String> = _verifiedAssetIds.value, allowCachedOffline: Boolean = _cachedPlaybackAllowed.value, now: Instant = _scheduleClock.value): ManifestItem? {
+        if (_trustedTime.value !is TrustedTimeResult.Known) return null
         if (!allowCachedOffline && !manifestIsAuthorizedAt(manifest, now)) return null
         val current = manifest.items.find { it.id == session?.itemId && it.id in verifiedIds && it.isActive(now, java.time.ZoneId.of(manifest.timezone)) }
         val emergency = manifest.items.any { it.priority >= 1000 && it.isActive(now, java.time.ZoneId.of(manifest.timezone)) }
         return current?.takeIf { !emergency || it.priority >= 1000 }
             ?: if (allowCachedOffline) nextVerifiedCachedItem(manifest, scheduler, now, offset, verifiedIds)
                 else nextVerifiedManifestItem(manifest, scheduler, now, offset, verifiedIds)
+    }
+
+    private fun currentTrustedInstant(): Instant? {
+        val known = _trustedTime.value as? TrustedTimeResult.Known ?: return null
+        val elapsedNow = timeEnvironment.elapsedRealtimeMillis()
+        if (elapsedNow < lastTrustedClockElapsedMillis) return null
+        val sinceResolution = elapsedNow - lastTrustedClockElapsedMillis
+        if (known.ageMillis + sinceResolution > MAX_TRUSTED_TIME_ANCHOR_AGE_MILLIS) return null
+        return runCatching { known.instant.plusMillis(sinceResolution) }.getOrNull()
+    }
+
+    private fun itemIsCurrentlyAuthorized(item: ManifestItem, now: Instant): Boolean {
+        val credentials = store.credentials() ?: return false
+        val manifest = active ?: return false
+        if (manifest.screenId != credentials.screenId || item !in manifest.items) return false
+        if (!_cachedPlaybackAllowed.value && !manifestIsAuthorizedAt(manifest, now)) return false
+        val zone = runCatching { java.time.ZoneId.of(manifest.timezone) }.getOrNull() ?: return false
+        return item.id in _verifiedAssetIds.value && item.isActive(now, zone)
+    }
+
+    fun creativeStarted(item: ManifestItem) {
+        val now = currentTrustedInstant() ?: return
+        if (!itemIsCurrentlyAuthorized(item, now)) {
+            Log.w("OoroScreen", "proof start withheld; trusted schedule or asset eligibility failed itemId=${item.id}")
+            return
+        }
+        if (!playback.start(PlaybackSession(java.util.UUID.randomUUID().toString(), item.id, item.campaignId, item.creativeId, item.assetId, now, item.durationSeconds * 1000L))) return
+        scheduler.recordStarted(item, now)
+        _currentCreative.value = item
+        playbackPositionMs = 0
+        reportPlayback(item, "PLAYING")
     }
 
     fun markAssetUnavailable(itemId: String) {
@@ -390,14 +509,17 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     }
     /** The renderer and offer panel use the same manifest item for every frame. */
     fun activatePresentation(item: ManifestItem) { if (_currentCreative.value?.id != item.id) _currentCreative.value = item }
-    fun creativeStarted(item: ManifestItem) { if (!playback.start(PlaybackSession(java.util.UUID.randomUUID().toString(), item.id, item.campaignId, item.creativeId, item.assetId, Instant.now(), item.durationSeconds * 1000L))) return; scheduler.recordStarted(item); _currentCreative.value = item; playbackPositionMs = 0; reportPlayback(item, "PLAYING") }
     fun creativePosition(item: ManifestItem, positionMs: Long) { if (session?.itemId == item.id) playbackPositionMs = positionMs.coerceAtLeast(0) }
-    fun creativeFinished(item: ManifestItem, actualMs: Long, success: Boolean, reason: String? = null) { val s = playback.finish(item.id) ?: return; val accepted = success && (item.type != CreativeType.VIDEO || ProofPolicy().videoSuccess(s.expectedDurationMs, actualMs)); reportPlayback(item, if (accepted) "IDLE" else "FAILED", actualMs); playbackPositionMs = null; if (_currentCreative.value?.id == item.id) _currentCreative.value = null; _playbackOffset.value = _playbackOffset.value + 1; viewModelScope.launch { proof.record(ProofOfPlay(eventId = s.eventId, screenId = store.credentials()?.screenId ?: "", deviceId = deviceId, campaignId = s.campaignId, creativeId = s.creativeId, scheduleItemId = s.itemId, startedAt = s.startedAt, endedAt = Instant.now(), expectedDurationMs = s.expectedDurationMs, actualPlayedMs = actualMs, success = accepted, failureReason = reason ?: if (!accepted) "PLAYBACK_BELOW_COMPLETION_POLICY" else null, appVersion = BuildConfig.VERSION_NAME, assetId = s.assetId)) } }
+    fun creativeFinished(item: ManifestItem, actualMs: Long, success: Boolean, reason: String? = null) { val s = playback.finish(item.id) ?: return; val accepted = success && (item.type != CreativeType.VIDEO || ProofPolicy().videoSuccess(s.expectedDurationMs, actualMs)); reportPlayback(item, if (accepted) "IDLE" else "FAILED", actualMs); playbackPositionMs = null; if (_currentCreative.value?.id == item.id) _currentCreative.value = null; _playbackOffset.value = _playbackOffset.value + 1; val endedAt = currentTrustedInstant() ?: s.startedAt; viewModelScope.launch { proof.record(ProofOfPlay(eventId = s.eventId, screenId = store.credentials()?.screenId ?: "", deviceId = deviceId, campaignId = s.campaignId, creativeId = s.creativeId, scheduleItemId = s.itemId, startedAt = s.startedAt, endedAt = endedAt, expectedDurationMs = s.expectedDurationMs, actualPlayedMs = actualMs, success = accepted, failureReason = reason ?: if (!accepted) "PLAYBACK_BELOW_COMPLETION_POLICY" else null, appVersion = BuildConfig.VERSION_NAME, assetId = s.assetId)) } }
     fun sponsoredDisplayCompleted(item: ManifestItem, displayedMs: Long) {
         val credentials = store.credentials() ?: return
         if (displayedMs < 1_000L || item.type != CreativeType.IMAGE) return
+        val endedAt = currentTrustedInstant() ?: return
+        val manifest = active ?: return
+        if (manifest.screenId != credentials.screenId || manifest.sponsoredItem?.id != item.id || item.id !in _verifiedAssetIds.value || !manifestIsAuthorizedAt(manifest, endedAt)) return
+        val zone = runCatching { java.time.ZoneId.of(manifest.timezone) }.getOrNull() ?: return
+        if (!item.isActive(endedAt, zone)) return
         viewModelScope.launch {
-            val endedAt = Instant.now()
             proof.record(ProofOfPlay(screenId = credentials.screenId, deviceId = deviceId, campaignId = item.campaignId, creativeId = item.creativeId, scheduleItemId = item.id, startedAt = endedAt.minusMillis(displayedMs), endedAt = endedAt, expectedDurationMs = item.durationSeconds * 1_000L, actualPlayedMs = displayedMs, success = true, appVersion = BuildConfig.VERSION_NAME, assetId = item.assetId, slot = "SPONSORED"))
         }
     }

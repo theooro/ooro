@@ -73,6 +73,9 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatWriter
 import com.ooro.screenplayer.kiosk.OoroDeviceAdminReceiver
 import com.ooro.screenplayer.model.*
+import com.ooro.screenplayer.trustedtime.TrustedTimeResult
+import com.ooro.screenplayer.trustedtime.TrustedTimeUnknownReason
+import com.ooro.screenplayer.trustedtime.trustedTimeDiagnosticMessage
 import com.ooro.screenplayer.player.Media3CreativePlayer
 import com.ooro.screenplayer.player.CreativeScaleBehavior
 import com.ooro.screenplayer.player.creativeScaleBehavior
@@ -340,12 +343,19 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     val cachedPlaybackAllowed by cachedPlaybackFlow.collectAsState(initial = false)
     val pairedScreenIdFlow = vm?.pairedScreenId ?: remember(preview, manifest.screenId) { flowOf(manifest.screenId.takeIf { preview != null }) }
     val pairedScreenId by pairedScreenIdFlow.collectAsState(initial = manifest.screenId.takeIf { preview != null })
-    val scheduleClockFlow = vm?.scheduleClock ?: remember { flowOf(Instant.now()) }
-    val scheduleClock by scheduleClockFlow.collectAsState(initial = Instant.now())
+    val trustedTimeFlow = vm?.trustedTime ?: remember { flowOf(TrustedTimeResult.Known(Instant.now(), 0L)) }
+    val trustedTime by trustedTimeFlow.collectAsState(initial = TrustedTimeResult.Unknown(TrustedTimeUnknownReason.NO_ANCHOR))
+    val trustedTimeKnown = trustedTime is TrustedTimeResult.Known
+    val trustedTimeMessage = trustedTimeDiagnosticMessage(trustedTime)
+    val scheduleClock = (trustedTime as? TrustedTimeResult.Known)?.instant ?: Instant.EPOCH
     var manifestExpired by remember(manifest.version, manifest.validUntil, cachedPlaybackAllowed, scheduleClock) {
-        mutableStateOf(!cachedPlaybackAllowed && !manifestIsAuthorizedAt(manifest, scheduleClock))
+        mutableStateOf(!trustedTimeKnown || (!cachedPlaybackAllowed && !manifestIsAuthorizedAt(manifest, scheduleClock)))
     }
-    LaunchedEffect(manifest.version, manifest.validUntil, cachedPlaybackAllowed, scheduleClock) {
+    LaunchedEffect(manifest.version, manifest.validUntil, cachedPlaybackAllowed, scheduleClock, trustedTimeKnown) {
+        if (!trustedTimeKnown) {
+            manifestExpired = false
+            return@LaunchedEffect
+        }
         if (cachedPlaybackAllowed) {
             manifestExpired = false
             return@LaunchedEffect
@@ -360,9 +370,9 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
         }
     }
     val scheduledItem = remember(manifest, playbackOffset, verifiedAssetIds, manifestExpired, cachedPlaybackAllowed, scheduleClock, vm) {
-        if (manifestExpired) null else vm?.currentItem(manifest, playbackOffset, verifiedAssetIds, allowCachedOffline = cachedPlaybackAllowed, now = scheduleClock)
+        if (manifestExpired || !trustedTimeKnown) null else vm?.currentItem(manifest, playbackOffset, verifiedAssetIds, allowCachedOffline = cachedPlaybackAllowed, now = scheduleClock)
     }
-    val sponsorCandidate = manifest.sponsoredItem?.takeIf { !manifestExpired && it.id in verifiedAssetIds && it.type == CreativeType.IMAGE }
+    val sponsorCandidate = manifest.sponsoredItem?.takeIf { trustedTimeKnown && !manifestExpired && it.id in verifiedAssetIds && it.type == CreativeType.IMAGE }
     var sponsorClock by remember(manifest.version) { mutableStateOf(scheduleClock) }
     LaunchedEffect(sponsorCandidate?.id, sponsorCandidate?.startAt, sponsorCandidate?.endAt, sponsorCandidate?.daysOfWeek, sponsorCandidate?.startTime, sponsorCandidate?.endTime, manifest.timezone, scheduleClock) {
         sponsorClock = scheduleClock
@@ -371,10 +381,10 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
         while (true) {
             val boundary = nextScheduleBoundary(item, sponsorClock, zone) ?: return@LaunchedEffect
             kotlinx.coroutines.delay(Duration.between(sponsorClock, boundary).toMillis().coerceAtLeast(1L))
-            sponsorClock = Instant.now()
+            sponsorClock = (vm?.trustedTime?.value as? TrustedTimeResult.Known)?.instant ?: return@LaunchedEffect
         }
     }
-    val sponsoredItem = remember(sponsorCandidate, sponsorClock, verifiedAssetIds, manifest.layoutContractVersion, manifest.validUntil) { eligibleSponsoredItem(manifest, sponsorClock, verifiedAssetIds) }
+    val sponsoredItem = remember(sponsorCandidate, sponsorClock, verifiedAssetIds, manifest.layoutContractVersion, manifest.validUntil, trustedTimeKnown) { if (trustedTimeKnown) eligibleSponsoredItem(manifest, sponsorClock, verifiedAssetIds) else null }
     // The local setting affects presentation geometry only. Main ads may continue from a
     // previously accepted offline cache within their campaign schedules; the separate V3
     // sponsor lane still requires its active manifest authorization lease.
@@ -383,12 +393,14 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
         val zone = runCatching { ZoneId.of(manifest.timezone) }.getOrDefault(ZoneId.of(BuildConfig.DEFAULT_TIMEZONE))
         manifest.items.firstOrNull { it.id == state.itemId && it.isActive(Instant.now(), zone) }
     } ?: scheduledItem
-    val emptyPlaybackMessage = if (manifestExpired) {
+    val emptyPlaybackMessage = if (!trustedTimeKnown) {
+        trustedTimeMessage
+    } else if (manifestExpired) {
         "Offline ads paused\nAuthorization expired. Reconnect to refresh approved content."
     } else {
         offlineEmptyMessage(manifest, scheduleClock, verifiedAssetIds, allowExpiredCachedManifest = cachedPlaybackAllowed)
     }
-    val displayedOffer = if (preview != null) item else if (manifestExpired) null else presentationItem ?: item
+    val displayedOffer = if (preview != null) item else if (!trustedTimeKnown || manifestExpired) null else presentationItem ?: item
     val customLayoutParseResult = remember(manifest.layoutStudioContract) {
         manifest.layoutStudioContract?.let { LayoutStudioInterpreter.parse(it) }
     }
@@ -405,7 +417,7 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     } else Modifier.fillMaxSize().background(Color.Black).clipToBounds()
     Box(rootModifier) {
         if (customLayout != null) {
-            CustomLayoutPlayer(vm, manifest, customLayout, item, playbackOffset, verifiedAssetIds, pairedScreenId, preview, manifestExpired, cachedPlaybackAllowed, scheduleClock)
+            CustomLayoutPlayer(vm, manifest, customLayout, item, playbackOffset, verifiedAssetIds, pairedScreenId, preview, manifestExpired, cachedPlaybackAllowed, scheduleClock, trustedTimeKnown, trustedTimeMessage)
         } else if (manifest.layout == DisplayLayout.FOUR_ZONE || manifest.layout == DisplayLayout.AD_NAV_OFFER) Row(Modifier.fillMaxSize().clipToBounds()) {
             val adWidth = if (usesSidebar80(manifest.layout, geometryVersion)) 80 else manifest.layoutConfig.safePrimaryWidth
             val sidebarSplit = if (usesSidebar80(manifest.layout, geometryVersion)) 50 else manifest.layoutConfig.safeQrHeight
@@ -444,12 +456,14 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     manifestExpired: Boolean,
     cachedPlaybackAllowed: Boolean,
     scheduleClock: Instant,
+    trustedTimeKnown: Boolean,
+    trustedTimeMessage: String,
 ) {
     LayoutStudioRenderer(contract, Modifier.fillMaxSize().background(Color.Black).clipToBounds()) { zone ->
-        val resolved = remember(zone, manifest.version, manifest.validUntil, manifestExpired, pairedScreenId, verifiedAssetIds, currentMainItem?.id, scheduleClock) {
-            resolveCustomWidgetContent(zone, manifest, pairedScreenId, verifiedAssetIds, currentMainItem, scheduleClock, authorizationExpired = manifestExpired, allowCachedOffline = cachedPlaybackAllowed)
+        val resolved = remember(zone, manifest.version, manifest.validUntil, manifestExpired, pairedScreenId, verifiedAssetIds, currentMainItem?.id, scheduleClock, trustedTimeKnown) {
+            if (!trustedTimeKnown) CustomWidgetContent.Fallback("trusted-time-unavailable") else resolveCustomWidgetContent(zone, manifest, pairedScreenId, verifiedAssetIds, currentMainItem, scheduleClock, authorizationExpired = manifestExpired, allowCachedOffline = cachedPlaybackAllowed)
         }
-        val emptyMessage = if (manifestExpired) "Offline ads paused\nAuthorization expired. Reconnect to refresh approved content." else offlineEmptyMessage(manifest, scheduleClock, verifiedAssetIds, allowExpiredCachedManifest = cachedPlaybackAllowed)
+        val emptyMessage = if (!trustedTimeKnown) trustedTimeMessage else if (manifestExpired) "Offline ads paused\nAuthorization expired. Reconnect to refresh approved content." else offlineEmptyMessage(manifest, scheduleClock, verifiedAssetIds, allowExpiredCachedManifest = cachedPlaybackAllowed)
         CustomLayoutZoneContent(vm, zone, resolved, playbackKey, preview, emptyMessage)
     }
 }
@@ -1232,6 +1246,8 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
     onRepair: () -> Unit
 ) {
     val context = LocalContext.current
+    val trustedTime by vm.trustedTime.collectAsState()
+    val trustedNow = (trustedTime as? TrustedTimeResult.Known)?.instant
     val sectionScrollState = rememberScrollState()
     var thermalSensors by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(Unit) { thermalSensors = withContext(Dispatchers.IO) { readThermalSensors() } }
@@ -1245,7 +1261,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
         }
         when (section) {
             TechnicianSection.OVERVIEW -> {
-                val offlineAuthorized = manifest?.let { manifestIsAuthorizedAt(it, java.time.Instant.now()) } == true
+                val offlineAuthorized = manifest?.let { trustedNow?.let { now -> manifestIsAuthorizedAt(it, now) } == true } == true
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TechnicianMetric("PAIRING", if (vm.isPaired) "Connected" else "Setup needed", vm.screenId, vm.isPaired, Modifier.weight(1f))
                     TechnicianMetric("NETWORK", if (network.internet) network.type else "Offline", network.ip ?: "No local address", network.internet, Modifier.weight(1f))
@@ -1284,6 +1300,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                         TechnicianLine("Current creative", currentCreative?.creativeId ?: "—")
                         TechnicianLine("Manifest", manifest?.version?.toString() ?: vm.manifestVersion)
                         TechnicianLine("Authorization", manifest?.validUntil?.toString() ?: "Unavailable")
+                        TechnicianLine("Trusted schedule time", trustedNow?.toString() ?: trustedTimeDiagnosticMessage(trustedTime))
                         TechnicianLine("Verified assets", diagnostics.verifiedAssets.toString())
                         TechnicianLine("Missing assets", diagnostics.missingAssets.toString())
                     }
@@ -1291,7 +1308,7 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                         Text("SLOT STATUS", color = Yellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(10.dp))
                         TechnicianLine("Main ad", if (currentCreative != null) "Active" else if (diagnostics.verifiedAssets > 0) "Cached" else "Waiting")
-                        TechnicianLine("Sponsored slot", when { manifest?.sponsoredItem == null -> "Neutral fallback"; manifest.sponsoredItem.endAt?.isBefore(java.time.Instant.now()) == true -> "Expired"; else -> "Manifest assigned" })
+                        TechnicianLine("Sponsored slot", when { manifest?.sponsoredItem == null -> "Neutral fallback"; trustedNow == null -> "Time unverified"; manifest.sponsoredItem.endAt?.isBefore(trustedNow) == true -> "Expired"; else -> "Manifest assigned" })
                         TechnicianLine("Cached playlist", "${diagnostics.verifiedAssets} verified assets")
                         TechnicianLine("Last manifest sync", relativeTime(diagnostics.manifestLastSyncAt))
                         TechnicianLine("Authorization rule", "Playback stops at expiry")
