@@ -39,33 +39,33 @@ const questions = [
 
 export default function Page() {
   const crumbs = breadcrumbJsonLd([{ name: "Home", path: "/" }, { name: "Bengaluru advertising", path: "/bengaluru" }, { name: "DOOH advertising in Bengaluru", path: "/digital-advertising-bengaluru" }]);
-  return <PublicPage
+  return <PublicPage editorial
     eyebrow="Bengaluru / Digital out-of-home"
     title="DOOH advertising in Bengaluru, on the move."
     description="OORO offers mobile digital out-of-home (DOOH) advertising on passenger-facing screens inside eligible autos and cabs in Bengaluru. Inventory, dates and commercial terms are checked for each request."
     primaryAction={{ href: "/advertise", label: "Plan DOOH advertising in Bengaluru" }} secondaryAction={{ href: "/coverage", label: "Check service coverage" }}
     >
-    <article className="container-ooro max-w-5xl py-14 sm:py-20 text-[#182019]">
+    <article className="dooh-guide container-ooro">
       <nav aria-label="Breadcrumb" className="text-sm text-neutral-600"><Link href="/">Home</Link><span className="px-2">/</span><Link href="/bengaluru">Bengaluru advertising</Link><span className="px-2">/</span><span aria-current="page">DOOH advertising</span></nav>
 
-      <figure className="mt-8">
-        <div className="relative aspect-[16/8] overflow-hidden rounded-xl bg-neutral-200">
+      <div className="dooh-intro"><figure>
+        <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-neutral-200">
           <Image
             src="/field/ooro-bengaluru-auto-02.webp"
             alt="OORO team and auto-rickshaw driver beside a Bengaluru auto"
             fill
             sizes="(max-width: 768px) calc(100vw - 40px), 960px"
-            className="object-cover"
+            className="object-cover object-[50%_34%]"
           />
         </div>
         <figcaption className="mt-3 text-sm leading-6 text-neutral-600">OORO field photography. Campaign availability is checked separately for each request.</figcaption>
       </figure>
 
-      <section className="mt-10 border-y border-black/15 bg-white px-5 py-6 sm:px-8" aria-label="Direct answer about OORO DOOH">
-        <p className="text-xs font-semibold uppercase tracking-[.15em] text-[#596944]">Direct answer</p>
+      <section className="dooh-answer" aria-label="Direct answer about OORO DOOH">
+        <p className="text-xs font-semibold uppercase tracking-[.15em] text-[var(--public-accent)]">Direct answer</p>
         <h2 className="mt-3 text-2xl font-semibold tracking-tight">What is DOOH advertising in Bengaluru?</h2>
         <p className="mt-4 max-w-4xl text-base leading-8 text-neutral-700">Digital out-of-home (DOOH) is advertising shown on digital screens in physical environments. OORO&apos;s Bengaluru format is mobile DOOH: a passenger-facing screen inside an eligible auto or cab. OORO confirms inventory and terms before booking; the service does not guarantee a particular route or audience.</p>
-      </section>
+      </section></div>
 
       <section className="mt-10 border-t border-black/15 pt-8">
         <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">Digital outdoor advertising in Bangalore: fixed or mobile?</h2>
@@ -98,7 +98,7 @@ export default function Page() {
             ["02", "Share preferred areas and dates", "Tell us which parts of Bengaluru matter to your business. Koramangala, BTM Layout, Indiranagar and Marathahalli are examples of requested areas, not confirmed coverage."],
             ["03", "Confirm the creative and inventory", "Submit an image or video for review. OORO confirms eligible screens, timing and commercial terms before booking."],
             ["04", "Read the delivery report carefully", "Ask which records represent actual screen playback and which numbers are estimates. QR activity, if provided, is not the same as sales."]
-          ].map(([number, heading, body]) => <li key={number} className="border border-black/15 p-5"><span className="text-sm font-bold text-[#526600]">{number}</span><h3 className="mt-3 font-semibold">{heading}</h3><p className="mt-3 text-sm leading-7 text-neutral-700">{body}</p></li>)}
+          ].map(([number, heading, body]) => <li key={number} className="border border-black/15 p-5"><span className="text-sm font-bold text-[var(--public-accent)]">{number}</span><h3 className="mt-3 font-semibold">{heading}</h3><p className="mt-3 text-sm leading-7 text-neutral-700">{body}</p></li>)}
         </ol>
       </section>
 

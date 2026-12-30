@@ -4,8 +4,20 @@ import { isAcceptedAdminRequestOrigin } from "@/lib/auth/request-origin";
 import { NextRequest, NextResponse } from "next/server";
 import { protectedRoutePrefixes, SESSION_COOKIE, WEB_SESSION_COOKIE } from "@/lib/auth/session";
 
+declare const OORO_AREA_PATHS: string[];
+let knownAreas: Set<string> | undefined;
+
 export async function middleware(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
+  // The root loading boundary can commit 200 before an unknown dynamic route calls notFound().
+  if (pathname.startsWith("/ads-in/")) {
+    knownAreas ??= new Set(OORO_AREA_PATHS);
+    if (!knownAreas.has(pathname.replace(/\/$/, ""))) {
+      return NextResponse.rewrite(new URL("/404", request.url), {
+        status: 404, headers: { "X-Robots-Tag": "noindex, follow" },
+      });
+    }
+  }
   const adminApi = pathname.startsWith("/api/admin/") || pathname.startsWith("/api/auth/admin/");
   if (adminApi && !["GET", "HEAD", "OPTIONS"].includes(request.method) && process.env.NODE_ENV === "production") {
     const sameOrigin = isAcceptedAdminRequestOrigin({

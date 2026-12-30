@@ -1,1 +1,68 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000"><rect width="1600" height="1000" fill="#070709"/><ellipse cx="820" cy="795" rx="470" ry="30" fill="#121216"/><g fill="#1c1c22" stroke="#929297" stroke-width="3" stroke-linejoin="round"><path d="m420 654 30-226 150-142 454 28 119 158-45 238-469 45Z"/><path d="m450 428 364 32 240-146-454-28Z" fill="#343439"/><path d="m461 444-20 195 186 24 10-206Z" fill="#101114"/><path d="m661 462 10 199 371-83 15-224Z" fill="#070709"/><path d="m675 615 349-75-2 50-347 76Z" fill="#343439"/><path d="m814 460 52 8 8 80-54-5Z" fill="#b5d42d"/><path d="m635 458 14 256m405-362-9 280m-245-184 2 161" fill="none"/><path d="m1053 634 55-11 44-124-85 18Z" fill="#186346"/><path d="m463 664 10-38 157 23 28 92-153-10Z" fill="#186346"/><circle cx="570" cy="731" r="59" fill="#0b0b0d"/><circle cx="570" cy="731" r="28" fill="#626266"/><ellipse cx="1047" cy="684" rx="43" ry="66" fill="#0b0b0d"/><ellipse cx="1047" cy="684" rx="20" ry="33" fill="#626266"/></g><g fill="#a8a8ae" font-family="sans-serif" font-size="17" letter-spacing="4"><text x="90" y="100">OORO / VEHICLE STUDIO</text></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="title desc">
+  <title id="title">OORO passenger display inside an Indian auto-rickshaw</title>
+  <desc id="desc">A three-wheel Bengaluru auto-rickshaw with a yellow canopy and green body. The passenger display is mounted inside, behind the driver, facing the rear bench; only its narrow enclosure profile is visible from outside.</desc>
+  <defs>
+    <linearGradient id="canopy" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ffe17e"/><stop offset=".5" stop-color="#edb91f"/><stop offset="1" stop-color="#b77b13"/></linearGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#43a879"/><stop offset=".48" stop-color="#087347"/><stop offset="1" stop-color="#06442f"/></linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#d9f0ed" stop-opacity=".94"/><stop offset="1" stop-color="#83aaa8" stop-opacity=".54"/></linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#e4e5db"/><stop offset=".5" stop-color="#737a75"/><stop offset="1" stop-color="#c3c6bd"/></linearGradient>
+    <pattern id="rubber" width="13" height="13" patternUnits="userSpaceOnUse" patternTransform="rotate(35)"><path d="M0 0V13" stroke="#ffffff" stroke-opacity=".06" stroke-width="3"/></pattern>
+    <filter id="shadow" x="-.2" y="-.5" width="1.4" height="2"><feGaussianBlur stdDeviation="18"/></filter>
+  </defs>
+  <rect width="1600" height="1000" fill="#0b0d0c"/>
+  <radialGradient id="halo"><stop stop-color="#293229"/><stop offset="1" stop-color="#0b0d0c" stop-opacity="0"/></radialGradient>
+  <ellipse cx="830" cy="555" rx="650" ry="460" fill="url(#halo)"/>
+  <text x="92" y="105" fill="#b5d42d" font-family="Arial,sans-serif" font-size="20" letter-spacing="7">OORO / PASSENGER DISPLAY</text>
+  <text x="1508" y="105" fill="#a5aaa2" font-family="Arial,sans-serif" font-size="15" text-anchor="end" letter-spacing="3">IN-CABIN INSTALLATION</text>
+  <ellipse cx="820" cy="805" rx="510" ry="35" fill="#000" opacity=".7" filter="url(#shadow)"/>
+  <path d="M314 734H1288" stroke="#3b423a" stroke-width="2"/>
+  <!-- Far rear wheel remains visible behind the near wheel to communicate the three-wheel layout. -->
+  <g fill="#111413" stroke="#747d75" stroke-width="5"><circle cx="1174" cy="709" r="76"/><circle cx="1174" cy="709" r="40" fill="#8d958e" stroke="#292e2a" stroke-width="9"/><circle cx="1174" cy="709" r="16" fill="#272c28"/><circle cx="1128" cy="724" r="82"/><circle cx="1128" cy="724" r="43" fill="#a1a79d" stroke="#353a35" stroke-width="9"/><circle cx="1128" cy="724" r="17" fill="#252a26"/></g>
+  <g fill="#111413" stroke="#747d75" stroke-width="5"><circle cx="468" cy="720" r="82"/><circle cx="468" cy="720" r="44" fill="#a1a79d" stroke="#353a35" stroke-width="9"/><circle cx="468" cy="720" r="17" fill="#252a26"/></g>
+  <g stroke="#737971" stroke-width="5" fill="none"><path d="M387 704Q465 595 545 704M1046 704Q1128 580 1209 704"/><path d="M410 664l32 35m-6-65 27 55m601-48 26 52m10-74 28 72" stroke="#424841" stroke-width="3"/></g>
+  <!-- Floor and body: curved nose, low entry, passenger bench, rear quarter. -->
+  <path d="M365 654Q337 619 352 552L386 412Q397 361 452 350L574 352 668 391 782 398 896 406 1010 410 1144 428Q1209 441 1235 494L1277 623Q1282 659 1253 675L1215 681Q1195 588 1127 590Q1056 593 1046 694L568 708Q546 621 470 626Q400 630 386 698Z" fill="url(#body)" stroke="#111b15" stroke-width="12" stroke-linejoin="round"/>
+  <path d="M366 646Q354 609 365 560L402 423Q410 390 447 387L563 386 635 416 625 584Q534 591 523 681L470 682Q451 621 403 650Z" fill="#0b1712" stroke="#242d27" stroke-width="8"/>
+  <path d="M390 553 420 428Q429 403 455 403L553 402 611 425 599 555Z" fill="url(#glass)" stroke="#252e29" stroke-width="9"/>
+  <path d="M430 419 410 533M451 412l-25 137" stroke="#ffffff" stroke-opacity=".42" stroke-width="10"/>
+  <!-- Hood, front fascia and lighting. -->
+  <path d="M359 565Q443 543 596 568L620 614Q601 646 574 670L525 681Q509 614 464 614Q413 615 385 676L354 661Q343 614 359 565Z" fill="url(#body)" stroke="#101c15" stroke-width="9"/>
+  <path d="M363 587Q452 565 604 589" fill="none" stroke="#9ec8ae" stroke-opacity=".5" stroke-width="5"/>
+  <g fill="#f5e9bd" stroke="#282d28" stroke-width="8"><ellipse cx="381" cy="597" rx="18" ry="24"/><ellipse cx="577" cy="596" rx="18" ry="24"/></g>
+  <path d="M353 626Q465 648 611 624" fill="none" stroke="#18201b" stroke-width="9"/>
+  <!-- Open passenger doorway and cabin floor. -->
+  <path d="M624 415 626 693M1009 419 1016 694M630 601 1012 600" fill="none" stroke="#272d28" stroke-width="13"/>
+  <path d="M626 684 1014 684" stroke="#c0c3b7" stroke-width="9"/>
+  <path d="M633 690 1009 690" stroke="#4b514b" stroke-width="17"/>
+  <!-- Driver seat, steering position and rear passenger bench. -->
+  <path d="M653 517Q647 484 675 475L732 476Q750 487 747 535L737 568 664 569Z" fill="#252a26" stroke="#080b09" stroke-width="9"/>
+  <path d="M661 489Q685 474 727 488L730 528 665 534Z" fill="#414640"/>
+  <path d="M699 528 711 570M705 527 727 558" stroke="#a7aba0" stroke-width="7" stroke-linecap="round"/>
+  <path d="M1035 530Q1078 498 1150 519L1173 552 1154 585 1035 585Z" fill="#3d332b" stroke="#171b17" stroke-width="9"/>
+  <path d="M1037 546Q1088 522 1155 540" fill="none" stroke="#766655" stroke-width="6"/>
+  <!-- Internal partition behind the driver, with hardware enclosure facing the passenger bench. -->
+  <path d="M813 424V602M949 423V601M813 426H949M813 601H949" fill="none" stroke="url(#metal)" stroke-width="9"/>
+  <path d="M823 440V587M939 440V587" stroke="#555e58" stroke-width="5"/>
+  <!-- Display is landscape in the vehicle axis; exterior side view only exposes its thin enclosure. -->
+  <path d="M837 458 846 451V565L837 571Z" fill="#141817" stroke="#090b0a" stroke-width="5"/>
+  <path d="M838 461 845 457V562L838 566Z" fill="#232a25"/>
+  <path d="M830 468 837 468M830 554 837 554M846 470 857 470M846 552 857 552" stroke="#b2b8ad" stroke-width="5"/>
+  <image href="/ooro-mark.svg" x="839" y="501" width="6" height="13" preserveAspectRatio="none"/>
+  <!-- Partition-side bracket and concealed cable, all inside the cabin. -->
+  <path d="M810 466H833M810 551H833M831 466V551M847 468V551" fill="none" stroke="#929991" stroke-width="6" stroke-linecap="round"/>
+  <path d="M822 570V589Q822 598 832 598H840" fill="none" stroke="#555d56" stroke-width="4"/>
+  <!-- Canopy posts and rounded yellow roof. -->
+  <path d="M388 411 450 282Q478 239 540 237L1084 248Q1165 252 1200 316L1242 486M624 403 650 285M1003 414 1012 274" fill="none" stroke="#272d28" stroke-width="18" stroke-linecap="round"/>
+  <path d="M431 304Q458 238 543 232L1082 244Q1164 248 1203 314L1220 354Q1214 326 1168 322L476 306Q451 306 431 326Z" fill="url(#canopy)" stroke="#6c4a13" stroke-width="9"/>
+  <path d="M446 311Q722 276 1164 300" fill="none" stroke="#fff0ae" stroke-opacity=".65" stroke-width="7"/>
+  <path d="M623 408 651 287M1009 410 1015 275M1167 320 1205 472" fill="none" stroke="#d6ac35" stroke-width="8"/>
+  <!-- Mirror, handle and edge hardware. -->
+  <path d="M454 365 424 319 399 304M552 359 583 320 614 304" fill="none" stroke="#404741" stroke-width="8" stroke-linecap="round"/>
+  <g fill="#252a26" stroke="#b8beb5" stroke-width="5"><ellipse cx="395" cy="296" rx="26" ry="18"/><ellipse cx="621" cy="297" rx="25" ry="17"/></g>
+  <!-- Side panel contours, open step and rear tail lamps. -->
+  <path d="M370 657Q479 646 594 664M641 610H1000M1019 620 1170 601M1085 641 1210 629" fill="none" stroke="#75aa8a" stroke-opacity=".45" stroke-width="5"/>
+  <path d="M1015 682 1015 708M1032 682 1032 708" stroke="#b9bcb1" stroke-width="8"/>
+  <path d="M1222 539 1260 546 1271 591 1235 592Z" fill="#bd392b" stroke="#252a26" stroke-width="6"/>
+  <rect x="347" y="776" width="930" height="2" fill="#3b423a"/>
+  <text x="1280" y="870" fill="#b5d42d" font-family="Arial,sans-serif" font-size="17" text-anchor="end" letter-spacing="3">SCREEN INSIDE / FACING PASSENGERS</text>
+</svg>

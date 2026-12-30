@@ -4,5 +4,5 @@ import { FlatCompat } from "@eslint/eslintrc";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const compat = new FlatCompat({ baseDirectory: __dirname });
-const config = [{ ignores: [".next/**", "node_modules/**", "next-env.d.ts", "apps/api/dist/**", "apps/**/build/**"] }, ...compat.extends("next/core-web-vitals", "next/typescript")];
+const config = [{ ignores: [".next/**", "node_modules/**", "next-env.d.ts", "apps/api/dist/**", "apps/**/build/**", "artifacts/**"] }, ...compat.extends("next/core-web-vitals", "next/typescript")];
 export default config;

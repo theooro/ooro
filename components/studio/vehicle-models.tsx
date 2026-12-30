@@ -40,7 +40,7 @@ function ArtworkPanel({ zone, position, rotation = [0, 0, 0], size, texture, ena
 }
 function Screen({ position, zone, texture, onSelect }: { position: Point; zone: Placements["screen"]; texture: Texture | null; onSelect?: ModelProps["onSelect"] }) {
   return <group position={position}>
-    <Panel name="Mount_Screen" position={[0, -.1, -.08]} size={[.055, .28, .05]} color="#404249" metal={.8} />
+    <Panel name="Mount_Screen" position={[0, -.1, -.055]} size={[.055, .28, .08]} color="#404249" metal={.8} />
     <Panel name="Mesh_Screen_Interior" position={[0, 0, 0]} size={[.44, .27, .045]} color="#101115" metal={.6} roughness={.25} />
     <ArtworkPanel zone="screen" position={[0, .005, .024]} size={[.398, .224]} texture={texture} enabled={zone.enabled} onSelect={onSelect} />
     <mesh name="Glass_Screen_Cover" position={[0, .005, .025]}><planeGeometry args={[.402, .228]} /><meshPhysicalMaterial color="#ffffff" transparent opacity={.035} roughness={.05} metalness={.05} clearcoat={1} clearcoatRoughness={.12} depthWrite={false} /></mesh>
@@ -86,6 +86,8 @@ function Auto({ color, finish, zones, textures, onSelect }: Omit<ModelProps, "ve
     <ArtworkPanel zone="rear" position={[0, .99, 1.477]} size={[1.15, .56]} texture={textures.rear} enabled={zones.rear.enabled} onSelect={onSelect} />
     <ArtworkPanel zone="roof" position={[0, 2.005, .3]} rotation={[-Math.PI / 2, 0, 0]} size={[.95, 1.8]} texture={textures.roof} enabled={zones.roof.enabled} onSelect={onSelect} />
     <Tube points={[[0, .9, -.58], [0, 1.2, -.71], [-.2, 1.2, -.71], [.2, 1.2, -.71]]} radius={.018} color="#17181c" />
+    {/* Internal partition behind the driver; screen face and creative point +Z toward passengers. */}
+    <Panel name="Passenger_Screen_Partition" position={[0, 1.23, -.18]} size={[.62, .7, .045]} color="#292a2e" roughness={.8} metal={.42} />
     <Screen position={[0, 1.2, -.1]} zone={zones.screen} texture={textures.screen} onSelect={onSelect} />
   </group>;
 }
@@ -121,6 +123,8 @@ function Cab({ color, finish, zones, textures, onSelect }: Omit<ModelProps, "veh
     <Panel position={[0, 1.79, .05]} size={[.65, .2, .23]} color="#e2b928" roughness={.3} />
     <ArtworkPanel zone="roof" position={[0, 1.79, .172]} size={[.59, .14]} texture={textures.roof} enabled={zones.roof.enabled} onSelect={onSelect} />
     <ArtworkPanel zone="rear" position={[0, .75, 2.116]} size={[.94, .3]} texture={textures.rear} enabled={zones.rear.enabled} onSelect={onSelect} />
+    {/* Screen mounts to the cabin partition and faces rear passengers along +Z. */}
+    <Panel name="Passenger_Screen_Partition" position={[-.38, 1.22, -.18]} size={[.86, .72, .05]} color="#24252b" roughness={.82} metal={.38} />
     <Screen position={[-.38, 1.2, -.09]} zone={zones.screen} texture={textures.screen} onSelect={onSelect} />
   </group>;
 }

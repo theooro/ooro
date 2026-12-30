@@ -6,6 +6,7 @@ for (const vehicle of ['Auto-rickshaw', 'City cab']) test(`${vehicle} exposes ea
   await page.emulateMedia({ reducedMotion: "reduce" });
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(()=>localStorage.setItem('ooro-theme','creative'));
   await page.goto('/studio');
   await page.getByRole('button', { name: 'Open interactive 3D' }).click();
   await expect(page.locator('.studio-viewport')).toHaveAttribute('data-state', 'ready', { timeout: 30000 });

@@ -1,5 +1,9 @@
 "use client";
 
+import { concepts, paint } from "../themes/art";
+
+import {Print} from "../themes/playground";
+import cabin from "../marketing/landing/media/passenger-display.webp";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
@@ -27,8 +31,8 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
   const [transparent, setTransparent] = useState(false), [capturing, setCapturing] = useState(false);
   const [pins, setPins] = useState<Pin[]>([]);
   const [models, setModels] = useState<Partial<Record<VehicleKind, { url: string; name: string }>>>({});
-  const [modelState, setModelState] = useState<"ready" | "fallback">("fallback");
-  const { host, active, reduced, economy } = useViewportActivity();
+  const [modelState, setModelState] = useState<"ready" | "fallback" | "failed">("fallback");
+  const { host, active, reduced } = useViewportActivity();
   const capture = useRef<Capture | null>(null);
   const ownedUrls = useRef(new Set<string>());
   const mounted = useRef(true);
@@ -41,7 +45,7 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
   const onReady = useCallback(() => setReady(true), []);
   const select = useCallback((key: Placement) => { setZone(key); setView(key); }, []);
   const reportError = useCallback((message: string) => { setError(message); }, []);
-  const unavailable = useCallback(() => { setLoaded(false); setReady(false); setPins([]); }, []);
+  const unavailable = useCallback(() => { setLoaded(false); setReady(false); setModelState("fallback"); setPins([]); }, []);
   const fatal = useCallback((message: string) => { setError(message); unavailable(); }, [unavailable]);
   function enable() {
     setError("");
@@ -78,22 +82,44 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
     finally { setCapturing(false); }
   }
   const chosen = zones[zone];
+
+  const [example,setExample]=useState(0);
+  const [closeUp,zoom]=useState(false);
+  function sample(index:number){
+    setExample(index);
+    try{sessionStorage.setItem("ooro-example",String(index))}catch{}
+    const canvas=document.createElement("canvas");
+    canvas.width=1024;canvas.height=576;
+    paint(canvas,{index,offer:false,fill:false,place:""});
+    assign({url:canvas.toDataURL("image/png"),kind:"image",name:concepts[index][1]});
+  }
+  useEffect(()=>{
+    let index=0;
+    try{index=Number(sessionStorage.getItem("ooro-example"))}catch{}
+    if(concepts[index])sample(index)
+  },[]);
+
+  const artwork=zones.screen.artwork;
+  const cabinPreview=!loaded && vehicle==="auto" && view==="screen";
   const modelUrl = models[vehicle]?.url ?? assets.models[vehicle] ?? undefined;
-  const previewReady = ready && loaded && (!modelUrl || modelState === "ready");
+  const previewReady = ready && loaded && (!modelUrl || modelState === "ready" || modelState === "failed");
   return <div className="studio-workspace" data-testid="vehicle-studio">
     <div className="studio-stage-column">
       <div className="studio-sticky-stage">
-      <div className="studio-toolbar"><div className="studio-segment" aria-label="Vehicle type">{(["auto", "cab"] as const).map(key => <button key={key} aria-pressed={vehicle === key} onClick={() => { if (key !== vehicle) setModelState("fallback"); setVehicle(key); setView("overview"); if (key === "cab" && color === paints[0].color) setColor(paints[1].color); }}> {key === "auto" ? "Auto-rickshaw" : "City cab"}</button>)}</div><span className="studio-caption">CONFIGURATION CONCEPT</span></div>
+      <div className="studio-toolbar"><div className="studio-segment" aria-label="Vehicle type">{(["auto", "cab"] as const).map(key => <button key={key} aria-pressed={vehicle === key} onClick={() => { if (key !== vehicle) setModelState("fallback"); if (key !== vehicle && !loaded) enable(); setVehicle(key); setView("overview"); if (key === "cab" && color === paints[0].color) setColor(paints[1].color); if (key === "auto" && color === paints[1].color) setColor(paints[0].color); }}> {key === "auto" ? "Auto-rickshaw" : "City cab"}</button>)}</div>{!loaded ? <button className="studio-primary open-model" onClick={enable} aria-label="Open interactive 3D">Open 3D ↗</button> : <button className="open-model" onClick={unavailable}>Exit 3D</button>}</div>
       <div className="studio-viewport" ref={host} data-state={previewReady ? "ready" : "fallback"} data-model-state={loaded ? modelState : "fallback"}>
-        <div className="studio-poster"><Image src={assets.posters[vehicle][lighting] ?? "/studio/vehicle-preview.svg"} alt={assets.posters[vehicle][lighting] ? `${vehicle === "auto" ? "Auto-rickshaw" : "City cab"} ${lighting} studio render` : "Dimensional auto-rickshaw fallback illustration; matching vehicle render pending"} fill priority sizes="(max-width: 900px) 100vw, 70vw" /></div>
+        {cabinPreview && <div className={"ride-static "+(closeUp?"inspection ":"")+lighting} style={{backgroundImage:"url("+cabin.src+")"}}>
+        {artwork?.kind==="video"?<video muted playsInline controls src={artwork.url} ref={node=>{if(node){if(playing)void node.play().catch(()=>{});else node.pause()}}}/>:artwork?<Image unoptimized width={1024} height={576} src={artwork.url} alt={artwork.name}/>:<Print art={{index:example,offer:false,fill:false,place:""}}/>}</div>}
+        <div hidden={cabinPreview} className="studio-poster"><Image src={vehicle==="auto"?"/ride.webp":assets.posters[vehicle][lighting] ?? "/studio/vehicle-preview.svg"} alt={assets.posters[vehicle][lighting] ? `${vehicle === "auto" ? "Auto-rickshaw" : "City cab"} ${lighting} studio render` : "Dimensional auto-rickshaw fallback illustration; matching vehicle render pending"} fill priority sizes="(max-width: 900px) 100vw, 70vw" /></div>
         {loaded && <GraphicsBoundary onError={fatal}><Scene vehicle={vehicle} color={color} finish={finish} zones={zones} lighting={lighting} view={view} active={active} playing={playing && !reduced} reduced={reduced} onSelect={select} onError={reportError} onUnavailable={unavailable} onReady={onReady} onCapture={onCapture} onPins={setPins} modelUrl={modelUrl} onModelState={setModelState} /></GraphicsBoundary>}
-        {!loaded && <div className="studio-enable"><button className="studio-primary" onClick={enable}>Open interactive 3D <span aria-hidden="true">↗</span></button><p>{reduced ? "Reduced motion enabled. Camera changes will be instant." : economy ? "Low-power mode. Load 3D only when you need it." : "Loads on request. Your page stays light."}</p></div>}
         {loaded && !previewReady && <p className="studio-loading" role="status">Preparing 3D preview…</p>}
-        {previewReady && <div className="studio-pins">{pins.filter(pin => pin.visible).map(pin => <button key={pin.zone} style={{ left: pin.x, top: pin.y }} aria-label={`Inspect ${placementLabels[pin.zone].toLowerCase()}`} aria-pressed={view === pin.zone} onClick={() => select(pin.zone)}><span>+</span><span>{placementLabels[pin.zone]}</span></button>)}</div>}
-        <div className="studio-stage-bottom"><span>01 / {vehicle === "auto" ? "AUTO-RICKSHAW" : "CITY CAB"}</span>{loaded && <button onClick={() => { setLoaded(false); setReady(false); setPins([]); }}>Use static preview</button>}</div>
+        {previewReady && view === "overview" && <div className="studio-pins">{pins.filter(pin => pin.visible).map(pin => <button key={pin.zone} style={{ left: pin.x, top: pin.y }} aria-label={`Inspect ${placementLabels[pin.zone].toLowerCase()}`} onClick={() => select(pin.zone)}><span>+</span><span>{placementLabels[pin.zone]}</span></button>)}</div>}
+        <div className="studio-stage-bottom"><span>01 / {vehicle === "auto" ? "AUTO-RICKSHAW" : "CITY CAB"}</span></div>
       </div>
-      <div className="studio-view-dock" aria-label="Camera views"><button aria-label="Overview" aria-pressed={view === "overview"} onClick={() => setView("overview")}>Overview</button>{placements.map(key => <button key={key} aria-label={placementLabels[key]} aria-pressed={view === key} onClick={() => select(key)}><span className="studio-view-label-full">{placementLabels[key]}</span><span className="studio-view-label-short" aria-hidden="true">{{ screen: "Screen", rear: "Rear", roof: "Roof", side: "Sides" }[key]}</span></button>)}</div>
+      {!loaded&&vehicle==="auto"&&<div className="studio-preset-row"><button onClick={()=>{select("screen");zoom(false)}}>Passenger</button><button onClick={()=>{select("screen");zoom(true)}}>Screen close-up</button></div>}
+      <div className="studio-view-dock" aria-label="Camera views"><button aria-label="Overview" aria-pressed={view === "overview"} onClick={() => { setView("overview"); if (!loaded) enable(); }}>Overview</button>{placements.map(key => <button key={key} aria-label={placementLabels[key]} aria-pressed={view === key} onClick={() => { select(key); if(!loaded) enable(); }}><span className="studio-view-label-full">{placementLabels[key]}</span><span className="studio-view-label-short" aria-hidden="true">{{ screen: "Screen", rear: "Rear", roof: "Roof", side: "Sides" }[key]}</span></button>)}</div>
       </div>
+      <details className="studio-comparison"><summary>Compare illustrative concepts</summary><div>{[false,true].map(offer=><figure key={String(offer)}><Print art={{index:example,offer,fill:false,place:""}}/><figcaption>{offer?"Offer and response":"Brand awareness"}</figcaption></figure>)}</div></details>
       <p className="studio-stage-note">Drag to orbit. Use the view buttons to inspect each placement. Scroll passes through normally. Models show configuration geometry; vehicle specifications, permissions and availability require confirmation. <a href="/models/CREDITS.md">3D model credits</a>.</p>
       <div className="studio-export"><label><input type="checkbox" checked={transparent} onChange={e => setTransparent(e.target.checked)} /> Transparent PNG</label><button onClick={() => download(new Blob([configurationBrief(vehicle, color, finish, zones, lighting)], { type: "text/plain" }), "ooro-configuration-brief.txt")}>Download brief</button></div>
       <p className="studio-notice" role="status">{notice}</p>
@@ -110,6 +136,12 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
         <label className="studio-check"><input type="checkbox" checked={chosen.enabled} onChange={e => setZones(current => ({ ...current, [zone]: { ...current[zone], enabled: e.target.checked } }))} /> Include {placementLabels[zone].toLowerCase()}</label>
         <ArtworkInput onAsset={assign} onError={reportError} />
         <p className="studio-filename">{chosen.artwork?.name ?? "OORO sample creative"}</p>
+        {zone==="screen" && <label className="studio-field">Illustrative campaigns<select value="" onChange={e=>{
+          if(!e.target.value)return;
+          const index=Number(e.target.value);
+          sample(index);
+          select("screen");if(!loaded && vehicle==="cab")enable();
+        }}><option value="">Choose a sample</option>{concepts.map(([name],i)=><option value={i} key={name}>{name}</option>)}</select></label>}
         <div className="studio-preset-row"><button onClick={() => assign(null)}>Sample artwork</button><button onClick={() => assign({ url: "/field/ooro-installation-01.mp4", kind: "video", name: "Original OORO installation film (demo)" })}>Field-film demo</button></div>
         <button className="studio-play" disabled={reduced || !Object.values(zones).some(z => z.artwork?.kind === "video")} aria-pressed={playing && !reduced} onClick={() => setPlaying(!playing)}>{playing && !reduced ? "Pause creative" : "Play creative"}</button>
         {reduced && <p className="studio-hint">Video stays paused under reduced motion.</p>}

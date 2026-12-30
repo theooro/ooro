@@ -13,12 +13,12 @@ const steps = [
 ] as const;
 
 export default function HowItWorksPage() {
-  return <PublicPage eyebrow="How OORO works" title="From campaign brief to delivery evidence." description="A clear operating path for mobility advertising: request a plan, review creative, confirm eligible inventory and understand what actually played." size="compact" primaryAction={{ href: "/advertise", label: "Start a campaign request" }} secondaryAction={{ href: "/methodology", label: "Review measurement method" }}>
+  return <PublicPage editorial eyebrow="How OORO works" title="From campaign brief to delivery evidence." description="A clear operating path for mobility advertising: request a plan, review creative, confirm eligible inventory and understand what actually played." size="compact" primaryAction={{ href: "/advertise", label: "Start a campaign request" }} secondaryAction={{ href: "/methodology", label: "Review measurement method" }}>
     <PublicSection title="Four steps. Clear checkpoints.">
-      <ol className="mt-10 border-t border-black/15">
+      <ol className="campaign-steps">
         {steps.map(step => <li key={step.number} className="grid gap-4 border-b border-black/15 py-7 sm:grid-cols-[72px_minmax(0,1fr)_minmax(180px,.65fr)] sm:items-start sm:gap-8 sm:py-9">
-          <span className="font-mono text-sm tabular-nums text-[#687100]">{step.number}</span>
-          <h2 className="text-xl font-semibold tracking-tight text-[#101210] sm:text-2xl">{step.title}</h2>
+          <span className="font-mono text-sm tabular-nums text-[var(--public-accent)]">{step.number}</span>
+          <h2 className="text-xl font-semibold tracking-tight text-[var(--type)] sm:text-2xl">{step.title}</h2>
           <p className="max-w-xl text-sm leading-7 text-neutral-600">{step.copy}</p>
         </li>)}
       </ol>

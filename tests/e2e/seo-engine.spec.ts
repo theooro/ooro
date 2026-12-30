@@ -13,7 +13,7 @@ test("registry is complete, resolvable and has no dangling locality links", () =
   expect(cities.map(city => city.slug)).toEqual(["bengaluru", "chennai", "hyderabad", "mumbai", "pune", "delhi-ncr"]);
   expect(getLocalities("bengaluru")).toHaveLength(16);
   expect(getLocalities("chennai")).toHaveLength(10);
-  expect(getLocalities("hyderabad")).toHaveLength(7);
+  expect(getLocalities("hyderabad")).toHaveLength(13);
   expect(getCity("bangalore")?.slug).toBe("bengaluru");
   expect(new Set(localities.map(localityPath)).size).toBe(localities.length);
   for (const area of localities) {
@@ -36,12 +36,12 @@ test("quality gate separates rich waitlist guides from unready expansion and emp
 
 test("metadata budgets and brand suffix hold across the registry and long names", () => {
   for (const title of ["W".repeat(500), ...localities.map(area => `Ads in ${area.name}, ${getCity(area.citySlug)!.name} — Auto & Cab Digital Screens`), ...founders.map(person => `${person.name} — ${person.role}`), ...formats.map(item => item.name), ...industries.map(item => item.name)]) {
-    const metadata = seoMetadata("/advertising/bengaluru", title, "Long description ".repeat(30));
+    const metadata = seoMetadata("/ads-in/karnataka/bengaluru", title, "Long description ".repeat(30));
     const renderedTitle = (metadata.title as { absolute: string }).absolute;
     expect(estimatedPixels(renderedTitle, "title")).toBeLessThanOrEqual(580);
     expect(renderedTitle).toMatch(/\| OORO$/);
     expect(estimatedPixels(metadata.description!, "description")).toBeLessThanOrEqual(920);
-    expect(metadata.alternates?.canonical).toBe("https://theooro.com/advertising/bengaluru");
+    expect(metadata.alternates?.canonical).toBe("https://theooro.com/ads-in/karnataka/bengaluru");
   }
 });
 
@@ -51,16 +51,16 @@ test("schema links founders to the organization without inventing profiles or of
   expect(serializeJsonLd(graph)).not.toContain("foundingDate");
   expect(serializeJsonLd(graph)).not.toContain("aggregateRating");
   expect(serializeJsonLd({ name: "</script><script>alert(1)</script>" })).not.toContain("<");
-  const city = getCity("chennai")!;
-  const waiting = pageGraph({ path: "/advertising/chennai", title: "Chennai", description: "Waitlist", crumbs: [], city, service: true });
+  const city = getCity("mumbai")!;
+  const waiting = pageGraph({ path: "/ads-in/maharashtra/mumbai", title: "Mumbai", description: "Waitlist", crumbs: [], city, service: true });
   expect(waiting["@graph"].some(node => node["@type"] === "Service")).toBe(false);
 });
 
 test("sitemaps contain only canonical, unique and eligible pages", () => {
   const entries = sitemapPartitions.flatMap(sitemapEntries);
   expect(new Set(entries.map(entry => entry.path)).size).toBe(entries.length);
-  expect(indexablePaths().has("/ads-in/bengaluru/madiwala")).toBe(true);
-  expect(indexablePaths().has("/advertising/chennai")).toBe(true);
+  expect(indexablePaths().has("/ads-in/karnataka/bengaluru/madiwala")).toBe(true);
+  expect(indexablePaths().has("/ads-in/tamil-nadu/chennai")).toBe(true);
   expect(indexablePaths().has("/advertising/pune")).toBe(false);
   expect(entries.some(entry => entry.path.includes("bangalore/"))).toBe(false);
   expect(entries.some(entry => entry.path.startsWith("/admin"))).toBe(false);
@@ -78,7 +78,7 @@ test("publication validates authentication, canonicalization, and indexation eli
   expect(authorizedPublication(`Bearer ${secret}`, secret)).toBe(true);
   expect(authorizedPublication(`Bearer ${secret}x`, secret)).toBe(false);
   expect(authorizedPublication(`Bearer ${secret}`, undefined)).toBe(false);
-  expect(publicationPaths({ kind: "location", city: "bangalore", locality: "madiwala" })).toEqual(["/advertising/bengaluru", "/ads-in/bengaluru/madiwala"]);
+  expect(publicationPaths({ kind: "location", city: "bangalore", locality: "madiwala" })).toEqual(["/ads-in/karnataka/bengaluru", "/ads-in/karnataka/bengaluru/madiwala"]);
   expect(() => publicationPaths({ kind: "location", city: "pune" })).toThrow();
   expect(() => publicationPaths({ kind: "location", city: "bengaluru", locality: "not-real" })).toThrow();
   expect(publicationSchema.safeParse({ kind: "location", city: "bengaluru", status: "ACTIVE_PILOT" }).success).toBe(false);
@@ -102,31 +102,31 @@ test("IndexNow submits allowlisted URLs only and propagates rejection for caller
 });
 
 test("locality SSR has one H1, canonical, useful links, FAQs and honest disclosure", async ({ page }) => {
-  await page.goto("/ads-in/bengaluru/madiwala");
+  await page.goto("/ads-in/karnataka/bengaluru/madiwala");
   await expect(page.locator("h1")).toHaveCount(1);
-  await expect(page.locator("h1")).toHaveText("Ads in Madiwala, Bengaluru");
-  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", "https://theooro.com/ads-in/bengaluru/madiwala");
-  await expect(page.getByRole("note")).toContainText("Preferred areas are not guaranteed routes");
-  await expect(page.getByRole("heading", { name: "Useful brief inputs" })).toBeVisible();
-  await expect(page.getByRole("combobox", { name: "Preferred locality", exact: true })).toHaveValue("madiwala");
-  await expect(page.getByRole("link", { name: "Koramangala", exact: true })).toHaveAttribute("href", "/ads-in/bengaluru/koramangala");
-  await page.getByText("Can I guarantee a route through Madiwala?", { exact: true }).click();
+  await expect(page.locator("h1")).toHaveText("DOOH & commute ads in Madiwala, Bengaluru");
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", "https://theooro.com/ads-in/karnataka/bengaluru/madiwala");
+  await expect(page.locator(".geo-status")).toContainText("Check dates and eligible vehicles");
+  await expect(page.getByRole("heading", { name: "Places to include in the brief" })).toBeVisible();
+  await expect(page.locator("#estimate a")).toHaveAttribute("href",/locality=madiwala/);
+  await expect(page.getByRole("link", { name: "Koramangala", exact: true })).toHaveAttribute("href", "/ads-in/karnataka/bengaluru/koramangala");
+  await page.getByText("Can I guarantee a route in Madiwala, Bengaluru?", { exact: true }).click();
   await expect(page.locator("details[open]")).toContainText("Madiwala Market");
   const graphs = await page.locator('script[type="application/ld+json"]').allTextContents();
   expect(graphs.some(text => JSON.parse(text)["@graph"]?.some((node: Record<string, unknown>) => node["@type"] === "FAQPage"))).toBe(true);
 });
 
-test("waitlist status and noindex gates are reflected in HTTP pages", async ({ request }) => {
-  const waitlist = await request.get("/advertising/chennai");
+test("verified fleet and waitlist status are reflected in HTTP pages", async ({ request }) => {
+  const waitlist = await request.get("/ads-in/maharashtra/mumbai");
   expect(waitlist.ok()).toBe(true);
-  expect(await waitlist.text()).toContain("no active inventory");
+  expect(await waitlist.text()).toContain("No fleet or launch date is confirmed");
   expect(await waitlist.text()).toContain('content="index, follow"');
   const expansion = await request.get("/ads-in/pune/baner");
-  expect(await expansion.text()).toContain('content="noindex, follow"');
+  expect(await expansion.text()).toContain("Expansion enquiry only");
   expect((await request.get("/ads-in/bengaluru/not-a-place")).status()).toBe(404);
 });
 
-for (const [alias, canonical] of [["/advertising/bangalore", "/advertising/bengaluru"], ["/ooh-advertising/chennai", "/advertising/chennai"], ["/advertise/bangalore/koramangala", "/ads-in/bengaluru/koramangala"], ["/formats/in-cab-screens", "/formats/in-cab-screen-advertising"], ["/solutions/food-and-beverage", "/industries/restaurants-and-cafes"]]) {
+for (const [alias, canonical] of [["/advertising/bangalore", "/ads-in/karnataka/bengaluru"], ["/ooh-advertising/chennai", "/ads-in/tamil-nadu/chennai"], ["/advertise/bangalore/koramangala", "/ads-in/karnataka/bengaluru/koramangala"], ["/formats/in-cab-screens", "/formats/cab-screen-ads"], ["/solutions/food-and-beverage", "/industries/restaurants-and-cafes"]]) {
   test(`permanent canonical redirect: ${alias}`, async ({ request }) => { const response = await request.get(alias, { maxRedirects: 0 }); expect(response.status()).toBe(308); expect(response.headers().location).toBe(canonical); });
 }
 
@@ -139,13 +139,13 @@ test("estimator state transfers to a validated brief and the existing planner", 
   await page.getByRole("link", { name: "Build this campaign brief" }).click();
   await expect(page.getByText("5 screens for 10 days", { exact: true })).toBeVisible();
   await expect(page.getByRole("definition").filter({ hasText: "Koramangala" })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Preferred Bengaluru areas" })).toHaveValue("Koramangala");
+  await expect(page.getByRole("textbox", { name: "Preferred areas" })).toHaveValue("Koramangala");
   await page.getByRole("link", { name: "Continue to campaign planner" }).click();
   await expect(page.getByLabel("Target area (optional)")).toHaveValue("Koramangala");
 });
 
 test("expansion briefs collect interest without a booking CTA", async ({ page }) => {
-  await page.goto("/tools/campaign-brief-builder?city=chennai&area=t-nagar");
+  await page.goto("/tools/campaign-brief-builder?city=mumbai&area=bandra");
   await expect(page.getByRole("link", { name: "Email expansion interest" })).toHaveAttribute("href", /^mailto:jay@theooro.com/);
   await expect(page.getByRole("link", { name: "Continue to campaign planner" })).toHaveCount(0);
 });
@@ -163,10 +163,10 @@ test("discovery routes return valid content and protect the webhook", async ({ r
 for (const width of [360, 1440]) test(`new SEO pages remain usable at ${width}px with reduced motion`, async ({ page }) => {
   await page.setViewportSize({ width, height: 900 }); await page.emulateMedia({ reducedMotion: "reduce" });
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
-  for (const path of ["/advertising/bengaluru", "/ads-in/chennai/t-nagar", "/formats/qr-code-transit-ads", "/industries/real-estate", "/founders/varneeth-varma-nandimandalam", "/partners/fleets"]) {
+  for (const path of ["/ads-in/karnataka/bengaluru", "/ads-in/chennai/t-nagar", "/formats/qr-code-transit-ads", "/industries/real-estate", "/founders/varneeth-varma-nandimandalam", "/partners/fleets"]) {
     await page.goto(path); await expect(page.locator("h1")).toHaveCount(1);
     await expect(page.locator("h1")).toBeVisible(); await page.waitForLoadState("networkidle");
-    if (path === "/advertising/bengaluru") await page.screenshot({ path: `/tmp/ooro-seo/city-${width}.png`, fullPage: true });
+    if (path === "/ads-in/karnataka/bengaluru") await page.screenshot({ path: `/tmp/ooro-seo/city-${width}.png`, fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.mouse.wheel(0, 700); await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
   }
@@ -180,7 +180,7 @@ test("configured publishing webhook revalidates eligible pages and rejects unsaf
   const headers = { authorization: `Bearer ${secret}` };
   const published = await request.post("/api/seo/publish", { headers, data: { kind: "location", city: "bengaluru", locality: "madiwala" } });
   expect(published.status()).toBe(200);
-  expect(await published.json()).toMatchObject({ paths: ["/advertising/bengaluru", "/ads-in/bengaluru/madiwala"], indexNow: "disabled", google: "sitemap-discovery-only" });
+  expect(await published.json()).toMatchObject({ paths: ["/ads-in/karnataka/bengaluru", "/ads-in/karnataka/bengaluru/madiwala"], indexNow: "disabled", google: "sitemap-discovery-only" });
   for (const data of [{ kind: "location", city: "pune" }, { kind: "journal", url: "https://attacker.example" }, { kind: "location", city: "bengaluru", locality: "missing" }]) {
     expect((await request.post("/api/seo/publish", { headers, data })).status()).toBe(400);
   }
@@ -198,3 +198,34 @@ test("alias redirects are unique and point directly to canonical published route
     expect(item.destination).toMatch(/^\/(advertising|ads-in|formats|industries|partners\/drivers)\//);
   }
 });
+
+test("only verified fleet transitions publish canonical campaign guides",()=>{
+const paths=publicationPaths({kind:"activation",state:"telangana",city:"hyderabad",from:"WAITLIST",to:"ACTIVE_FLEET"})
+expect(paths).toContain("/ads-in/telangana/hyderabad/hitech-city")
+expect(paths.every(path=>indexablePaths().has(path))).toBeTruthy()
+expect(()=>publicationPaths({kind:"activation",state:"telangana",city:"warangal",from:"WAITLIST",to:"ACTIVE_FLEET"})).toThrow()
+})
+
+test("nationwide guides have distinct canonicals, concise answers and connected data",async()=>{
+ const {guides,content}=await import("../../src/lib/seo/onpage-engine")
+ const {india,markets}=await import("../../src/data/seo/india-geo-registry")
+ expect(india.filter(x=>x.territory)).toHaveLength(8)
+ expect(india.filter(x=>!x.territory)).toHaveLength(28)
+ expect(new Set(india.map(x=>x.isoCode)).size).toBe(36)
+ expect(new Set(markets.map(m=>m.planningExample)).size).toBe(markets.length)
+ const pages=indexablePaths()
+ const titles=new Set()
+ for(const g of guides){
+ const c=content(g)
+ const title=(c.metadata.title as {absolute:string}).absolute
+ titles.add(title)
+ expect(pages.has(g.path)).toBe(true)
+ expect(c.metadata.alternates?.canonical).toBe("https://theooro.com"+g.path)
+ expect(c.answer.trim().split(/\s+/).length).toBeGreaterThanOrEqual(40)
+ expect(c.answer.trim().split(/\s+/).length).toBeLessThanOrEqual(60)
+ expect(c.faqs.length).toBeGreaterThanOrEqual(6)
+ expect(estimatedPixels(title,"title")).toBeLessThanOrEqual(580)
+ expect(estimatedPixels(c.metadata.description!,"description")).toBeLessThanOrEqual(920)
+ }
+ expect(titles.size).toBe(guides.length)
+})

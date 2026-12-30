@@ -54,6 +54,7 @@ Desktop.ini
 .vercel/
 
 # Runtime/generated data
+artifacts/
 tmp/
 logs/
 /cache/

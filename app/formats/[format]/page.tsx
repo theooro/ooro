@@ -1,9 +1,19 @@
+import { GuidePage, resolve } from "@/src/components/seo/GuidePage";
+import { content, guides } from "@/src/lib/seo/onpage-engine";
 export const dynamicParams = false;
-import { notFound, permanentRedirect } from "next/navigation";
-import { formats, formatAliases } from "@/src/data/seo/catalog";
-import { seoMetadata } from "@/src/lib/seo/metadata-engine";
-import { OfferingPage } from "@/src/components/seo/OfferingPage";
 type Props = { params: Promise<{ format: string }> };
-export function generateStaticParams() { return formats.map(item => ({ format: item.slug })); }
-export async function generateMetadata({ params }: Props) { const { format: slug } = await params; const item = formats.find(item => item.slug === (formatAliases[slug] ?? slug)); return item ? seoMetadata(`/formats/${item.slug}`, item.name + " campaign planning", item.description) : {}; }
-export default async function Page({ params }: Props) { const { format: slug } = await params; const item = formats.find(item => item.slug === (formatAliases[slug] ?? slug)); if (!item) notFound(); if (slug !== item.slug) permanentRedirect(`/formats/${item.slug}`); return <OfferingPage kind="formats" item={item} />; }
+export function generateStaticParams() {
+  return guides
+    .filter((g) => g.path.split("/")[1] === "formats")
+    .map((g) => ({ format: g.format!.slug }));
+}
+async function lookup({ params }: Props) {
+  const p = await params;
+  return ["/formats", ...[p.format]].join("/");
+}
+export async function generateMetadata(props: Props) {
+  return content(resolve(await lookup(props))).metadata;
+}
+export default async function Page(props: Props) {
+  return <GuidePage path={await lookup(props)} />;
+}

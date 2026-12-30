@@ -14,17 +14,19 @@ export function PublicPage({
   secondaryAction = { href: "/how-it-works", label: "How OORO works" },
   size = "standard",
   eyebrow,
+  editorial = false,staticGuide=false,
 }: {
   eyebrow?: string;
+  editorial?: boolean;staticGuide?:boolean;
   title: string;
-  description: string;
+  description: React.ReactNode;
   children: React.ReactNode;
   primaryAction?: PublicAction;
   secondaryAction?: PublicAction | null;
   size?: "standard" | "compact";
 }) {
-  return <div className="public-site min-h-screen overflow-x-clip bg-[#f7f7f4] text-[#101210]">
-    <ScrollExperience />
+  return <div data-editorial={editorial || undefined} className="public-site min-h-screen overflow-x-clip bg-[#f7f7f4] text-[#101210]">
+    {!staticGuide&&<ScrollExperience />}
     <a href="#page-content" className="sr-only fixed left-4 top-4 z-[100] rounded-md bg-[#dfff00] px-4 py-3 text-sm font-semibold text-black focus:not-sr-only focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Skip to content</a>
     <div className="relative overflow-hidden bg-[#080a09] text-white">
       <Navbar />
@@ -45,7 +47,7 @@ export function PublicPage({
 }
 
 export function PublicSection({ title, children }: { title: string; children: React.ReactNode }) {
-  return <section data-reveal className="container-ooro py-16 sm:py-24"><h2 className="max-w-4xl text-3xl font-semibold leading-[1.12] tracking-tight sm:text-5xl">{title}</h2><div className="mt-8 max-w-4xl text-base leading-8 text-neutral-700">{children}</div></section>;
+  return <section data-reveal className="public-section container-ooro py-16 sm:py-24"><h2 className="max-w-4xl text-3xl font-semibold leading-[1.12] tracking-tight sm:text-5xl">{title}</h2><div className="mt-8 max-w-4xl text-base leading-8 text-neutral-700">{children}</div></section>;
 }
 
 export function PublicCta({ href, children }: { href: string; children: React.ReactNode }) {

@@ -10,6 +10,8 @@
     "test": "pnpm --filter @ooro/api test",
     "test:e2e": "playwright test",
     "lint": "eslint .",
+    "seo:activations": "tsx scripts/seo-activations.ts",
+    "seo:import": "tsx scripts/import-india-admin-data.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -42,11 +44,13 @@
     "@types/react-dom": "^19.0.0",
     "@types/three": "^0.187.0",
     "autoprefixer": "^10.4.20",
+    "csv-parse": "^6",
     "esbuild": "^0.28.2",
     "eslint": "^9.16.0",
     "eslint-config-next": "15.5.24",
     "postcss": "^8.5.23",
     "tailwindcss": "^3.4.17",
+    "tsx": "4.23.12",
     "typescript": "^5.7.2"
   },
   "pnpm": {

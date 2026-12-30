@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useThree } from "@react-three/fiber";
-import { Box3, LoadingManager, Mesh, MeshBasicMaterial, MeshStandardMaterial, MeshPhysicalMaterial, Vector3, type Group, type Material, type Object3D, type Texture } from "three";
+import { Box3, DoubleSide, LoadingManager, Mesh, MeshBasicMaterial, MeshStandardMaterial, MeshPhysicalMaterial, Vector3, type Group, type Material, type Object3D, type Texture } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
 import type { Finish, Placement, Placements, VehicleKind } from "./studio-config";
@@ -97,6 +97,14 @@ export function ProductionVehicle({ url, vehicle, color, finish, zones, textures
       if (!(node instanceof Mesh)) return;
       const original = originals.current.get(node);
       if (!original) return;
+      // The bundled canopy uses a pale baked texture that clips under the studio lights.
+      if (url === "/models/auto.glb" && node.name === "Mesh_Canopy_Roof") {
+        const canopy = new MeshStandardMaterial({ color: "#e7950c", roughness: .76, side: DoubleSide });
+        temporary.push(canopy);
+        node.material = canopy;
+        restore.push(() => { node.material = original; });
+        return;
+      }
       const paint = ["Body_Paint", "Mesh_Body_Paint"].includes(node.name) || (Array.isArray(original) ? original : [original]).some(material => ["Body_Paint", "Paint_Body"].includes(material.name));
       if (!paint) return;
       const replacements = (Array.isArray(original) ? original : [original]).map(material => {
@@ -104,7 +112,7 @@ export function ProductionVehicle({ url, vehicle, color, finish, zones, textures
         if (material instanceof MeshStandardMaterial) MeshStandardMaterial.prototype.copy.call(replacement, material);
         replacement.defines = { STANDARD: "", PHYSICAL: "" };
         replacement.clearcoat = 1; replacement.clearcoatRoughness = .12;
-        if (vehicle === "auto") { replacement.roughnessMap = null; replacement.metalnessMap = null; replacement.normalScale.multiplyScalar(.35); }
+        if (vehicle === "auto") { replacement.roughnessMap = null; replacement.metalnessMap = null; replacement.normalScale.multiplyScalar(.35); replacement.clearcoat = .45; replacement.clearcoatRoughness = .32; }
         replacement.color.set(color); replacement.metalness = finish === "metallic" ? .8 : .18;
         replacement.roughness = finish === "matte" ? .85 : finish === "metallic" ? .25 : .48;
         temporary.push(replacement); return replacement;
@@ -114,7 +122,7 @@ export function ProductionVehicle({ url, vehicle, color, finish, zones, textures
     });
     invalidate();
     return () => { restore.forEach(fn => fn()); temporary.forEach(material => material.dispose()); };
-  }, [model, vehicle, color, finish, invalidate]);
+  }, [model, vehicle, color, finish, invalidate, url]);
 
   useEffect(() => {
     if (!model) return;
@@ -126,14 +134,14 @@ export function ProductionVehicle({ url, vehicle, color, finish, zones, textures
       if (!original) return;
       const glass = new MeshPhysicalMaterial({
         color: "#b5c0c2", transmission: compact ? 0 : .1, roughness: .16, ior: 1.5,
-        thickness: .012, clearcoat: .2, transparent: true, opacity: compact ? .16 : .1, depthWrite: false,
+        thickness: .012, clearcoat: .2, transparent: true, opacity: vehicle === "auto" ? .29 : compact ? .16 : .1, depthWrite: false,
       });
       temporary.push(glass); node.material = glass; node.castShadow = false;
       restore.push(() => { node.material = original; node.castShadow = true; });
     });
     invalidate();
     return () => { restore.forEach(fn => fn()); temporary.forEach(material => material.dispose()); };
-  }, [model, compact, invalidate]);
+  }, [model, compact, invalidate, vehicle]);
 
   useEffect(() => {
     if (!model) return;

@@ -1,7 +1,16 @@
+import { admin as geography } from "./src/data/seo/admin-hierarchy";
 import { seoRedirects } from "./src/lib/seo/redirects";
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Only the edge router needs the path allowlist. Do not bundle the hierarchy into client JS.
+  webpack(config, {nextRuntime, webpack}) {
+    if (nextRuntime === "edge") {
+      const paths = geography.nodes.filter(unit=>unit.level!=="COUNTRY").map(unit=>unit.path);
+      config.plugins.push(new webpack.DefinePlugin({OORO_AREA_PATHS: JSON.stringify(paths)}));
+    }
+    return config;
+  },
   reactStrictMode: true,
   poweredByHeader: false,
   // Keep one deterministic app stylesheet in production output. This

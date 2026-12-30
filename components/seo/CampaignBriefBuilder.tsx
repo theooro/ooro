@@ -6,7 +6,7 @@ const fields = [
   { key: "brand", label: "Brand or business", placeholder: "e.g. a neighbourhood café" },
   { key: "objective", label: "Campaign objective", placeholder: "e.g. introduce a new location" },
   { key: "audience", label: "Audience context", placeholder: "Who may find this offer useful, and why?" },
-  { key: "areas", label: "Preferred Bengaluru areas", placeholder: "List preferences; these are not guaranteed placements" },
+  { key: "areas", label: "Preferred areas", placeholder: "List preferences; these are not guaranteed placements" },
   { key: "delivery", label: "Delivery notes (optional)", placeholder: "Audience or placement preferences for OORO to review" },
   { key: "budget", label: "Working budget (₹)", placeholder: "Amount and what it includes" },
   { key: "message", label: "Main message and offer", placeholder: "One short message, including important terms" },

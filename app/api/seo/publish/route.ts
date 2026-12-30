@@ -16,6 +16,6 @@ export async function POST(request: Request) {
   if (!request.headers.get("content-type")?.startsWith("application/json")) return Response.json({ error: "Expected application/json" }, { status: 415, headers });
   let paths: string[];
   try { paths = publicationPaths(publicationSchema.parse(await boundedJson(request))); } catch { return Response.json({ error: "Invalid or ineligible publication event" }, { status: 400, headers }); }
-  for (const path of [...paths, "/sitemap.xml", "/llms.txt", ...sitemapPartitions.map(partition => `/sitemaps/${partition}.xml`)]) revalidatePath(path);
+  for (const path of [...paths, "/sitemap.xml", "/llms.txt","/llms-full.txt", ...sitemapPartitions.map(partition => `/sitemaps/${partition}.xml`)]) revalidatePath(path);
   try { const result = await notifyPublication(paths); return Response.json({ paths, ...result, note: "Notification does not guarantee crawling or indexing." }, { headers }); } catch { return Response.json({ error: "Indexing notification failed; retry the same event", paths }, { status: 502, headers }); }
 }

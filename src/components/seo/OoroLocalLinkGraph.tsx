@@ -1,11 +1,12 @@
+import {marketFor,oldAreaPath} from "../../data/seo/india-geo-registry";
 import Link from "next/link";
-import { cities, cityPath, getLocalities, localityPath, type City, type Locality } from "@/src/data/seo/locations-registry";
+import { cities, getLocalities, type City, type Locality } from "@/src/data/seo/locations-registry";
 import { formats, industries } from "@/src/data/seo/catalog";
 export function OoroLocalLinkGraph({ city, locality }: { city?: City; locality?: Locality }) {
   const adjacent = city ? getLocalities(city.slug).filter(area => !locality || locality.nearbyLocalitySlugs.includes(area.slug)) : [];
   const groups = [
-    ...(adjacent.length ? [{ title: locality ? "Related locality planning guides" : `${city!.name} locality guides`, links: adjacent.map(area => ({ name: area.name, path: localityPath(area) })) }] : []),
-    { title: "City planning hubs", links: cities.map(item => ({ name: `${item.name}${item.status === "ACTIVE_PILOT" ? " — request review" : " — waitlist"}`, path: cityPath(item) })) },
+    ...(adjacent.length ? [{ title: locality ? "Related locality planning guides" : `${city!.name} locality guides`, links: adjacent.map(area => ({ name: area.name, path: oldAreaPath(area.citySlug,area.slug) })) }] : []),
+    { title: "City planning hubs", links: cities.map(item => ({ name: `${item.name}${item.status === "ACTIVE_PILOT" ? " — request review" : " — waitlist"}`, path: marketFor(item.slug)!.path })) },
     { title: "Advertising formats", links: formats.map(item => ({ name: item.name, path: `/formats/${item.slug}` })) },
     { title: "Industry briefs", links: industries.map(item => ({ name: item.name, path: `/industries/${item.slug}` })) },
     { title: "Evidence and planning tools", links: [{ name: "DOOH cost calculator", path: "/tools/dooh-cost-calculator" }, { name: "Campaign brief builder", path: "/tools/campaign-brief-builder" }, { name: "Field journal", path: "/field-journal" }, { name: "Measurement methodology", path: "/methodology" }, { name: "OORO founders", path: "/founders" }, { name: "Fleet partnerships", path: "/partners/fleets" }] },

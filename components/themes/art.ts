@@ -10,16 +10,16 @@ export const concepts = [
   ],
   [
     "Food",
-    "CRAVE CLUB",
-    "Traffic ends.|Hunger doesn’t.",
-    "See the lunch menu",
+    "TABLE FOR TWO",
+    "Dinner for two|in Indiranagar.",
+    "Explore the menu",
     "#c32219",
     "#fff4c3",
     "#ffbc32",
   ],
   [
     "Fashion",
-    "ELSEWHERE STUDIO",
+    "AFTER HOURS",
     "Somewhere|between here|and extraordinary.",
     "Explore the collection",
     "#e9dccb",
@@ -28,7 +28,7 @@ export const concepts = [
   ],
   [
     "Fitness",
-    "REPUBLIC OF MOTION",
+    "MOVE CLUB",
     "Make your|next move|count.",
     "Preview a trial class",
     "#c3fc59",
@@ -37,7 +37,7 @@ export const concepts = [
   ],
   [
     "Events",
-    "AFTER HOURS",
+    "CITY AFTER DARK",
     "Your weekend|starts here.",
     "Discover the line-up",
     "#18142e",
@@ -45,10 +45,10 @@ export const concepts = [
     "#ff8361",
   ],
   [
-    "Apps",
-    "FLOWDAY",
-    "Less waiting.|More living.",
-    "Explore the app",
+    "Real estate",
+    "NEXT ADDRESS",
+    "Space to live.|Room to grow.",
+    "View the homes",
     "#c7e6ff",
     "#102357",
     "#3151c6",
@@ -208,15 +208,11 @@ export function paint(
     oval(0, 0, 62, 62, fg);
     oval(0, 0, 12, 12, bg);
   } else {
-    block(-128, -224, 256, 448, fg, 40);
-    block(-118, -214, 236, 428, "white", 33);
-    block(-97, -174, 194, 130, pop, 22);
-    c.fillStyle = "white";
-    c.font = "bold 36px Arial";
-    c.fillText("Today", -74, -97);
-    for (let i = 0; i < 4; i++) {
-      oval(-74, -3 + i * 55, 13, 13, pop);
-      block(-47, -10 + i * 55, 130, 14, bg, 6);
+    oval(50,-105,126,126,"#ffba73");
+    for(let i=0;i<3;i++){
+      const y=-200+i*65;
+      block(-165+i*104,y,108,410,pop,2);
+      for(let k=0;k<6;k++) block(-152+i*104,y+16+k*51,79,28,k%3?fg:"#fff3ca",1)
     }
   }
   c.restore();
