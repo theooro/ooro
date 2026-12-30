@@ -15,6 +15,7 @@ const kinds: Record<AdminUnit["level"], string> = {
   TOWN_STATUTORY: "Statutory Towns",
   TOWN_CENSUS: "Census Towns",
   LOCALITY: "Localities",
+  VILLAGE: "Villages",
   CORRIDOR: "Localities",
 };
 function brief(u: AdminUnit) {

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { cities, getCity, getLocalities, localities, localityPath } from "../../src/data/seo/locations-registry";
 import { formats, founders, industries } from "../../src/data/seo/catalog";
+import { localityGuide } from "../../src/data/seo/locality-guides";
 import { locationQuality } from "../../src/lib/seo/quality-gate";
 import { estimatedPixels, seoMetadata } from "../../src/lib/seo/metadata-engine";
 import { seoRedirects } from "../../src/lib/seo/redirects";
@@ -26,8 +27,9 @@ test("registry is complete, resolvable and has no dangling locality links", () =
 test("quality gate separates rich waitlist guides from unready expansion and empty records", () => {
   for (const slug of ["bengaluru", "chennai", "hyderabad", "mumbai"]) {
     const city = getCity(slug)!;
-    expect(locationQuality(city).index, slug).toBe(true);
-    for (const area of getLocalities(slug)) expect(locationQuality(city, area).index, `${slug}/${area.slug}`).toBe(true);
+    expect(locationQuality(city).index, slug).toBe(slug !== "mumbai");
+    // Waitlist localities are published only once they carry their own guide.
+    for (const area of getLocalities(slug)) expect(locationQuality(city, area).index, `${slug}/${area.slug}`).toBe(slug === "bengaluru" || Boolean(localityGuide(slug, area.slug)));
   }
   for (const slug of ["pune", "delhi-ncr"]) expect(locationQuality(getCity(slug)!).index).toBe(false);
   expect(locationQuality(getCity("bengaluru")!, { ...localities[0], commuterProfile: "" }).index).toBe(false);

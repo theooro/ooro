@@ -3,16 +3,16 @@ export type Guide = { slug: string; title: string; description: string; intro: s
 export const guides: Guide[] = [
   { slug: "advertise-business-bengaluru", title: "How to Advertise Your Business in Bengaluru", description: "A practical way to compare local advertising channels, set a budget and plan a campaign in Bengaluru.", intro: "A useful local campaign starts with the customer and the decision you want to influence—not a channel list. Bengaluru businesses can combine neighbourhood presence, digital discovery and direct communication, but each option serves a different moment.", sections: [
     { title: "Start with one business objective", paragraphs: ["Choose a specific action: introduce a new location, explain an offer, increase visits during a quiet period or make a service easier to remember. Keep the objective narrow enough that your creative can communicate it quickly.", "Then describe who needs to notice it and where their day already takes them. This is a planning hypothesis, not a promise that a channel can precisely identify or reach an individual audience.", "A useful one-sentence brief looks like: ‘We want people who live or work near our service area to remember [one offer] and take [one action] during [dates].’ Replace the brackets with your actual offer and dates. If you cannot name the next action, clarify the goal before buying media."] },
-    { title: "Compare channels by context", paragraphs: ["Search and social advertising can reach people while they browse digital services. Outdoor formats can place a message in a physical setting. OORO focuses on digital displays inside autos and cabs; it does not sell search ads, social ads or billboard inventory.", "For any channel, compare minimum spend, creative requirements, placement context, measurement method, campaign dates and cancellation terms. Ask the provider to explain assumptions and what evidence is available after delivery.", "You can compare proposals in a simple sheet with one row per provider and columns for format, dates, included production, total cost, minimum commitment, creative deadline, availability status, cancellation terms and report contents. This makes exclusions visible before two quotes are compared as though they cover the same service."] },
+    { title: "Compare channels by context", paragraphs: ["Search and social advertising can reach people while they browse digital services. Outdoor formats can place a message in a physical setting. OORO focuses on digital displays inside auto-rickshaws; it does not sell search ads, social ads or billboard inventory.", "For any channel, compare minimum spend, creative requirements, placement context, measurement method, campaign dates and cancellation terms. Ask the provider to explain assumptions and what evidence is available after delivery.", "You can compare proposals in a simple sheet with one row per provider and columns for format, dates, included production, total cost, minimum commitment, creative deadline, availability status, cancellation terms and report contents. This makes exclusions visible before two quotes are compared as though they cover the same service."] },
     { title: "Plan a workable brief", paragraphs: ["Write down the service area, dates, objective, total budget, one message and the next action. Keep room for creative review and availability confirmation before the dates you want. Decide who will approve artwork and who will respond if customers contact the business.", "With OORO, a campaign request is reviewed against eligible inventory and commercial terms. Areas selected in a planning flow are preferences, not a guarantee of coverage. A request or forecast is not a booking confirmation."] },
     { title: "Evaluate after the campaign", paragraphs: ["Agree in advance on what the provider can report. Compare the evidence with your objective and keep other changes—pricing, weather, opening hours and promotions—in view. Do not treat estimates as verified outcomes.", "Ready to explore OORO's format? See the [Bengaluru advertising overview](/bengaluru), review [how campaigns work](/how-it-works), or [plan a campaign](/advertise)."] },
   ] },
   { slug: "outdoor-advertising-bangalore", title: "Outdoor Advertising in Bangalore: A Practical Guide", description: "How to assess outdoor advertising formats, permissions, creative and measurement in Bengaluru.", intro: "Outdoor advertising puts a message into a physical environment. Formats differ in where they appear, who controls the placement, how long a message is visible and what delivery evidence is available. Treat the format and its rules as part of the plan.", sections: [
-    { title: "Understand the format first", paragraphs: ["Billboards, transit placements, street furniture and screens inside vehicles are not interchangeable. Ask where the message appears, who operates the medium, what a viewer can reasonably see and which party confirms the placement.", "OORO's service is digital advertising on screens inside autos and cabs, subject to availability confirmation. This guide compares categories for education; it does not imply OORO sells billboards or exterior vehicle wraps.", "When comparing proposals, define the physical unit first: location or vehicle, viewing direction, display position, campaign dates and creative length. A phrase such as ‘outdoor advertising’ is too broad to establish what is included."] },
+    { title: "Understand the format first", paragraphs: ["Billboards, transit placements, street furniture and screens inside vehicles are not interchangeable. Ask where the message appears, who operates the medium, what a viewer can reasonably see and which party confirms the placement.", "OORO's service is digital advertising on screens inside auto-rickshaws, subject to availability confirmation. This guide compares categories for education; it does not imply OORO sells billboards or exterior vehicle wraps.", "When comparing proposals, define the physical unit first: location or vehicle, viewing direction, display position, campaign dates and creative length. A phrase such as ‘outdoor advertising’ is too broad to establish what is included."] },
     { title: "Check permissions and responsibilities", paragraphs: ["Before commissioning physical advertising, ask the operator which permissions apply to the exact location, vehicle and format. Bengaluru's published municipal advertisement bye-laws include vehicle-related provisions; applicability depends on the placement and responsible authority. Review the current rules and seek qualified advice where needed.", "Do not assume an interior passenger-facing display has the same rules as exterior vehicle branding. Confirm with the relevant operator and authorities for the specific installation."] },
     { title: "Compare cost and evidence", paragraphs: ["Request a written breakdown of media cost, production, installation if relevant, taxes, dates, cancellation terms and reporting. Ask whether reports describe booked inventory, actual playback or audience estimates; those are different measures.", "Before committing, ask who is responsible for permissions, production, installation, maintenance and removal for the exact medium. Ask for a current schedule and written confirmation of the placement rather than relying on an old rate card or an availability estimate.", "Explore OORO's [campaign planning](/advertise) and [methodology](/methodology), where estimates and their assumptions are described."] },
   ], sources: [{ label: "BBMP Advertisement Bye-laws (official PDF)", href: "https://site.bbmp.gov.in/PDF/whatsnew/BBMPAdvertisementBye_laws_English.pdf" }, { label: "ASCI Code for Self-Regulation of Advertising Content in India", href: "https://www.ascionline.in/the-asci-code/" }] },
-  { slug: "auto-rickshaw-advertising", title: "How Auto-Rickshaw Advertising Works", description: "A clear guide to digital advertising inside autos, campaign planning and availability checks.", intro: "Auto-rickshaw advertising can mean several different things. This guide explains OORO's format: digital creative shown on screens inside participating autos and cabs, with campaign availability confirmed before a booking.", sections: [
+  { slug: "auto-rickshaw-advertising", title: "How Auto-Rickshaw Advertising Works", description: "A clear guide to digital advertising inside autos, campaign planning and availability checks.", intro: "Auto-rickshaw advertising can mean several different things. This guide explains OORO's format: digital creative shown on screens inside participating auto-rickshaws, with campaign availability confirmed before a booking.", sections: [
     { title: "Interior screens and exterior wraps are different", paragraphs: ["An interior screen is viewed by people travelling in the vehicle. An exterior wrap is a printed surface on the vehicle. The production, permissions, visibility and measurement questions are different, so ask which format a proposal covers.", "OORO offers passenger-facing digital screen placements where eligible inventory is available. OORO does not represent this as an exterior wrap service. For a physical format, confirm the exact vehicle surface and installation responsibility with its operator."] },
     { title: "From brief to confirmed campaign", paragraphs: ["A useful brief states the objective, preferred areas, dates, budget and creative idea. The operator then reviews the request, creative and available inventory before confirming commercial terms and schedule. Give enough lead time for review, and ask what approval or confirmation is still outstanding.", "A submitted request, forecast or location preference does not itself confirm a vehicle, route, audience or booking. OORO explains its planning assumptions in the [methodology](/methodology) and [campaign process](/how-it-works)."] },
     { title: "Creative and proof", paragraphs: ["Use one clear idea, readable type and a memorable next action. Confirm the destination display's aspect ratio, duration and file constraints before producing final work; requirements can vary by screen.", "Ask what evidence follows delivery. OORO's Proof-of-Play reporting concerns playback records where supported; it is not a count of unique passengers or guaranteed campaign outcomes. See our [creative guide](/guides/dooh-creative-specifications)."] },
@@ -51,8 +51,8 @@ export const guides: Guide[] = [
       {
         "title": "Where OORO fits in Bengaluru",
         "paragraphs": [
-          "OORO focuses on passenger-facing digital screens inside eligible autos and cabs. This is mobile DOOH: the physical placement is inside a vehicle, rather than a fixed roadside billboard or an online search or social ad. OORO reviews creative, eligible inventory and commercial terms for each request before booking.",
-          "Preferred neighborhoods help describe a campaign brief; they do not guarantee a route, vehicle, audience profile or availability. See the [Bengaluru DOOH overview](/digital-advertising-bengaluru), [cab advertising page](/cab-advertising-bengaluru), and [coverage details](/coverage) for OORO’s service scope."
+          "OORO focuses on passenger-facing digital screens inside eligible auto-rickshaws. This is mobile DOOH: the physical placement is inside a vehicle, rather than a fixed roadside billboard or an online search or social ad. OORO reviews creative, eligible inventory and commercial terms for each request before booking.",
+          "Preferred neighborhoods help describe a campaign brief; they do not guarantee a route, vehicle, audience profile or availability. See the [Bengaluru DOOH overview](/digital-advertising-bengaluru), [upcoming cab screen page](/cab-advertising-bengaluru), and [coverage details](/coverage) for OORO’s service scope."
         ]
       },
       {
@@ -70,7 +70,7 @@ export const guides: Guide[] = [
       },
       {
         "question": "Does OORO sell digital billboards in Bengaluru?",
-        "answer": "OORO’s listed format is a passenger-facing screen inside eligible autos and cabs. It does not sell fixed billboard inventory."
+        "answer": "OORO’s listed format is a passenger-facing screen inside eligible auto-rickshaws. It does not sell fixed billboard inventory."
       },
       {
         "question": "What should I compare between proposals?",
@@ -103,7 +103,7 @@ export const guides: Guide[] = [
         "title": "Choose paid channels by intent and context",
         "paragraphs": [
           "Local search can help when someone is actively looking for a product or service. Social advertising can introduce an offer in a feed. Outdoor media can put a message in a physical setting. DOOH uses digital screens in those settings. Each channel has different buying units and measurement limits, so ask what you receive before you compare prices.",
-          "OORO offers passenger-facing screens inside eligible autos and cabs in Bengaluru. This may be a channel to evaluate when a business wants a physical brand message during everyday travel. It is not a guarantee of a particular route, passenger, store visit or sale. Learn about [OORO’s Bengaluru service](/bengaluru) and [how campaign requests are reviewed](/how-it-works)."
+          "OORO offers passenger-facing screens inside eligible auto-rickshaws in Bengaluru. This may be a channel to evaluate when a business wants a physical brand message during everyday travel. It is not a guarantee of a particular route, passenger, store visit or sale. Learn about [OORO’s Bengaluru service](/bengaluru) and [how campaign requests are reviewed](/how-it-works)."
         ]
       },
       {
@@ -146,7 +146,7 @@ export const guides: Guide[] = [
       {
         "title": "The placement changes the viewing moment",
         "paragraphs": [
-          "A billboard is tied to a fixed site. An in-vehicle screen is inside an auto or cab and is viewed in a passenger setting. The formats have different sightlines, dwell conditions, creative constraints and operating dependencies. A moving vehicle screen should not be described as a guaranteed route or neighborhood placement.",
+          "A billboard is tied to a fixed site. An in-vehicle screen is inside an auto-rickshaw and is viewed in a passenger setting. The formats have different sightlines, dwell conditions, creative constraints and operating dependencies. A moving vehicle screen should not be described as a guaranteed route or neighborhood placement.",
           "OORO’s service is the passenger-facing in-vehicle screen format, where eligible inventory is available. OORO does not sell billboard placements or exterior auto wraps."
         ]
       },
@@ -221,7 +221,7 @@ export const guides: Guide[] = [
       {
         "title": "Compare paid channels by customer moment",
         "paragraphs": [
-          "Local search can help when someone is looking for a place to eat now. Social media can show a menu or offer while people browse. Outdoor media places a message in a physical context. OORO offers passenger-facing digital screens inside eligible autos and cabs in Bengaluru; it does not sell search ads, social campaigns or billboards.",
+          "Local search can help when someone is looking for a place to eat now. Social media can show a menu or offer while people browse. Outdoor media places a message in a physical context. OORO offers passenger-facing digital screens inside eligible auto-rickshaws in Bengaluru; it does not sell search ads, social campaigns or billboards.",
           "Consider a physical screen when a brief calls for broad local brand communication and you can make the message clear at a glance. Preferred areas are planning inputs, not a guarantee of a specific route, passenger or restaurant visit. Availability and terms are confirmed for each OORO request."
         ]
       },
@@ -441,8 +441,8 @@ export const guides: Guide[] = [
       {
         "title": "How mobility screens differ from billboards",
         "paragraphs": [
-          "A roadside digital billboard is fixed at a location. A passenger-facing screen in an auto or cab travels with a vehicle and creates a different viewing context. These formats should not be compared as though they offer the same placement, audience, viewing time or measurement.",
-          "OORO focuses on digital screens inside eligible autos and cabs in Bengaluru. Preferred areas can inform campaign planning, but they do not guarantee a route, exact vehicle, audience profile or screen availability."
+          "A roadside digital billboard is fixed at a location. A passenger-facing screen in an auto-rickshaw travels with a vehicle and creates a different viewing context. These formats should not be compared as though they offer the same placement, audience, viewing time or measurement.",
+          "OORO focuses on digital screens inside eligible auto-rickshaws in Bengaluru. Preferred areas can inform campaign planning, but they do not guarantee a route, exact vehicle, audience profile or screen availability."
         ]
       },
       {
@@ -820,7 +820,7 @@ export const guides: Guide[] = [
       },
       {
         "question": "Does OORO sell roadside billboards?",
-        "answer": "OORO's current public offering focuses on passenger-facing digital screens inside eligible autos and cabs, subject to availability confirmation."
+        "answer": "OORO's current public offering focuses on passenger-facing digital screens inside eligible auto-rickshaws, subject to availability confirmation."
       }
     ],
     "dateModified": "2026-11-12"
@@ -849,7 +849,7 @@ export const guides: Guide[] = [
         "title": "Choose by business objective",
         "paragraphs": [
           "A fixed site may suit a brand that prioritises a known landmark or corridor, if the placement and terms are confirmed. Mobile screens may suit a brand interested in a passenger-facing environment, subject to real inventory and actual operating routes.",
-          "OORO focuses on passenger-facing screens in eligible autos and cabs, not roadside billboard inventory. For a Bengaluru request, start with [DOOH advertising in Bengaluru](/digital-advertising-bengaluru) and confirm current availability."
+          "OORO focuses on passenger-facing screens in eligible auto-rickshaws, not roadside billboard inventory. For a Bengaluru request, start with [DOOH advertising in Bengaluru](/digital-advertising-bengaluru) and confirm current availability."
         ]
       }
     ],
@@ -929,12 +929,12 @@ export const guides: Guide[] = [
         "Measure a scan separately from a purchase or visit. A scan is an interaction, not proof that the person saw the screen, redeemed the offer or became a customer."
       ] },
       { title: "Confirm media delivery and creative production separately", paragraphs: [
-        "Ask what the media proposal includes, whether creative production is included, who approves the final artwork, and what happens if the screen inventory or schedule changes. OORO's current service is digital advertising on eligible screens inside autos and cabs; it does not provide general brand strategy, social media management or a guaranteed creative-marketing package.",
+        "Ask what the media proposal includes, whether creative production is included, who approves the final artwork, and what happens if the screen inventory or schedule changes. OORO's current service is digital advertising on eligible screens inside auto-rickshaws; it does not provide general brand strategy, social media management or a guaranteed creative-marketing package.",
         "Before booking, request written confirmation of eligible screens, dates, total commercial terms, file requirements and reporting. A planning brief or area preference is not a booking or a promise of audience reach. See [OORO's Bengaluru advertising overview](/bengaluru), [area-planning guide](/bengaluru-advertising-areas), and [campaign request flow](/advertise)."
       ] }
     ],
     faqs: [
-      { question: "Does OORO provide creative marketing services in Bengaluru?", answer: "OORO's listed service is passenger-facing digital advertising on eligible screens inside autos and cabs. This guide offers planning advice; it does not promise agency services or creative production." },
+      { question: "Does OORO provide creative marketing services in Bengaluru?", answer: "OORO's listed service is passenger-facing digital advertising on eligible screens inside auto-rickshaws. This guide offers planning advice; it does not promise agency services or creative production." },
       { question: "Can I target Koramangala or HSR Layout?", answer: "You can include preferred neighborhoods in a campaign brief. OORO must confirm eligible screen inventory and terms; a preference does not guarantee coverage, a route or a specific audience." },
       { question: "What should I test before a screen ad goes live?", answer: "Check the final artwork on the target layout, readability, offer dates and terms, language, mobile landing page, QR size and destination, and written confirmation of inventory and schedule." }
     ]

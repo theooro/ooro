@@ -24,7 +24,7 @@ export default function Page() {
       },
       {
         title: "Choose a digital channel by customer context",
-        body: "Local search can help when people are actively looking. Social media can introduce an offer while people browse. Partnerships and community activity can build relationships. Out-of-home advertising places a message in a physical setting. Compare the context, cost, lead time and measurement method rather than choosing a channel by name alone.\n\nOORO focuses on digital displays inside participating autos and cabs. It does not sell search ads, social campaigns or billboard placements. Eligible inventory and commercial terms are confirmed per campaign request.",
+        body: "Local search can help when people are actively looking. Social media can introduce an offer while people browse. Partnerships and community activity can build relationships. Out-of-home advertising places a message in a physical setting. Compare the context, cost, lead time and measurement method rather than choosing a channel by name alone.\n\nOORO focuses on digital displays inside participating auto-rickshaws; cab screens are upcoming. It does not sell search ads, social campaigns or billboard placements. Eligible inventory and commercial terms are confirmed per campaign request.",
       },
       {
         title: "Budget for the full effort",
