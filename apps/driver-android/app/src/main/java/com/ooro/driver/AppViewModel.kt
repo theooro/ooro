@@ -100,6 +100,48 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
     suspend fun requestScreenDim() = api.requestDim()
     suspend fun screenDimStatus(id: String) = api.dimStatus(id)
 
+    private val _pulse = MutableStateFlow(com.ooro.driver.pulse.PulseUiState()); val pulse: StateFlow<com.ooro.driver.pulse.PulseUiState> = _pulse
+    private val pulseSettings by lazy { com.ooro.driver.pulse.PulseSettings(context) }
+    private fun pulseApi(owner: String): DriverApi = if (BuildConfig.USE_MOCK_BACKEND) api else HttpDriverApi(BuildConfig.API_BASE_URL) { sessionStore.get()?.takeIf { it.driverId == owner }?.accessToken }
+    fun refreshPulse() {
+        if (!BuildConfig.PULSE_ENABLED) return
+        val owner = sessionStore.get()?.driverId ?: return
+        viewModelScope.launch {
+            _pulse.value = _pulse.value.copy(busy = true)
+            runCatching {
+                val remote = pulseApi(owner)
+                val consent = remote.pulseConsent()
+                val trips = remote.pulseTrips()
+                if (sessionStore.get()?.driverId == owner) {
+                    pulseSettings.remember(owner, consent)
+                    _pulse.value = com.ooro.driver.pulse.PulseUiState(true, consent, database.pulse().countFor(owner), pulseSettings.expired(owner), trips = trips, captureAllowed = pulseSettings.collectable(owner))
+                }
+            }.onFailure { if (sessionStore.get()?.driverId == owner) { pulseSettings.stop(owner); _pulse.value = _pulse.value.copy(busy = false, captureAllowed = false, message = "Pulse is unavailable. Optional collection is stopped.") } }
+        }
+    }
+    fun grantPulseConsent() {
+        if (!BuildConfig.PULSE_ENABLED || _pulse.value.busy || _dashboard.value.dutySession != null) return
+        val owner = sessionStore.get()?.driverId ?: return
+        val consent = _pulse.value.consent?.takeIf { it.collectable } ?: return
+        viewModelScope.launch {
+            _pulse.value = _pulse.value.copy(busy = true)
+            runCatching { pulseApi(owner).grantPulseConsent(consent) }
+                .onSuccess { if (sessionStore.get()?.driverId == owner) refreshPulse() }
+                .onFailure { if (sessionStore.get()?.driverId == owner) _pulse.value = _pulse.value.copy(busy = false, message = "Consent was not confirmed. Optional collection stays stopped.") }
+        }
+    }
+    fun withdrawPulseConsent() {
+        if (!BuildConfig.PULSE_ENABLED) return
+        val owner = sessionStore.get()?.driverId ?: return
+        // Synchronous stop precedes the coroutine, network and Room operations.
+        pulseSettings.stop(owner, withdraw = true)
+        _pulse.value = _pulse.value.copy(busy = true, captureAllowed = false, message = "Pulse collection stopped. Sending your withdrawal…")
+        viewModelScope.launch {
+            runCatching { com.ooro.driver.pulse.PulseNative(database, pulseSettings).withdraw(owner, pulseApi(owner)) }
+                .onSuccess { if (sessionStore.get()?.driverId == owner) refreshPulse() }
+                .onFailure { if (sessionStore.get()?.driverId == owner) _pulse.value = _pulse.value.copy(busy = false, message = "Pulse collection is stopped. Withdrawal will retry when connected.") }
+        }
+    }
     fun refreshDashboard() { viewModelScope.launch { _dashboard.value = _dashboard.value.copy(loading = true, error = null); runCatching { api.dashboard() }.onSuccess { snapshot -> _dashboard.value = _dashboard.value.copy(snapshot = snapshot, dutySession = snapshot.duty, loading = false, error = null); if (snapshot.duty == null) context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java)) }.onFailure { _dashboard.value = _dashboard.value.copy(loading = false, error = it.message ?: "Dashboard is temporarily unavailable") } } }
     fun refreshOnboardingStatus() { viewModelScope.launch { runCatching { api.onboardingStatus() }.onSuccess { _dashboard.value = _dashboard.value.copy(onboarding = it) }.onFailure { _message.value = it.message ?: "Application status is temporarily unavailable" } } }
     fun reconcileApproval() { viewModelScope.launch { runCatching { api.onboardingStatus() }.onSuccess { status -> _dashboard.value = _dashboard.value.copy(onboarding = status); if (isServerApprovedDriver(status.onboardingStatus, status.accountStatus)) { _mode.value = AppMode.DASHBOARD; refreshDashboard() } else { _message.value = "Approval is not active yet. Please refresh again later." } }.onFailure { _message.value = it.message ?: "Unable to confirm approval status" } } }
@@ -201,7 +243,7 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
         refreshDashboard()
     }
     fun syntheticDebugState(): String = "mode=${_mode.value};step=${_step.value};scenario=${context.getSharedPreferences("driver_mock", Context.MODE_PRIVATE).getString("scenario", "")};session=${sessionStore.get() != null}"
-    fun logout() { context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java)); viewModelScope.launch { runCatching { endOwnShifts() }; val ended = SessionRenewal.signOut(); runCatching { if (ended != null) api.logout(ended.refreshToken) }; _mode.value = AppMode.LOGIN; _dashboard.value = DashboardState() } }
+    fun logout() { context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java)); viewModelScope.launch { runCatching { endOwnShifts() }; val ended = SessionRenewal.signOut(); runCatching { if (ended != null) api.logout(ended.refreshToken) }; _mode.value = AppMode.LOGIN; _dashboard.value = DashboardState(); _pulse.value = com.ooro.driver.pulse.PulseUiState() } }
     fun clearMessage() { _message.value = null }
     fun simulate(event: RideEventType) { if (!BuildConfig.ALLOW_DEBUG_SIMULATION) return; handleRideEvent(NormalizedRideEvent(provider = "DEBUG", eventType = event, confidence = 1.0)) }
     private fun handleRideEvent(event: NormalizedRideEvent) { val current = _dashboard.value.activeRide; val machine = RideStateMachine(); val next = if (current == null) { RideCandidate(provider = event.provider, state = runCatching { machine.reduce(RideState.IDLE, event.eventType) }.getOrDefault(RideState.IDLE)) } else current.copy(state = runCatching { machine.reduce(current.state, event.eventType) }.getOrDefault(current.state), pickupAt = if (event.eventType == RideEventType.PASSENGER_PICKED_UP) event.timestamp else current.pickupAt, completedAt = if (event.eventType == RideEventType.RIDE_COMPLETED) event.timestamp else current.completedAt); _dashboard.value = _dashboard.value.copy(activeRide = next, display = when (next.state) { RideState.ACTIVE_VERIFIED -> _dashboard.value.display?.copy(state = DisplayState.ACTIVE_PLAYBACK); RideState.CANCELLED, RideState.COMPLETED -> _dashboard.value.display?.copy(state = DisplayState.ENDING_SESSION); else -> _dashboard.value.display }); viewModelScope.launch { database.rides().save(RideEntity(next.id, next.provider, next.state.name, next.createdAt.toString(), next.pickupAt?.toString(), next.completedAt?.toString(), next.verification?.score, next.verification?.status?.name, next.verifiedAdSeconds)); database.rides().addEvent(RideEventEntity(eventId = event.eventId, rideId = next.id, provider = event.provider, type = event.eventType.name, timestamp = event.timestamp.toString(), confidence = event.confidence, sourcePackage = event.sourcePackage, evidence = event.evidence.name, diagnosticCode = event.diagnosticCode, driverId = sessionStore.get()?.driverId)) } }
