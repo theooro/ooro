@@ -484,3 +484,37 @@ volume ownership require validation before rollout. Trusted proxy configuration 
 reviewed IP/CIDRs only, never universal ranges; the proxy must overwrite forwarded headers and
 network policy must prevent clients bypassing it. Deployment configuration and credential exposure
 remain operator verification gates; source tests alone cannot establish deployed safety.
+
+
+## Optional versioned KYC scanning pilot
+
+The default is the existing remote scanner; GuardDuty is disabled unless
+`DOCUMENT_GUARDDUTY_ENABLED=true` and `DOCUMENT_SCAN_MODE=guardduty`. The pilot requires native AWS
+S3 in `ap-south-1`, `DOCUMENT_STORAGE_OWNER_ACCOUNT_ID`, bucket versioning, private bucket access,
+server-side encryption and configured GuardDuty Malware Protection with object tagging. No AWS
+resource, IAM policy or account has been provisioned or verified by this code change.
+
+Upload completion requires current KYC processing permission, binds the exact S3 version and actual
+content checksum, and decodes PNG/JPEG with a 16-million-pixel limit. It persists a quarantined
+`KycDocument` and leaves that object version intact. PDF is unsupported on this new path and remains
+quarantined; the existing remote-scanner path is retained. Missing, skipped, unknown, denied or timed-out
+scan results never authorize review. A bounded worker polls S3 version tags using the server's AWS
+identity and expected bucket owner; it does not accept a client-supplied scan result. Scan transitions
+produce deduplicated audit records and blocked-document staff alerts without document contents.
+
+Keep separate credentials for the quarantine validator (`DOCUMENT_STORAGE_ACCESS_KEY_ID` and secret)
+and clean-version reviewer (`DOCUMENT_REVIEW_ACCESS_KEY_ID` and `DOCUMENT_REVIEW_SECRET_ACCESS_KEY`).
+The reviewer may read clean versions only and cannot put or tag objects. The validator may retrieve
+pending versions for bounded format validation but cannot modify scan tags. Admin review rechecks
+the exact version's clean tag and signs a version-specific URL with reviewer credentials. The example
+`ops/private-documents/guardduty-bucket-policy.example.json` is a template with placeholders, not a
+deployed policy: substitute authorized role/bucket/account identifiers and verify its deny statements
+with actual assumed roles before enabling this pilot. GuardDuty alone may modify scan tags; block
+public access and prohibit uploads from altering or deleting version tags.
+
+AWS documents the tag-based boundary in [GuardDuty S3 access control](https://docs.aws.amazon.com/guardduty/latest/ug/tag-based-access-s3-malware-protection.html)
+and the scan tag statuses in [GuardDuty managed tags](https://docs.aws.amazon.com/guardduty/latest/ug/monitor-enable-s3-object-tagging-malware-protection.html).
+Local fake-provider/Prisma tests verify application invariants only. Real IAM/tagging/versioning,
+account permissions, bucket encryption and retention acceptance remain required before enablement.
+GuardDuty does not cover R2: existing creative/resume scanners remain in force. No cloud OCR or
+Firebase telemetry is introduced by this path.

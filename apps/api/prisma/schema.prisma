@@ -208,6 +208,14 @@ model KycDocument {
   maskedDocumentNumber String?
   status               String    @default("PENDING")
   scanStatus           String    @default("PENDING")
+  storageBucket        String?
+  storageVersionId     String?
+  contentSha256        String?
+  contentType          String?
+  sizeBytes            Int?
+  scanProvider         String?
+  formatValidated      Boolean   @default(false)
+  scanCheckedAt        DateTime?
   submittedAt          DateTime  @default(now())
   verifiedAt           DateTime?
   verifiedBy           String?
@@ -216,6 +224,7 @@ model KycDocument {
   driver               Driver    @relation(fields: [driverId], references: [id], onDelete: Cascade)
 
   @@index([driverId, status])
+  @@index([scanProvider, scanStatus, submittedAt])
 }
 
 model DriverDevice {

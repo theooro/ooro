@@ -147,3 +147,9 @@ Credential exposure in deployed versions remains unverified pending release iden
 log review. Trusted proxy configuration has source-level spoofing tests; deployed forwarding and
 network isolation still require operator evidence. GuardDuty, bundled OCR and Firebase integration
 remain incomplete. Pinned nonroot Docker sources have not yet passed image build/runtime acceptance.
+
+
+The private-document GuardDuty implementation is an OFF-by-default pilot: exact-version quarantine,
+bounded PNG/JPEG decoding and clean-version review are implemented, but real AWS/IAM acceptance is
+unverified. PDF decoding, on-device OCR and Firebase integration remain incomplete; no cloud OCR or
+new telemetry is enabled by this pilot. R2 and current scanners retain their existing scope.

@@ -65,6 +65,7 @@ import { getDriverActivationEligibility } from './domain/driver-activation.js'
 import { transitionDriverOnboarding } from './domain/driver-onboarding.js'
 import { privateDocumentStorage } from './domain/document-storage.js'
 import { documentScanner } from './domain/document-scanner.js'
+import { assertDocumentReviewable, authorizeGuardDutyUpload, completeGuardDutyDocument } from './domain/document-guardduty.js'
 import { driverEmailOtpHash, normalizeDriverEmail, verifyGoogleIdToken } from './domain/driver-auth.js'
 import { sendDriverEmailOtp } from './domain/transactional-email.js'
 import { normalizeIndianPhone } from './domain/phone.js'
@@ -950,11 +951,15 @@ app.patch('/api/driver/permissions', async (request, reply) => { const auth = aw
 app.get('/api/driver/permissions', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); return ok(request, await prisma.driverPermissionGrant.findMany({ where: { driverId: driver.id }, select: { permission: true, granted: true, source: true, grantedAt: true, revokedAt: true } }), reply) })
 app.post('/api/driver/beneficiaries', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); const input = bodyOf(request, z.object({ type: z.enum(['BANK', 'UPI']), value: z.string().trim().min(6).max(256) })); const value = input.value; const beneficiary = await prisma.bankBeneficiary.create({ data: { driverId: driver.id, type: input.type, maskedAccount: `${value.slice(0, 2)}***${value.slice(-4)}`, secretRef: hashSecret(value) } }); return ok(request, { id: beneficiary.id, type: beneficiary.type, maskedAccount: beneficiary.maskedAccount, verificationStatus: beneficiary.verificationStatus }, reply) })
 app.get('/api/driver/beneficiaries', async (request, reply) => { const auth = await requireAuth(request); const driver = await driverFrom(auth); return ok(request, await prisma.bankBeneficiary.findMany({ where: { driverId: driver.id }, select: { id: true, type: true, maskedAccount: true, verificationStatus: true, rejectionReason: true, verifiedAt: true, createdAt: true }, orderBy: { createdAt: 'desc' } }), reply) })
-app.post('/api/driver/documents/upload-session', async (request, reply) => { const auth = await requireAuth(request); requireDocumentUploads(); const driver = await driverFrom(auth); const input = bodyOf(request, z.object({ documentType: z.enum(['AADHAAR', 'PAN', 'DRIVING_LICENCE', 'RC', 'INSURANCE', 'PERMIT', 'PROFILE_PHOTO']), contentType: z.enum(['image/jpeg', 'image/png', 'application/pdf']), sizeBytes: z.number().int().positive().max(10 * 1024 * 1024), sha256: z.string().regex(/^[a-f0-9]{64}$/i) })); const session = await prisma.documentUploadSession.create({ data: { driverId: driver.id, ...input, objectKey: `drivers/${driver.id}/${randomUUID()}`, expiresAt: new Date(Date.now() + 15 * 60_000) } }); const uploadUrl = config.documentStorageMode === 's3' && privateDocumentStorage.signedUploadUrl ? await privateDocumentStorage.signedUploadUrl(session.objectKey, session.contentType, session.expiresAt, session.sha256) : undefined; return ok(request, { uploadSessionId: session.id, objectKey: session.objectKey, expiresAt: session.expiresAt, uploadMode: config.documentStorageMode === 'local' ? 'LOCAL_DEV_BASE64' : 'PRIVATE_SIGNED_URL', uploadUrl, requiredHeaders: uploadUrl ? { 'Content-Type': session.contentType, 'x-amz-meta-sha256': session.sha256 } : undefined }, reply) })
+app.post('/api/driver/documents/upload-session', async (request, reply) => { const auth = await requireAuth(request); requireDocumentUploads(); const driver = await driverFrom(auth); if (config.documentScanMode === 'guardduty') await authorizeGuardDutyUpload(prisma, driver.id); const input = bodyOf(request, z.object({ documentType: z.enum(['AADHAAR', 'PAN', 'DRIVING_LICENCE', 'RC', 'INSURANCE', 'PERMIT', 'PROFILE_PHOTO']), contentType: z.enum(['image/jpeg', 'image/png', 'application/pdf']), sizeBytes: z.number().int().positive().max(10 * 1024 * 1024), sha256: z.string().regex(/^[a-f0-9]{64}$/i) })); const session = await prisma.documentUploadSession.create({ data: { driverId: driver.id, ...input, objectKey: `drivers/${driver.id}/${randomUUID()}`, expiresAt: new Date(Date.now() + 15 * 60_000) } }); const uploadUrl = config.documentStorageMode === 's3' && privateDocumentStorage.signedUploadUrl ? await privateDocumentStorage.signedUploadUrl(session.objectKey, session.contentType, session.expiresAt, session.sha256) : undefined; return ok(request, { uploadSessionId: session.id, objectKey: session.objectKey, expiresAt: session.expiresAt, uploadMode: config.documentStorageMode === 'local' ? 'LOCAL_DEV_BASE64' : 'PRIVATE_SIGNED_URL', uploadUrl, requiredHeaders: uploadUrl ? { 'Content-Type': session.contentType, 'x-amz-meta-sha256': session.sha256 } : undefined }, reply) })
 app.post('/api/driver/documents/:sessionId/complete', async (request, reply) => {
   const auth = await requireAuth(request); requireDocumentUploads(); const driver = await driverFrom(auth); const { sessionId } = request.params as { sessionId: string }
   const session = await prisma.documentUploadSession.findFirst({ where: { id: sessionId, driverId: driver.id, status: 'ISSUED', expiresAt: { gt: new Date() } } }); if (!session) throw notFound('Upload session not found or expired')
   const input = bodyOf(request, z.object({ contentBase64: z.string().max(14 * 1024 * 1024).optional(), maskedDocumentNumber: z.string().max(40).optional(), expiresAt: z.coerce.date().optional() }))
+  if (config.documentScanMode === 'guardduty') {
+    const document = await completeGuardDutyDocument(prisma, privateDocumentStorage, session, input, request.id)
+    return ok(request, { id: document.id, documentType: document.documentType, status: document.status, scanStatus: document.scanStatus, uploadedAt: document.submittedAt }, reply)
+  }
   if (config.nodeEnv === 'production' && config.documentScanMode !== 'remote') throw new ApiError('DOCUMENT_SCAN_NOT_CONFIGURED', 'Document malware scanning is not configured', 503)
   let uploadedContent: Buffer | undefined
   if (config.documentStorageMode === 'local') {
@@ -2260,11 +2265,11 @@ app.get('/api/admin/otp/provider-health', async (request, reply) => {
 })
 app.get('/api/admin/drivers/:driverId/documents/:documentId/access', async (request, reply) => {
   const auth = await requireRoles(request, ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS']); const { driverId, documentId } = request.params as { driverId: string; documentId: string }
-  const document = await prisma.kycDocument.findFirst({ where: { id: documentId, driverId }, select: { id: true, storageKey: true, status: true, documentType: true, scanStatus: true } })
+  const document = await prisma.kycDocument.findFirst({ where: { id: documentId, driverId }, select: { id: true, storageKey: true, status: true, documentType: true, scanStatus: true, scanProvider: true, storageBucket: true, storageVersionId: true, formatValidated: true } })
   if (!document) throw notFound('KYC document not found')
-  if (document.scanStatus !== 'CLEAN') throw new ApiError('DOCUMENT_NOT_SCANNED', 'Only malware-scanned documents can be opened', 409)
+  await assertDocumentReviewable(document, privateDocumentStorage)
   const expiresAt = new Date(Date.now() + config.documentStorageReadTtlSeconds * 1000)
-  const url = await privateDocumentStorage.signedReadUrl(document.storageKey, expiresAt)
+  const url = await privateDocumentStorage.signedReadUrl(document.storageKey, expiresAt, document.storageVersionId ?? undefined)
   await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'KYC_DOCUMENT_ACCESSED', entityType: 'KycDocument', entityId: document.id, after: { documentType: document.documentType, status: document.status, expiresAt }, requestId: request.id } })
   return ok(request, { documentId: document.id, url, expiresAt }, reply)
 })
@@ -2275,7 +2280,7 @@ app.post('/api/admin/drivers/:driverId/kyc/:documentId/decision', async (request
   // Operations checks personal documents; a vehicle is only ever approved by an administrator.
   if (document.documentType === 'RC' && !['ADMIN', 'SUPER_ADMIN'].includes(auth.role)) throw forbidden('Only an administrator can decide a registration certificate')
   if (input.status === 'REJECTED' && !input.rejectionReason) throw new ApiError('REJECTION_REASON_REQUIRED', 'A rejection reason is required', 422)
-  if (input.status === 'VERIFIED' && document.scanStatus !== 'CLEAN') throw new ApiError('DOCUMENT_NOT_SCANNED', 'Only malware-scanned documents can be verified', 409)
+  if (input.status === 'VERIFIED') await assertDocumentReviewable(document, privateDocumentStorage)
   if (input.status === 'VERIFIED' && expired(document)) throw new ApiError('DOCUMENT_EXPIRED', 'This document has expired', 409)
   const updated = await prisma.$transaction(async tx => {
     await lockDriver(tx, driverId)

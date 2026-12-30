@@ -1,0 +1,32 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RejectInsecureTransport",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:*",
+      "Resource": ["arn:aws:s3:::REPLACE_PRIVATE_BUCKET", "arn:aws:s3:::REPLACE_PRIVATE_BUCKET/*"],
+      "Condition": { "Bool": { "aws:SecureTransport": "false" } }
+    },
+    {
+      "Sid": "RejectUncleanDownloadsExceptIsolatedScanners",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+      "Resource": "arn:aws:s3:::REPLACE_PRIVATE_BUCKET/*",
+      "Condition": {
+        "StringNotEquals": { "s3:ExistingObjectTag/GuardDutyMalwareScanStatus": "NO_THREATS_FOUND" },
+        "ArnNotEquals": { "aws:PrincipalArn": ["arn:aws:iam::REPLACE_ACCOUNT_ID:role/REPLACE_GUARDDUTY_ROLE", "arn:aws:iam::REPLACE_ACCOUNT_ID:role/REPLACE_QUARANTINE_VALIDATOR_ROLE"] }
+      }
+    },
+    {
+      "Sid": "OnlyGuardDutyMayChangeScanTags",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": ["s3:PutObjectTagging", "s3:DeleteObjectTagging", "s3:PutObjectVersionTagging", "s3:DeleteObjectVersionTagging"],
+      "Resource": "arn:aws:s3:::REPLACE_PRIVATE_BUCKET/*",
+      "Condition": { "ArnNotEquals": { "aws:PrincipalArn": "arn:aws:iam::REPLACE_ACCOUNT_ID:role/REPLACE_GUARDDUTY_ROLE" } }
+    }
+  ]
+}

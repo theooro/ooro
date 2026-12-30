@@ -99,3 +99,8 @@ quarantine is an additive Room migration in `data/DriverDatabase.kt`.
 Finance reconciliation inventories: `apps/api/scripts/preflight-money-workflow.sql` and
 `preflight-cancelled-earnings.sql`; immutable reaccrual and cancellation boundary regressions
 live beside their domain modules.
+
+Versioned private KYC quarantine: `apps/api/src/domain/document-guardduty.ts`,
+`document-format.ts`, `document-storage.ts`, and `apps/api/src/document-scan-worker.ts`.
+The optional GuardDuty worker polls exact S3 versions; configuration and IAM acceptance
+are documented in Architecture. Bucket policy example: `ops/private-documents/`.
