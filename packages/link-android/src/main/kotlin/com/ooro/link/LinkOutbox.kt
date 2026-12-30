@@ -8,7 +8,7 @@ import java.util.Base64
 import java.util.UUID
 
 /** Durable origin queue. BLE transport is deliberately unregistered until physical acceptance passes. */
-class LinkOutbox(context: Context, private val producerKeyId: String) {
+class LinkOutbox(context: Context, internal val producerKeyId: String) {
     private val prefs = context.applicationContext.getSharedPreferences("ooro_link_outbox_v1", Context.MODE_PRIVATE)
 
     enum class State { PENDING, ACCEPTED, QUARANTINED }

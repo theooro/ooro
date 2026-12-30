@@ -89,4 +89,6 @@ export function onPhoneClock(serverMs: number, phoneNow: unknown, now = Date.now
  */
 export async function lockDriver(tx: Prisma.TransactionClient, driverId: string) {
   await tx.$executeRaw`UPDATE "Driver" SET "id" = "id" WHERE "id" = ${driverId}::uuid`
+  // Share the advisory lock used by compensation with mobility events and payout checks.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${driverId}))`
 }

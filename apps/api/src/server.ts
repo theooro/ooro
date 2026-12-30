@@ -1835,7 +1835,7 @@ function processMobilityEvent(driver: any, event: z.infer<typeof eventSchema>, r
   // One transaction, one event at a time per driver: the ride, its session and its earning change together,
   // so a repeat, a race or a restart can neither earn twice nor record an event that changed nothing.
   return prisma.$transaction(async (db) => {
-    await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${driver.id}))`
+    await lockDriver(db, driver.id)
     return applyMobilityEvent(db, driver, event, requestId)
   }, { maxWait: 10_000, timeout: 15_000 })
 }

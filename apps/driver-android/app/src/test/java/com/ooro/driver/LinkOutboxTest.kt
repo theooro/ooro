@@ -5,6 +5,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.ooro.link.LinkOutbox
 import com.ooro.link.LinkReceiptVerifier
 import com.ooro.link.LinkSyncCoordinator
+import com.ooro.link.LinkBleFrames
+import com.ooro.link.LinkPeerBinding
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
@@ -14,6 +16,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
+import java.security.KeyPair
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
@@ -31,6 +34,23 @@ class LinkOutboxTest {
     @Before fun reset() { context.getSharedPreferences("ooro_link_outbox_v1", Context.MODE_PRIVATE).edit().clear().commit() }
     private fun b64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
     private fun b64(value: JSONObject) = b64(value.toString().toByteArray())
+    private fun signedPeerMessage(pair: KeyPair, grantId: String, expiresAt: Long = now + 60_000): String {
+        val header = b64(JSONObject().put("alg", "ES256").put("typ", "ooro-link-msg+jws").put("kid", "peer-key"))
+        val body = b64(JSONObject().put("v", 1).put("eid", UUID.randomUUID().toString()).put("typ", "PULSE_BATCH").put("obs", now)
+            .put("exp", expiresAt).put("seq", 1).put("boot", UUID.randomUUID().toString())
+            .put("gid", grantId).put("sealed", "a.b.c.d.e"))
+        val input = "$header.$body"
+        val der = Signature.getInstance("SHA256withECDSA").run { initSign(pair.private); update(input.toByteArray()); sign() }
+        var pos = 2
+        fun integer(): ByteArray {
+            check(der[pos++].toInt() == 2)
+            val length = der[pos++].toInt() and 255
+            val value = der.copyOfRange(pos, pos + length); pos += length
+            val clean = if (value.size > 32) value.copyOfRange(value.size - 32, value.size) else value
+            return ByteArray(32).also { clean.copyInto(it, 32 - clean.size) }
+        }
+        return "$input.${b64(integer() + integer())}"
+    }
     private fun message(id: String = UUID.randomUUID().toString(), padding: String = ""): String {
         val header = b64(JSONObject().put("alg", "ES256").put("typ", "ooro-link-msg+jws").put("kid", "source-key"))
         val body = b64(JSONObject().put("v", 1).put("eid", id).put("typ", "PULSE_BATCH").put("obs", now)
@@ -111,6 +131,42 @@ class LinkOutboxTest {
         assertEquals(1, result.rejected)
         assertEquals(0, result.pending)
         assertEquals(LinkOutbox.State.QUARANTINED, outbox.history().single().state)
+    }
+
+    @Test fun relayReceiverRequiresPeerScopedInboxAndStoresOnlyVerifiedPeerEnvelope() {
+        val pair = keys(); val grantId = UUID.randomUUID().toString(); val epoch = UUID.randomUUID().toString()
+        val binding = LinkPeerBinding(grantId, epoch, "local-key", "peer-key", Base64.getEncoder().encodeToString(pair.public.encoded), now + 120_000, setOf("PULSE_BATCH"))
+        assertThrows(IllegalArgumentException::class.java) { LinkBleFrames.Receiver(binding, queue("local-key")) }
+
+        val inbox = queue("peer-key")
+        val receiver = LinkBleFrames.Receiver(binding, inbox)
+        val signed = signedPeerMessage(pair, grantId)
+        val frames = LinkBleFrames.split(signed, 64)
+        val results = frames.map { receiver.accept(it, now, clockTrusted = true) }
+
+        assertEquals(LinkBleFrames.Receiver.Result.STORED, results.last())
+        assertTrue(results.dropLast(1).all { it == LinkBleFrames.Receiver.Result.FRAME_PENDING })
+        assertEquals(1, inbox.pending(now).size)
+        val duplicate = LinkBleFrames.Receiver(binding, inbox)
+        assertEquals(LinkBleFrames.Receiver.Result.DUPLICATE, LinkBleFrames.split(signed, 512)
+            .single().let { duplicate.accept(it, now, clockTrusted = true) })
+    }
+
+    @Test fun relayReceiverRejectsOutOfOrderBadSignatureAndExpiredMessages() {
+        val pair = keys(); val grantId = UUID.randomUUID().toString(); val epoch = UUID.randomUUID().toString()
+        val binding = LinkPeerBinding(grantId, epoch, "local-key", "peer-key", Base64.getEncoder().encodeToString(pair.public.encoded), now + 120_000, setOf("PULSE_BATCH"))
+        val receiver = LinkBleFrames.Receiver(binding, queue("peer-key"))
+        val validFrames = LinkBleFrames.split(signedPeerMessage(pair, grantId), 64)
+        assertEquals(LinkBleFrames.Receiver.Result.REFUSED, receiver.accept(validFrames[1], now, clockTrusted = true))
+
+        val badParts = signedPeerMessage(pair, grantId).split('.')
+        val signature = Base64.getUrlDecoder().decode(badParts[2]).also { it[0] = (it[0].toInt() xor 1).toByte() }
+        val badMessage = "${badParts[0]}.${badParts[1]}.${b64(signature)}"
+        val badFrames = LinkBleFrames.split(badMessage, 512)
+        assertEquals(LinkBleFrames.Receiver.Result.REFUSED, receiver.accept(badFrames.single(), now, clockTrusted = true))
+
+        val expiredFrames = LinkBleFrames.split(signedPeerMessage(pair, grantId, expiresAt = now), 512)
+        assertEquals(LinkBleFrames.Receiver.Result.REFUSED, receiver.accept(expiredFrames.single(), now, clockTrusted = true))
     }
 
     @Test fun deduplicationAndQuotaNeverEvictEarlierEvents() {

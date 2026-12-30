@@ -7,6 +7,7 @@ import { scanCancelledEarnings } from './domain/earning-reconciliation.js'
 import { playTotals } from './domain/proof-totals.js'
 import { driverBalance, requestPayout } from './domain/payout-balance.js'
 import { movePayout } from './domain/money-workflow.js'
+import { lockDriver } from './domain/driver-consent.js'
 import { config } from './config.js'
 
 const enabled = process.env.OORO_COMMERCIAL_POLICY_TESTS === 'true' && /^postgresql:\/\/[^@]+@127\.0\.0\.1:56510\/ooro_test_continuation(?:\?|$)/.test(process.env.DATABASE_URL ?? '')
@@ -84,6 +85,42 @@ test('commercial policy: cancellation hold blocks a previously requested payout 
   )
   assert.equal((await prisma.payout.findUniqueOrThrow({ where: { id: payout.id } })).status, 'UNDER_REVIEW')
   assert.deepEqual(await prisma.earningEntry.findUniqueOrThrow({ where: { id: earning.id } }), earning)
+})
+
+test('commercial policy: concurrent cancellation serializes before payout processing', { skip: !enabled }, async () => {
+  const f = await fixture(), ride = await f.ride()
+  await prisma.earningEntry.create({ data: { driverId: f.driver.id, rideId: ride.id, type: 'RIDE_EARNING', amountMinor: config.payoutMinimumMinor, status: 'AVAILABLE' } })
+  const methodReviewer = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
+  const payoutReviewer = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
+  const processor = await prisma.user.create({ data: { role: 'FINANCE', accountStatus: 'ACTIVE' } })
+  const method = await prisma.payoutMethod.create({ data: { driverId: f.driver.id, type: 'UPI', verified: true, status: 'VERIFIED', reviewedBy: methodReviewer.id, maskedValue: 'synthetic', secretRef: 'fixture' } })
+  const payout = await prisma.$transaction(tx => requestPayout(tx, f.driver.id, { payoutMethodId: method.id, amountMinor: config.payoutMinimumMinor, idempotencyKey: randomUUID() }))
+  await prisma.$transaction(tx => movePayout(tx, payout.id, { to: 'UNDER_REVIEW' }, { userId: payoutReviewer.id, role: 'FINANCE' }))
+
+  let acquired!: () => void
+  const hasLock = new Promise<void>(resolve => { acquired = resolve })
+  let release!: () => void
+  const holdLock = new Promise<void>(resolve => { release = resolve })
+  const cancellation = prisma.$transaction(async tx => {
+    await lockDriver(tx, f.driver.id)
+    await tx.ride.update({ where: { id: ride.id }, data: { state: 'CANCELLED' } })
+    await tx.rideEvent.create({ data: { rideId: ride.id, eventId: randomUUID(), provider: 'OORO_NATIVE', eventType: 'RIDE_CANCELLED', occurredAt: f.end, confidence: 1 } })
+    acquired()
+    await holdLock
+  })
+  await hasLock
+  let processingFinished = false
+  const processing = prisma.$transaction(tx => movePayout(tx, payout.id, { to: 'PROCESSING' }, { userId: processor.id, role: 'FINANCE' }))
+    .finally(() => { processingFinished = true })
+  try {
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(processingFinished, false, 'payout transition must wait for the cancellation transaction lock')
+  } finally {
+    release()
+  }
+  await cancellation
+  await assert.rejects(processing, (error: unknown) => error instanceof Error && 'code' in error && error.code === 'PAYOUT_RECONCILIATION_HOLD')
+  assert.equal((await prisma.payout.findUniqueOrThrow({ where: { id: payout.id } })).status, 'UNDER_REVIEW')
 })
 
 test('commercial policy: unknown historical coverage blocks overlapping new ad compensation without modifying history', { skip: !enabled }, async () => {

@@ -25,6 +25,7 @@ object LinkBleFrames {
 
     /** One authenticated connection, one in-progress transfer. Origin retains data through any reset. */
     class Receiver(private val binding: LinkPeerBinding, private val peerOutbox: LinkOutbox) {
+        init { require(peerOutbox.producerKeyId == binding.peerKeyId) { "Relay inbox must be scoped to the authorized producer" } }
         enum class Result { FRAME_PENDING, STORED, DUPLICATE, FULL, REFUSED }
         private val verifier = LinkJwsVerifier(binding.peerSpki, binding.peerKeyId)
         private var transfer: Int? = null
@@ -69,7 +70,7 @@ object LinkBleFrames {
                 require(envelope.getString("sealed").split('.').size == 5)
             }.isSuccess
             if (!valid) return Result.REFUSED
-            return when (peerOutbox.enqueue(message)) {
+            return when (runCatching { peerOutbox.enqueue(message) }.getOrDefault(LinkOutbox.EnqueueResult.CONFLICT)) {
                 LinkOutbox.EnqueueResult.STORED -> Result.STORED
                 LinkOutbox.EnqueueResult.DUPLICATE -> Result.DUPLICATE
                 LinkOutbox.EnqueueResult.FULL -> Result.FULL
