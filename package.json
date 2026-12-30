@@ -8,6 +8,7 @@
     "build": "pnpm --filter @ooro/api build && NEXT_PRIVATE_BUILD_WORKER=1 next build",
     "start": "next start",
     "test": "pnpm --filter @ooro/api test",
+    "test:developer-db": "python3 -m unittest discover -s scripts/developer-db -p '*_test.py' -v",
     "test:e2e": "playwright test",
     "preview:workspace": "node scripts/workspace-preview.mjs",
     "test:workspaces": "playwright test --config playwright.workspaces.config.ts",

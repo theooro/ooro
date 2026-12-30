@@ -77,6 +77,7 @@ Team means engineering area, not a named person.
 | Deployment config | `Dockerfile.api`, `Dockerfile.web`, `apps/deviceos-api/Dockerfile`, `nixpacks.toml` | Container builds | — | Coolify | Infra |
 | CI/CD | `.github/workflows` | Pull request checks and availability probe | — | — | Infra, QA |
 | Environment variables | `.env.example`, `apps/api/.env.example` | Names and placeholders | `apps/api/src/startup-config.test.ts` | — | Infra |
+| Individual developer database | `scripts/developer-db` | Synthetic PostgreSQL provisioning, permission audit, rotation/revocation; SSH policy example and read-only staging audit | `scripts/developer-db/manage_test.py` (`pnpm test:developer-db`) | Docker, psql, API migrations | Infra |
 
 ## Kinds of files
 
@@ -107,3 +108,10 @@ Versioned private KYC quarantine: `apps/api/src/domain/document-guardduty.ts`,
 `document-format.ts`, `document-storage.ts`, and `apps/api/src/document-scan-worker.ts`.
 The optional GuardDuty worker polls exact S3 versions; configuration and IAM acceptance
 are documented in Architecture. Bucket policy example: `ops/private-documents/`.
+
+H616 bench provisioning lives in `scripts/board/h616-provision.py` (audit by default,
+`--apply` for allowlisted user-0 changes). Pass `--serial` and a fresh ignored
+`--output` directory. It records original package/settings/Home states and writes
+`restore.sh`; run that file with `sh` to restore. `h616-monitor.py` collects read-only
+health samples; collection alone does not verify playback. Neither tool clears OORO
+data, provisions Device Owner, alters firmware, or contacts production services.

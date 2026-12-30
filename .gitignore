@@ -51,6 +51,8 @@ Desktop.ini
 .vscode/
 *.swp
 *.swo
+__pycache__/
+*.py[cod]
 *~
 .vercel/
 

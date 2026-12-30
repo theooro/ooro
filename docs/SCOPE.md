@@ -77,6 +77,7 @@ Brand direction: deep black and titanium neutrals with neon yellow as a sparing 
 
 ## 13. Infrastructure and security — PARTIALLY IMPLEMENTED
 - **Core:** CI, container builds, health checks, role enforcement, private storage.
+- **Developer access:** isolated local PostgreSQL for the developer with synthetic UI fixtures, explicit read/write allowlist, actual-account permission tests, rotation and revocation. Staging read-only grants, approved remote tunnel/private network, live production denial verification and secure credential delivery remain pending approved infrastructure and identity details; see Architecture.
 - **Limitations:** live Coolify, Cloudflare, backup restore and alerting are unverified. The development dependency audit reports moderate advisories; production dependencies audit clean at the last run.
 - **Remaining:** verify staging end to end before any production release.
 
