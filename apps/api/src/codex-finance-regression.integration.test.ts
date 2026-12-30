@@ -47,14 +47,19 @@ test('independent: cancelled historical ride cannot accrue even if old state say
 
 test('independent: native cancellation closes active candidate and a later completion cannot pay it', { skip: !enabled }, async () => {
   const f = await fixture(), ride = await f.ride(new Date(), 'ACTIVE_VERIFIED')
-  const candidate = await prisma.rideCandidate.create({ data: { driverId: f.driver.id, provider: 'OORO_NATIVE', source: 'SYNTHETIC', state: 'CONVERTED', lastEventAt: new Date() } })
-  await prisma.ride.update({ where: { id: ride.id }, data: { candidateId: candidate.id, completedAt: null } })
+  const vehicle = await prisma.vehicle.create({ data: { driverId: f.driver.id, type: 'AUTO', registrationNumber: `FIN-${randomUUID()}`, manufacturer: 'Synthetic', model: 'Test', status: 'ACTIVE' } })
+  const access = await prisma.driverAccess.create({ data: { driverId: f.driver.id, vehicleId: vehicle.id, displayId: f.display.id } })
+  const shift = await prisma.driverShift.create({ data: { accessId: access.id, driverId: f.driver.id, vehicleId: vehicle.id, displayId: f.display.id, startedAt: new Date(Date.now() - 60_000) } })
+  const duty = await prisma.dutySession.create({ data: { driverId: f.driver.id, status: 'ACTIVE', startedAt: new Date(Date.now() - 60_000) } })
+  const candidate = await prisma.rideCandidate.create({ data: { driverId: f.driver.id, vehicleId: vehicle.id, displayId: f.display.id, provider: 'OORO_NATIVE', source: 'SYNTHETIC', state: 'CONVERTED', lastEventAt: new Date() } })
+  await prisma.ride.update({ where: { id: ride.id }, data: { candidateId: candidate.id, vehicleId: vehicle.id, shiftId: shift.id, completedAt: null } })
   const purpose = 'DATA_PROCESSING'
   await prisma.driverConsentEvent.create({ data: { driverId: f.driver.id, purpose, action: 'GRANTED', version: CONSENT_DOCUMENTS[purpose].version, locale: 'en', contentHash: consentHash(purpose, 'en'), source: 'DRIVER_APP' } })
   const bearer = (await issueTokens(f.user.id, 'DRIVER', f.driver.id)).accessToken
   for (const eventType of ['RIDE_CANCELLED', 'RIDE_CANCELLED', 'RIDE_COMPLETED']) {
-    const reply = await app.inject({ method: 'POST', url: '/api/mobility/events', headers: { authorization: `Bearer ${bearer}` }, payload: { events: [{ eventId: randomUUID(), provider: 'OORO_NATIVE', eventType }] } })
+    const reply = await app.inject({ method: 'POST', url: '/api/mobility/events', headers: { authorization: `Bearer ${bearer}`, 'x-ooro-event-ownership': 'snapshot-v1' }, payload: { events: [{ eventId: randomUUID(), provider: 'OORO_NATIVE', eventType, dutySessionId: duty.id, assignmentEpoch: shift.id }] } })
     assert.equal(reply.statusCode, 200, reply.body)
+    assert.equal(reply.json().data[0].rejected, undefined, reply.body)
   }
   await run(ride.id)
   const closed = await prisma.ride.findUniqueOrThrow({ where: { id: ride.id } })
@@ -67,7 +72,8 @@ test('independent: contradictory one-second proof cannot earn a full minute', { 
   const f = await fixture(), ride = await f.ride(), proofId = randomUUID()
   const startedAt = new Date(+ride.completedAt! - 120_000)
   const response = await app.inject({ method: 'POST', url: '/api/device/proof-of-play', headers: { authorization: `Bearer ${f.token}` }, payload: { events: [{ eventId: proofId, rideId: ride.id, campaignId: f.campaign.id, creativeId: f.creative.id, startedAt: startedAt.toISOString(), endedAt: new Date(+startedAt + 1000).toISOString(), expectedDuration: 60, actualDuration: 60, playbackCompleted: true, timingVerified: true }] } })
-  assert.equal(response.statusCode, 200, response.body)
+  assert.equal(response.statusCode, 422, response.body)
+  assert.equal(response.json().error.code, 'PROOF_DURATION_INVALID')
   await run(ride.id)
   assert.equal((await f.earnings()).filter(e => e.type === 'AD_INCENTIVE').reduce((n, e) => n + e.amountMinor, 0n), 0n, 'one second of elapsed playback must not pay one minute')
 })
@@ -105,7 +111,7 @@ test('independent: rejected, incomplete, unverified-time and mismatched-creative
 
 test('independent: exact duplicate accrual and overlapping proofs earn one covered minute', { skip: !enabled }, async () => {
   const f = await fixture(), ride = await f.ride()
-  for (let index = 0; index < 20; index++) await prisma.proofOfPlay.create({ data: { proofId: randomUUID(), rideId: ride.id, displayId: f.display.id, campaignId: f.campaign.id, creativeId: f.creative.id, playbackStartedAt: ride.startedAt!, expectedDuration: 60, actualDuration: 60, playbackCompleted: true, timingVerified: true, status: 'VALID' } })
+  for (let index = 0; index < 20; index++) await prisma.proofOfPlay.create({ data: { proofId: randomUUID(), rideId: ride.id, displayId: f.display.id, campaignId: f.campaign.id, creativeId: f.creative.id, playbackStartedAt: ride.startedAt!, playbackEndedAt: new Date(+ride.startedAt! + 60_000), expectedDuration: 60, actualDuration: 60, playbackCompleted: true, timingVerified: true, status: 'VALID' } })
   await Promise.all(Array.from({ length: 6 }, () => run(ride.id)))
   const entries = await f.earnings()
   assert.equal(entries.filter(e => e.type === 'AD_INCENTIVE').length, 1)
@@ -115,7 +121,7 @@ test('independent: exact duplicate accrual and overlapping proofs earn one cover
 
 test('independent: same screen time attributed to overlapping rides cannot earn twice', { skip: !enabled }, async () => {
   const f = await fixture(), at = new Date(), rides = [await f.ride(at), await f.ride(at)]
-  for (const ride of rides) await prisma.proofOfPlay.create({ data: { proofId: randomUUID(), rideId: ride.id, displayId: f.display.id, campaignId: f.campaign.id, creativeId: f.creative.id, playbackStartedAt: ride.startedAt!, expectedDuration: 60, actualDuration: 60, playbackCompleted: true, timingVerified: true, status: 'VALID' } })
+  for (const ride of rides) await prisma.proofOfPlay.create({ data: { proofId: randomUUID(), rideId: ride.id, displayId: f.display.id, campaignId: f.campaign.id, creativeId: f.creative.id, playbackStartedAt: ride.startedAt!, playbackEndedAt: new Date(+ride.startedAt! + 60_000), expectedDuration: 60, actualDuration: 60, playbackCompleted: true, timingVerified: true, status: 'VALID' } })
   await Promise.all(rides.map(r => run(r.id)))
   assert.equal((await f.earnings()).filter(e => e.type === 'AD_INCENTIVE').reduce((sum, e) => sum + e.amountMinor, 0n), 100n)
 })
