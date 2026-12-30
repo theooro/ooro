@@ -9,6 +9,7 @@ import { prisma } from './prisma.js'
 import { runPublishJobs } from './domain/campaign-publish-job.js'
 import { sweepNotifications } from './domain/notifications.js'
 import { startPulseWorkers } from './pulse-routes.js'
+import { startDocumentScanWorker } from './document-scan-worker.js'
 
 // With several processes only one of them runs the timers below.
 const background = !cluster.isWorker || process.env.OORO_BACKGROUND_WORKERS === '1'
@@ -19,7 +20,7 @@ const address = await app.listen({ port: config.port, host: '0.0.0.0', backlog: 
 app.log.info(`OORO API listening at ${address}`)
 const proxyProblem = proxyConfigurationProblem(config)
 if (proxyProblem) app.log.error(proxyProblem)
-if (config.documentUploadsEnabled && config.documentScanMode !== 'remote' && !acceptsUnscanned()) app.log.error('MISCONFIGURED: uploads are refused. Set DOCUMENT_SCAN_MODE=remote, or NODE_ENV=development on a developer machine.')
+if (config.documentUploadsEnabled && !['remote', 'guardduty'].includes(config.documentScanMode) && !acceptsUnscanned()) app.log.error('MISCONFIGURED: uploads are refused. Configure the remote scanner or the accepted GuardDuty pilot, or use NODE_ENV=development on a developer machine.')
 // Logged rather than fatal, so a configuration slip cannot take the whole API down.
 void ownerConfigProblem(prisma)
   .then((problem) => { if (problem) app.log.error(problem) })
@@ -52,9 +53,11 @@ const notificationTimer = setInterval(() => {
 notificationTimer.unref()
 
 const stopPulse = startPulseWorkers(() => background, error => app.log.error({ err: error }, 'Pulse worker failed'))
+const stopDocumentScan = startDocumentScanWorker(() => background, () => app.log.error('Private document scan worker failed'))
 
 const shutdown = async () => {
   stopPulse()
+  stopDocumentScan()
   clearInterval(notificationTimer)
   clearInterval(publishTimer)
   clearInterval(partnerOutboxTimer)

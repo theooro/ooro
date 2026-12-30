@@ -103,6 +103,10 @@ export const config = {
   documentStorageReadTtlSeconds: Math.min(300, Math.max(30, Number(process.env.DOCUMENT_STORAGE_READ_TTL_SECONDS ?? 120))),
   documentUploadsEnabled: process.env.DOCUMENT_UPLOADS_ENABLED?.trim().toLowerCase() !== 'false',
   documentScanMode: process.env.DOCUMENT_SCAN_MODE?.trim().toLowerCase() ?? 'local-dev',
+  documentGuardDutyEnabled: process.env.DOCUMENT_GUARDDUTY_ENABLED === 'true',
+  documentStorageOwnerAccountId: process.env.DOCUMENT_STORAGE_OWNER_ACCOUNT_ID?.trim() ?? '',
+  documentReviewAccessKeyId: process.env.DOCUMENT_REVIEW_ACCESS_KEY_ID ?? '',
+  documentReviewSecretAccessKey: process.env.DOCUMENT_REVIEW_SECRET_ACCESS_KEY ?? '',
   documentScannerHost: process.env.DOCUMENT_SCANNER_HOST?.trim() ?? '',
   documentScannerPort: Number(process.env.DOCUMENT_SCANNER_PORT ?? 3310),
   documentScannerTimeoutMs: Math.min(30_000, Math.max(1_000, Number(process.env.DOCUMENT_SCANNER_TIMEOUT_MS ?? 10_000))),
@@ -147,8 +151,12 @@ if (config.nodeEnv === 'production') {
   if (config.documentStorageKey === 'development-only-document-key-change-me' || config.documentStorageKey.length < 32) throw new Error('DOCUMENT_STORAGE_KEY must be configured in production')
   if (!config.documentStorageBucket || !config.documentStorageAccessKeyId || !config.documentStorageSecretAccessKey) throw new Error('Private document S3 credentials must be configured in production')
   if (config.documentUploadsEnabled) {
-    if (!config.documentScannerHost.trim() || !Number.isInteger(config.documentScannerPort) || config.documentScannerPort < 1 || config.documentScannerPort > 65535) throw new Error('DOCUMENT_SCANNER_HOST and valid DOCUMENT_SCANNER_PORT required in production')
-    if (config.documentScanMode !== 'remote') throw new Error('DOCUMENT_SCAN_MODE must be remote in production')
+    if (config.documentScanMode === 'guardduty') {
+      if (!config.documentGuardDutyEnabled || !/^\d{12}$/.test(config.documentStorageOwnerAccountId) || config.documentStorageRegion !== 'ap-south-1' || config.documentStorageEndpoint || !config.documentReviewAccessKeyId || !config.documentReviewSecretAccessKey || config.documentReviewAccessKeyId === config.documentStorageAccessKeyId) throw new Error('GuardDuty uploads require the pilot flag, AWS owner account, Mumbai region, native AWS endpoint and separate review credentials')
+    } else {
+      if (!config.documentScannerHost.trim() || !Number.isInteger(config.documentScannerPort) || config.documentScannerPort < 1 || config.documentScannerPort > 65535) throw new Error('DOCUMENT_SCANNER_HOST and valid DOCUMENT_SCANNER_PORT required in production')
+      if (config.documentScanMode !== 'remote') throw new Error('DOCUMENT_SCAN_MODE must be remote in production')
+    }
   }
 }
 
