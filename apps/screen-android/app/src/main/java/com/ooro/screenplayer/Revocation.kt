@@ -47,7 +47,9 @@ internal suspend fun <T> revokeThenStage(
         val parsed = current?.let { runCatching { ManifestCodec.parse(it.json) }.getOrNull() }
         val fetched = incoming.authenticatedServerTime?.toEpochMilli()
         if (current == null || (fetched != null && fetched < (current.authorizationServerTimeUtcMillis ?: 0))) return@withTransaction null
-        parsed?.let { withoutRevoked(it, incoming) }?.let { db.manifestDao().put(current.copy(json = ManifestCodec.encode(it))) }
+        parsed?.let { withoutRevoked(it, incoming) }?.let {
+            db.manifestDao().put(current.copy(version = incoming.version, json = ManifestCodec.encode(it)))
+        }
         parsed
     }
     (shown ?: saved)?.let { withoutRevoked(it, incoming) }?.let(publish)
@@ -60,7 +62,10 @@ internal suspend fun <T> revokeThenStage(
  */
 internal suspend fun commitIfNewest(db: OoroDatabase, entity: ManifestEntity): Boolean = db.withTransaction {
     val current = db.manifestDao().active()?.takeIf { it.authorizationScreenId == entity.authorizationScreenId }
-    val newer = (current?.authorizationServerTimeUtcMillis ?: 0) > (entity.authorizationServerTimeUtcMillis ?: 0)
+    val newer = current != null && (
+        current.version > entity.version ||
+            (current.authorizationServerTimeUtcMillis ?: 0) > (entity.authorizationServerTimeUtcMillis ?: 0)
+        )
     if (!newer) db.manifestDao().put(entity)
     !newer
 }

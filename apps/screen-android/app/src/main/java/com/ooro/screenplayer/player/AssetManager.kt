@@ -173,7 +173,9 @@ internal fun downloadVerifiedAsset(
                         if (count < 0) break
                         total += count
                         if (total > maxBytes) { keepPartial = false; error("asset exceeds cache limit") }
-                        if (freeBytes() < reserveBytes) error("not enough free storage")
+                        // Check the space required by this whole chunk before writing it;
+                        // unknown-length responses cannot reserve their remaining size up front.
+                        if (freeBytes() - count < reserveBytes) error("not enough free storage")
                         output.write(buffer, 0, count)
                         // A trickling file must not hold back the next playlist; a resumable one continues later.
                         if (keepPartial && (System.nanoTime() - startedAt) / 1_000_000 > maxMillis) error("download deadline reached")
