@@ -2734,3 +2734,59 @@ model PulseTripSummary {
   flags            String[]     @default([])
   session          PulseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 }
+// Link records are separate from the financial ledger and never authorize paid delivery.
+model LinkProducerKey {
+  id String @id @db.Uuid
+  ownerType String
+  ownerId String @db.Uuid
+  deviceBinding String
+  publicSpki String
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  phoneGrants LinkGrant[] @relation("LinkPhoneKey")
+  screenGrants LinkGrant[] @relation("LinkScreenKey")
+  deliveries LinkDelivery[]
+  @@index([ownerType, ownerId, deviceBinding, revokedAt])
+}
+
+model LinkGrant {
+  id String @id @default(uuid()) @db.Uuid
+  shiftId String @db.Uuid
+  driverId String @db.Uuid
+  displayId String @db.Uuid
+  phoneKeyId String @db.Uuid
+  screenKeyId String @db.Uuid
+  expiresAt DateTime
+  revokedAt DateTime?
+  messageCount Int @default(0)
+  byteCount Int @default(0)
+  createdAt DateTime @default(now())
+  phoneKey LinkProducerKey @relation("LinkPhoneKey", fields: [phoneKeyId], references: [id])
+  screenKey LinkProducerKey @relation("LinkScreenKey", fields: [screenKeyId], references: [id])
+  deliveries LinkDelivery[]
+  @@index([driverId, expiresAt])
+  @@index([displayId, expiresAt])
+}
+
+model LinkDelivery {
+  id String @id @default(uuid()) @db.Uuid
+  producerKeyId String @db.Uuid
+  eventId String @db.Uuid
+  digest String
+  grantId String @db.Uuid
+  status String
+  code String?
+  receipt String?
+  result Json?
+  leaseUntil DateTime?
+  leaseToken String? @db.Uuid
+  bootId String @db.Uuid
+  sequence BigInt
+  receivedAt DateTime @default(now())
+  producerKey LinkProducerKey @relation(fields: [producerKeyId], references: [id])
+  grant LinkGrant @relation(fields: [grantId], references: [id])
+  @@unique([producerKeyId, eventId])
+  @@unique([producerKeyId, bootId, sequence])
+  @@index([receivedAt, id])
+  @@index([grantId, status])
+}

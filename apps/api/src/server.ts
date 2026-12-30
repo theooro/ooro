@@ -10,6 +10,7 @@ import {registerRadius, radiusManifest} from "./radius.js"
 import {registerAssignments, revokeDriverAccess} from "./assignments.js"
 import { registerSupportCases } from './support-cases.js'
 import { registerPulse } from './pulse-routes.js'
+import { registerLink } from './link-routes.js'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import Fastify, { type FastifyRequest } from 'fastify'
 import { deliverOtp } from './domain/otp-delivery.js'
@@ -2692,6 +2693,7 @@ registerRadius(app)
 registerIdentityChanges(app)
 registerDriverConsent(app)
 registerPulse(app)
+registerLink(app)
 
 app.setErrorHandler((error, request, reply) => {
   const prismaCode = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined
