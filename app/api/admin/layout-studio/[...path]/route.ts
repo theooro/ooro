@@ -7,7 +7,7 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
   const path = (await context.params).path.join('/')
   if (!allowed.test(path)) return NextResponse.json({ error: { message: 'Not found' } }, { status: 404 })
   try {
-    const response = await proxyAdminRequest(`/api/admin/layout-studio/${path}`, { method: request.method, headers: { 'content-type': 'application/json' }, ...(request.method === 'GET' ? {} : { body: await request.text() }) })
+    const response = await proxyAdminRequest(`/api/admin/layout-studio/${path}${new URL(request.url).search}`, { method: request.method, headers: { 'content-type': 'application/json' }, ...(request.method === 'GET' ? {} : { body: await request.text() }) })
     return new NextResponse(await response.text(), { status: response.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
   } catch (error) {
     return NextResponse.json({ requestId: randomUUID(), error: { message: error instanceof AdminAuthError ? (error.status === 403 ? 'Admin access denied' : error.status === 401 ? 'Admin session required or expired' : 'Layout Studio backend unavailable') : 'Layout Studio API is unavailable' } }, { status: error instanceof AdminAuthError ? error.status : 502 })

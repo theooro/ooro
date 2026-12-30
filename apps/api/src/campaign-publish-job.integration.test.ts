@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { prisma } from './prisma.js'
-import { cancelPublishJob, enqueuePublish, runPublishBatch, runPublishJobs } from './domain/campaign-publish-job.js'
+import { cancelPublishJob, enqueuePublish, runPublishBatch, runPublishJobs, refusedScreensCsv } from './domain/campaign-publish-job.js'
 import { applyCampaignScreens } from './domain/campaign-publish.js'
 
 const enabled = process.env.OORO_DELIVERY_TESTS === 'true' && /ooro_test/.test(process.env.DATABASE_URL ?? '')
@@ -35,6 +35,13 @@ test('publishing to every matching screen runs in batches, resumes, and never gr
     assert.deepEqual([done.status, done.processed, done.rejected], ['DONE', 2500, 1])
     assert.equal(await assigned(), 2499)
     assert.equal(await commands(), 2499, 'each screen is told once')
+
+    await prisma.display.update({ where: { id: ids[2599]! }, data: { name: '=HYPERLINK("x")' } })
+    let csv = ''
+    for await (const chunk of refusedScreensCsv(prisma, job.id, 1)) csv += chunk
+    const rows = csv.trim().split('\r\n')
+    assert.equal(rows.length, 2, 'a heading and the one refused screen')
+    assert.ok(rows[1]!.startsWith(`"'=HYPERLINK(""x"")","${ids[2599]}","MAINTENANCE",`), rows[1])
 
     const again = await enqueuePublish(prisma, { campaignId: campaign.id, search: `Job ${run}` })
     assert.equal(again.total, 1, 'only the screen added since is new')

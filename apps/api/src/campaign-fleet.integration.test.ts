@@ -33,7 +33,8 @@ test('a client sees only the booked vehicles of one campaign, with no location o
     const fleet = await campaignFleet(prisma, campaign.id, now)
     assert.deepEqual([fleet.booked, fleet.playing, fleet.offline, fleet.unavailable], [4, 1, 1, 1])
     assert.deepEqual(fleet.screens.map(item => [item.vehicle, item.state, item.validPlays]), [[`A-${suffix}`, 'PLAYING', 2], [`B-${suffix}`, 'ONLINE', 0], [`C-${suffix}`, 'OFFLINE', 0], [`D-${suffix}`, 'UNAVAILABLE', 0]])
-    assert.doesNotMatch(JSON.stringify(fleet), /Secret|12\.34|77\.76|latitude|phone|deviceId/i)
+    // Timestamps are removed first: the seconds of one can read like the latitude ("...:12.345Z").
+    assert.doesNotMatch(JSON.stringify(fleet).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, ''), /Secret|12\.34|77\.76|latitude|phone|deviceId/i)
     assert.equal(JSON.stringify(fleet).includes(elsewhere.id.slice(0, 8)), false)
   } finally {
     await prisma.proofOfPlay.deleteMany({ where: { displayId: { in: screens.map(item => item.id) } } })

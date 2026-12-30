@@ -516,6 +516,7 @@ model Campaign {
   @@index([agencyOrganizationId, agencyClientId, updatedAt])
   @@index([ownerEmail, status])
   publishJobs CampaignPublishJob[]
+  notifications Notification[]
 }
 
 model DisplayZoneConfig {
@@ -753,6 +754,7 @@ model DisplayCampaignAssignment {
 
   @@unique([displayId, campaignId])
   @@index([displayId, active])
+  @@index([campaignId, active])
 }
 
 model DisplaySponsorSlotAuthorization {
@@ -1232,6 +1234,7 @@ model ProofOfPlay {
   @@index([rideId, status])
   @@index([campaignId, playbackStartedAt])
   @@index([displayId, playbackStartedAt])
+  @@index([displayId, campaignId, status, playbackStartedAt])
   @@index([playbackStartedAt])
 }
 
@@ -1733,6 +1736,7 @@ model Organization {
   verifiedBy           String?
   createdAt            DateTime                      @default(now())
   updatedAt            DateTime                      @updatedAt
+  accountManagerId     String?                       @db.Uuid
   members              OrganizationMember[]
   verificationRequests VerificationRequest[]
   pricingOverrides     OrganizationPricingOverride[]
@@ -2326,4 +2330,38 @@ model CampaignPublishTarget {
 
   @@id([jobId, displayId])
   @@index([jobId, state])
+}
+
+// Alerts derived from current state. dedupeKey keeps one per event, or one open one per condition.
+model Notification {
+  id             String             @id @default(uuid()) @db.Uuid
+  audience       String // STAFF or CLIENT
+  type           String
+  severity       String             @default("INFO")
+  title          String
+  body           String
+  campaignId     String?            @db.Uuid
+  accountId      String?            @db.Uuid
+  organizationId String?            @db.Uuid
+  dedupeKey      String             @unique
+  createdAt      DateTime           @default(now())
+  resolvedAt     DateTime?
+  campaign       Campaign?          @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  reads          NotificationRead[]
+
+  @@index([audience, createdAt])
+  @@index([campaignId, createdAt])
+  @@index([accountId, createdAt])
+  @@index([organizationId, createdAt])
+  @@index([type, resolvedAt])
+}
+
+model NotificationRead {
+  notificationId String       @db.Uuid
+  readerId       String       @db.Uuid
+  readAt         DateTime     @default(now())
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@id([notificationId, readerId])
+  @@index([readerId])
 }
