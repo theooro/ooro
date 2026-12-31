@@ -1,0 +1,119 @@
+package com.ooro.driver.duty
+
+import android.content.Context
+import android.location.Location
+import com.ooro.driver.network.DriverApi
+import com.ooro.link.LinkDriverLocation
+import com.ooro.link.LinkDriverLocationCodec
+import com.ooro.link.LinkOutbox
+import com.ooro.link.LinkPeerAuthorization
+import com.ooro.link.LinkReceiptVerifier
+import com.ooro.link.LinkSigningIdentity
+import java.time.Instant
+import java.util.UUID
+
+/** Creates durable origin messages and uses authenticated HTTPS until the BLE handshake is accepted. */
+internal class DriverLinkLocationPublisher(
+    context: Context,
+    private val api: DriverApi,
+    private val installationId: String,
+    private val driverId: String,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private val app = context.applicationContext
+    private val counters = app.getSharedPreferences("ooro_link_source_v1", Context.MODE_PRIVATE)
+    private var identity: LinkSigningIdentity? = null
+    private var binding: com.ooro.link.LinkPeerBinding? = null
+    private var backendKey: LinkDriverLocationCodec.BackendSealingKey? = null
+    private var receipts: LinkReceiptVerifier? = null
+    private var outbox: LinkOutbox? = null
+    private var nextGrantCheckAt = 0L
+    private var nextFlushAt = 0L
+
+    suspend fun start() {
+        val key = LinkSigningIdentity.getOrCreate(app)
+        val config = api.linkConfiguration(installationId)
+        val signing = config.getJSONObject("signing")
+        val sealing = config.getJSONObject("sealing")
+        val signer = LinkPeerAuthorization(signing.getString("spki"), signing.getString("kid"), key.keyId, key.publicSpki)
+        api.enrollLinkIdentity(installationId, key.keyId, key.publicSpki, key.enrollmentProof(installationId))
+        identity = key
+        outbox = LinkOutbox(app, key.keyId)
+        receipts = LinkReceiptVerifier(signing.getString("spki"), signing.getString("kid"))
+        backendKey = LinkDriverLocationCodec.BackendSealingKey(sealing.getString("kid"), sealing.getString("spki"))
+        refreshGrant(signer)
+        flush(force = true)
+    }
+
+    suspend fun publish(fix: Location, observedAt: Instant) {
+        val key = identity ?: return
+        val grant = binding ?: return
+        if (now() >= grant.expiresAt || now() >= nextGrantCheckAt) {
+            val config = api.linkConfiguration(installationId).getJSONObject("signing")
+            val signer = LinkPeerAuthorization(config.getString("spki"), config.getString("kid"), key.keyId, key.publicSpki)
+            refreshGrant(signer)
+        }
+        val current = binding ?: return
+        if (current.localKeyId != key.keyId || current.driverId != driverId || current.assignmentEpoch.isBlank()) return
+        if (fix.isFromMockProvider || !fix.latitude.isFinite() || !fix.longitude.isFinite() ||
+            fix.latitude !in -90.0..90.0 || fix.longitude !in -180.0..180.0 ||
+            !fix.hasAccuracy() || !fix.accuracy.isFinite() || fix.accuracy < 0f) return
+        val sequence = nextSequence()
+        val location = LinkDriverLocation(
+            eventId = UUID.randomUUID().toString(), driverId = driverId, installationId = installationId,
+            screenId = current.screenId ?: return, shiftId = current.assignmentEpoch,
+            assignmentEpoch = current.assignmentEpoch, observedAtMillis = observedAt.toEpochMilli(),
+            latitude = fix.latitude, longitude = fix.longitude, accuracyMeters = fix.accuracy.toDouble(),
+            speedMetersPerSecond = if (fix.hasSpeed() && fix.speed.isFinite() && fix.speed >= 0f) fix.speed.toDouble() else null,
+            bearingDegrees = if (fix.hasBearing() && fix.bearing.isFinite() && fix.bearing >= 0f && fix.bearing < 360f) fix.bearing.toDouble() else null,
+            source = LinkDriverLocation.Source.FUSED_HIGH_ACCURACY, sourceSequence = sequence,
+        )
+        val encoded = LinkDriverLocationCodec.encode(key, current, backendKey ?: return, bootId(), location, now())
+        val queue = outbox ?: return
+        check(queue.enqueue(encoded) in setOf(LinkOutbox.EnqueueResult.STORED, LinkOutbox.EnqueueResult.DUPLICATE)) {
+            "Link durable queue is full or event identity conflicted"
+        }
+        if (now() >= nextFlushAt) flush()
+    }
+
+    private suspend fun refreshGrant(signer: LinkPeerAuthorization) {
+        val response = api.currentLinkGrant(installationId, identity?.keyId ?: return)
+        val token = response.getString("grant")
+        val epoch = response.getString("assignmentEpoch")
+        val verified = signer.bootstrapForOrigin(token, epoch, now(), clockTrusted = true)
+            ?: throw IllegalStateException("The current Link grant could not be verified")
+        require(verified.driverId == driverId && verified.localKeyId == identity?.keyId)
+        binding = verified
+        nextGrantCheckAt = minOf(verified.expiresAt - 60_000L, now() + GRANT_REFRESH_MILLIS)
+    }
+
+    private suspend fun flush(force: Boolean = false) {
+        val queue = outbox ?: return
+        val verifier = receipts ?: return
+        if (!force && now() < nextFlushAt) return
+        nextFlushAt = now() + FLUSH_INTERVAL_MILLIS
+        val pending = queue.pending(now(), 20)
+        if (pending.isEmpty()) return
+        val returned = runCatching { api.deliverLinkMessages(installationId, pending.map { it.message }) }.getOrNull() ?: return
+        returned.take(pending.size).forEachIndexed { index, receipt -> if (receipt != null) queue.acknowledge(receipt, verifier) }
+    }
+
+    private fun bootId(): String = synchronized(counters) {
+        counters.getString("boot", null) ?: UUID.randomUUID().toString().also {
+            check(counters.edit().putString("boot", it).commit()) { "Link boot identity could not be stored" }
+        }
+    }
+
+    private fun nextSequence(): Long = synchronized(counters) {
+        val previous = counters.getLong("sequence", 0)
+        check(previous < Long.MAX_VALUE) { "Link source sequence exhausted" }
+        val next = previous + 1
+        check(counters.edit().putLong("sequence", next).commit()) { "Link source sequence could not be stored" }
+        next
+    }
+
+    companion object {
+        private const val GRANT_REFRESH_MILLIS = 30_000L
+        private const val FLUSH_INTERVAL_MILLIS = 5_000L
+    }
+}

@@ -72,6 +72,8 @@ internal fun classifyNetworkFailure(error: Throwable): DeviceFailureKind {
 }
 
 interface DeviceApi {
+    suspend fun linkConfiguration(credentials: DeviceCredentials): JSONObject = throw UnsupportedOperationException("Link unavailable")
+    suspend fun enrollLinkIdentity(credentials: DeviceCredentials, keyId: String, publicSpki: String, proof: String) { throw UnsupportedOperationException("Link unavailable") }
     suspend fun linkedPhoneLocation(credentials: DeviceCredentials): LinkLocationResult = LinkLocationResult(null, "UNSUPPORTED")
     suspend fun pulseContext(credentials: DeviceCredentials): JSONObject = throw UnsupportedOperationException("Pulse unavailable")
     suspend fun uploadPulse(credentials: DeviceCredentials, payload: String): JSONObject = throw UnsupportedOperationException("Pulse unavailable")
@@ -121,6 +123,16 @@ class HttpDeviceApi(private val baseUrl: String) : DeviceApi {
     }
     override suspend fun pulseContext(credentials: DeviceCredentials) = JSONObject(request("/api/device/pulse/context", "GET", credentials.token)).getJSONObject("data")
     override suspend fun uploadPulse(credentials: DeviceCredentials, payload: String) = JSONObject(request("/api/device/pulse/batches", "POST", credentials.token, payload)).getJSONObject("data")
+    override suspend fun linkConfiguration(credentials: DeviceCredentials): JSONObject {
+        if (!BuildConfig.LINK_ENABLED) throw DeviceApiException(DeviceFailureKind.NETWORK_UNAVAILABLE, endpoint = "/api/device/link/config")
+        return JSONObject(request("/api/device/link/config", "GET", credentials.token)).getJSONObject("data")
+    }
+    override suspend fun enrollLinkIdentity(credentials: DeviceCredentials, keyId: String, publicSpki: String, proof: String) {
+        if (!BuildConfig.LINK_ENABLED) return
+        require(keyId.length == 36 && publicSpki.length in 32..1024 && proof.length in 1..4096)
+        request("/api/device/link/keys", "POST", credentials.token,
+            JSONObject().put("keyId", keyId).put("publicSpki", publicSpki).put("proof", proof).toString())
+    }
     override suspend fun linkedPhoneLocation(credentials: DeviceCredentials): LinkLocationResult {
         if (!BuildConfig.LINK_ENABLED) return LinkLocationResult(null, "FEATURE_DISABLED")
         val data = JSONObject(request("/api/device/link/location", "GET", credentials.token)).getJSONObject("data")

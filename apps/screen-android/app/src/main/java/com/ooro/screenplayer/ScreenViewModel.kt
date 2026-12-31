@@ -238,6 +238,25 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 delay(if (result.isSuccess) 5_000L else 15_000L)
             }
         }
+        // Enroll the screen's hardware-backed Link identity after authenticated pairing.
+        // BLE remains unavailable until a server grant and peer challenge are validated.
+        viewModelScope.launch {
+            cachedStartupReady.await()
+            var enrolledKeyId: String? = null
+            while (true) {
+                val credentials = store.credentials()
+                if (BuildConfig.LINK_ENABLED && credentials != null && hasValidatedInternet() && enrolledKeyId == null) {
+                    runCatching {
+                        val identity = com.ooro.link.LinkSigningIdentity.getOrCreate(context)
+                        api.linkConfiguration(credentials)
+                        api.enrollLinkIdentity(credentials, identity.keyId, identity.publicSpki,
+                            identity.enrollmentProof(credentials.deviceId))
+                        enrolledKeyId = identity.keyId
+                    }.onFailure { Log.w("OoroLink", "Screen Link enrollment will retry after HTTPS recovery") }
+                }
+                delay(if (enrolledKeyId == null) 15_000L else 60_000L)
+            }
+        }
         viewModelScope.launch {
             cachedStartupReady.await()
             while (true) {
