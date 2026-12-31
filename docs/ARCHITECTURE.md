@@ -476,10 +476,15 @@ Pulse relay calls the same consented ingestion boundary and never substitutes th
 `link:read` is separate from Pulse and financial permissions; diagnostics expose no decrypted payload,
 coordinates or keys. The API flag defaults off, and enabling it also requires two distinct configured
 server keys. Shared native queue and receipt code lives in `packages/link-android`, included by both
-Android apps. No BLE radio transport is registered. Keep Link disabled until native enrollment,
+Android apps. BLE central and peripheral primitives are present but neither app starts radio
+transport. Keep Link disabled until native enrollment,
 peer authentication and the physical connectivity matrix pass. Peer receipt alone never proves
 backend acceptance. Legacy queued ride records with unknown owners are retained in quarantine;
 they must never inherit the next signed-in driver's identity.
+
+DeviceOS includes the shared package and reports BLE capability, but does not start transport
+until the server-grant bootstrap and authenticated peer-session lifecycle are wired and reviewed.
+The DeviceOS build flag is hard-disabled in this checkpoint.
 
 Cancelled rides cannot support ride compensation, including historical completed records with a
 cancellation event. Verification and release recheck cancellation evidence; valid ad delivery before
