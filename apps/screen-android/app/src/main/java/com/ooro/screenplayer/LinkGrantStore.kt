@@ -35,7 +35,7 @@ internal class LinkGrantStore(context: Context) {
     }
 
     @Synchronized
-    fun matching(phoneKeyId: String, assignmentEpoch: String, now: Long): String? {
+    fun matching(phoneKeyId: String, assignmentEpoch: String): String? {
         val cached = runCatching { JSONArray(preferences.getString("grants", "[]")) }.getOrNull() ?: return null
         var match: String? = null
         val retained = JSONArray()
