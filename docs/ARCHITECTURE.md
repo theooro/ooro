@@ -535,6 +535,45 @@ behavior. Keep Link disabled until independent review, privacy acceptance and ph
 failover gates pass. Legacy queued ride records with unknown owners remain quarantined and must never
 inherit the next signed-in driver's identity.
 
+## Link physical failover acceptance
+
+Run this checklist only with two authorized test devices and a staging backend. Record app build IDs,
+Android API levels, assignment epoch, start/end times and backend receipt IDs; redact driver and device
+identifiers in the shared report. Do not use production accounts or location data. Enable Link only in
+the acceptance builds.
+
+1. Pair the Driver App phone and MBOX Screen OS to one test vehicle and active assignment. Confirm both
+   receive the same server grant and complete the mutual GATT challenge. Verify an unassigned nearby
+   screen fails the challenge and receives no location.
+2. With both networks available, capture a phone fix. Confirm Screen OS reports phone-derived source,
+   matching assignment epoch, fresh observation time and accuracy; confirm the backend has one event
+   and an exact signed receipt. Replay the same event over direct HTTPS and BLE; verify one backend
+   delivery and one queue acknowledgement.
+3. Leave Bluetooth on and disable only MBOX Wi-Fi. Capture several fixes, verify phone durability and
+   screen inbox persistence without backend acknowledgement, then restore MBOX networking. Verify
+   authenticated upload, receipt propagation to the phone and queue recovery without duplicates.
+4. Leave Bluetooth on and disable only phone networking. Capture and relay a bounded batch to Screen OS.
+   Verify Screen OS uploads the original signed producer events and the phone accepts only exact
+   backend receipts. Restore phone networking and verify direct/relay deduplication.
+5. Disable both networks while retaining BLE. Transfer a bounded batch, interrupt Bluetooth during
+   transfer, reconnect, and confirm full-frame restart from durable queues. Restore both networks and
+   verify each accepted event has one backend result and both devices converge.
+6. Stop the staging API from the test network or use an isolated staging outage window. Verify no
+   peer-only receipt releases a queue. Restore the API and verify retries deliver once and propagate
+   the backend receipt.
+7. Change the assignment while messages are queued. Verify the old epoch cannot update the new
+   screen, old messages remain pending or quarantined with their original owner, and fresh grants bind
+   only to the new assignment. Verify an expired 20-second location lease stops sharing while the
+   one-hour peer identity grant remains usable.
+8. Force-stop both apps separately and reboot each device. Verify queues survive, expired purpose
+   leases do not resume, current grants refresh over HTTPS, and stale grants or duplicate messages
+   cannot create a second backend effect.
+
+Capture Android logs locally and backend delivery diagnostics without decrypted payloads. Record
+pass/fail and a reason per step. A missing device, unavailable radio, missing backend evidence or
+skipped step is a failed gate, not a pass. Revoke test grants and remove synthetic assignments after
+the evidence is secured.
+
 DeviceOS includes shared Link protocol code but does not start transport. Its build flag is hard-disabled
 in this checkpoint.
 
