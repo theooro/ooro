@@ -173,7 +173,79 @@ export async function issueCurrentDriverLinkGrant(actor: LinkActor, keyId: strin
     return {
       grant: await signJws(payload, keys.signing.privateKey, LINK_TYP.grant, keys.signing.kid),
       grantId: grant.id, expiresAt: grant.expiresAt, assignmentEpoch: shift.id,
+      serverTime: new Date(now).toISOString(),
     }
+  })
+}
+
+/** A paired screen can bootstrap grants for registered phone keys on its current driver's active installation set.
+ * The grant itself remains assignment-bound and names exactly one phone key; the phone still fetches its own grant
+ * over driver-authenticated HTTPS. This lets an offline screen cache the matching signed grant before BLE loss.
+ */
+export async function issueCurrentScreenLinkGrants(actor: LinkActor, screenKeyId: string) {
+  const keys = await configuredLinkKeys()
+  if (actor.type !== 'SCREEN') throw forbidden('A paired screen is required')
+  const requestedScreenKeyId = z.uuid().parse(screenKeyId)
+  return prisma.$transaction(async tx => {
+    await validateActor(tx, actor)
+    const shift = await tx.driverShift.findFirst({
+      where: { displayId: actor.ownerId, endedAt: null },
+      orderBy: { startedAt: 'desc' },
+    })
+    if (!shift) throw forbidden('The screen has no active driver assignment')
+    const display = await tx.display.findFirst({
+      where: { id: actor.ownerId, deviceId: actor.deviceBinding, pairingStatus: 'PAIRED', vehicleId: shift.vehicleId },
+      select: { id: true, deviceId: true },
+    })
+    if (!display) throw forbidden('The assigned screen is no longer paired')
+    const screen = await tx.linkProducerKey.findFirst({
+      where: { id: requestedScreenKeyId, ownerType: 'SCREEN', ownerId: display.id, deviceBinding: display.deviceId, revokedAt: null },
+    })
+    if (!screen) throw forbidden('This screen Link key is not enrolled')
+    const installations = await tx.driverDevice.findMany({
+      where: { driverId: shift.driverId, revokedAt: null, driver: { user: { accountStatus: 'ACTIVE', role: 'DRIVER', deactivatedAt: null } } },
+      select: { installationId: true },
+    })
+    const phones = await tx.linkProducerKey.findMany({
+      where: { ownerType: 'DRIVER_PHONE', ownerId: shift.driverId, deviceBinding: { in: installations.map(row => row.installationId) }, revokedAt: null },
+      orderBy: { createdAt: 'desc' },
+      take: 4,
+    })
+    if (phones.length === 0) throw new ApiError('LINK_PEER_NOT_ENROLLED', 'The assigned driver phone must enroll a Link key first', 409)
+    const grants = []
+    for (const phone of phones) {
+      const assignment = await currentAssignment(tx, {
+        shiftId: shift.id, driverId: shift.driverId, displayId: display.id,
+        phoneKeyId: phone.id, screenKeyId: screen.id,
+      })
+      actorInGrant(actor, assignment.phone, assignment.screen)
+      const lock = `link-grant:${shift.id}`
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`
+      const now = Date.now()
+      const binding = { shiftId: shift.id, driverId: shift.driverId, displayId: display.id, phoneKeyId: phone.id, screenKeyId: screen.id }
+      const existing = await tx.linkGrant.findFirst({
+        where: { ...binding, revokedAt: null, expiresAt: { gt: new Date(now + 60_000) } },
+        orderBy: { createdAt: 'desc' },
+      })
+      const grant = existing ?? await tx.linkGrant.create({
+        data: { ...binding, expiresAt: new Date(now + LINK_LIMITS.grantSeconds * 1000) },
+      })
+      const payload = {
+        v: 1, gid: grant.id, epoch: shift.id, sid: shift.id, driver: shift.driverId, screen: display.id,
+        phoneKey: { kid: assignment.phone.id, spki: assignment.phone.publicSpki },
+        screenKey: { kid: assignment.screen.id, spki: assignment.screen.publicSpki },
+        types: LINK_MESSAGE_TYPES, iat: +grant.createdAt, exp: +grant.expiresAt,
+        maxMessages: LINK_LIMITS.maxGrantMessages, maxBytes: LINK_LIMITS.maxGrantBytes,
+      }
+      grants.push({
+        phoneKeyId: phone.id,
+        grant: await signJws(payload, keys.signing.privateKey, LINK_TYP.grant, keys.signing.kid),
+        grantId: grant.id,
+        expiresAt: grant.expiresAt,
+        assignmentEpoch: shift.id,
+      })
+    }
+    return { grants, serverTime: new Date().toISOString() }
   })
 }
 

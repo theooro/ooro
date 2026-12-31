@@ -243,18 +243,35 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         viewModelScope.launch {
             cachedStartupReady.await()
             var enrolledKeyId: String? = null
+            var grantRefreshAt = 0L
+            val grantStore = LinkGrantStore(context)
             while (true) {
                 val credentials = store.credentials()
-                if (BuildConfig.LINK_ENABLED && credentials != null && hasValidatedInternet() && enrolledKeyId == null) {
+                if (!BuildConfig.LINK_ENABLED || credentials == null) {
+                    grantStore.clear()
+                    enrolledKeyId = null
+                    grantRefreshAt = 0L
+                } else if (hasValidatedInternet()) {
                     runCatching {
                         val identity = com.ooro.link.LinkSigningIdentity.getOrCreate(context)
-                        api.linkConfiguration(credentials)
-                        api.enrollLinkIdentity(credentials, identity.keyId, identity.publicSpki,
-                            identity.enrollmentProof(credentials.deviceId))
-                        enrolledKeyId = identity.keyId
+                        val config = api.linkConfiguration(credentials)
+                        if (enrolledKeyId != identity.keyId) {
+                            api.enrollLinkIdentity(credentials, identity.keyId, identity.publicSpki,
+                                identity.enrollmentProof(credentials.deviceId))
+                            enrolledKeyId = identity.keyId
+                            grantRefreshAt = 0L
+                        }
+                        if (System.currentTimeMillis() >= grantRefreshAt) {
+                            val signing = config.getJSONObject("signing")
+                            val verifier = com.ooro.link.LinkPeerAuthorization(signing.getString("spki"),
+                                signing.getString("kid"), identity.keyId, identity.publicSpki)
+                            val response = api.currentLinkGrants(credentials, identity.keyId)
+                            grantStore.accept(response, verifier, System.currentTimeMillis())
+                            grantRefreshAt = System.currentTimeMillis() + 30_000L
+                        }
                     }.onFailure { Log.w("OoroLink", "Screen Link enrollment will retry after HTTPS recovery") }
                 }
-                delay(if (enrolledKeyId == null) 15_000L else 60_000L)
+                delay(if (enrolledKeyId == null) 15_000L else 5_000L)
             }
         }
         viewModelScope.launch {

@@ -6,7 +6,7 @@ import { authenticateDisplay, requireAuth, requirePermission, response } from '.
 import { forbidden } from './errors.js'
 import { assertLinkEnabled } from './domain/link-policy.js'
 import { LINK_LIMITS } from './domain/link-protocol.js'
-import { deliverLinkMessage, enrollLinkKey, issueCurrentDriverLinkGrant, issueLinkGrant, latestLinkLocation, linkKeyConfiguration, purgeExpiredLinkLocations, rateLimitLink, revokeLinkKey, validateActor, type LinkActor } from './link-runtime.js'
+import { deliverLinkMessage, enrollLinkKey, issueCurrentDriverLinkGrant, issueCurrentScreenLinkGrants, issueLinkGrant, latestLinkLocation, linkKeyConfiguration, purgeExpiredLinkLocations, rateLimitLink, revokeLinkKey, validateActor, type LinkActor } from './link-runtime.js'
 
 async function actor(request: FastifyRequest, type: 'DRIVER_PHONE' | 'SCREEN'): Promise<LinkActor> {
   assertLinkEnabled()
@@ -60,6 +60,12 @@ export function registerLink(app: FastifyInstance) {
         const who = await actor(request, type)
         const input = z.object({ keyId: z.uuid() }).strict().parse(request.body)
         return response(request, await issueCurrentDriverLinkGrant(who, input.keyId))
+      })
+    } else {
+      app.post('/api/device/link/grants/current', async request => {
+        const who = await actor(request, type)
+        const input = z.object({ keyId: z.uuid() }).strict().parse(request.body)
+        return response(request, await issueCurrentScreenLinkGrants(who, input.keyId))
       })
     }
     app.post(`${prefix}/messages`, { bodyLimit: LINK_LIMITS.maxEventBytes * LINK_LIMITS.maxBatch + 4096 }, async request => {

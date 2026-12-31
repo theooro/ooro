@@ -80,7 +80,9 @@ internal class DriverLinkLocationPublisher(
         val response = api.currentLinkGrant(installationId, identity?.keyId ?: return)
         val token = response.getString("grant")
         val epoch = response.getString("assignmentEpoch")
-        val verified = signer.bootstrapForOrigin(token, epoch, now(), clockTrusted = true)
+        val serverNow = Instant.parse(response.getString("serverTime")).toEpochMilli()
+        require(kotlin.math.abs(now() - serverNow) <= MAX_CLOCK_SKEW_MILLIS) { "Device clock is outside the trusted Link grant window" }
+        val verified = signer.bootstrapForOrigin(token, epoch, serverNow, clockTrusted = true)
             ?: throw IllegalStateException("The current Link grant could not be verified")
         require(verified.driverId == driverId && verified.localKeyId == identity?.keyId)
         binding = verified
@@ -95,7 +97,7 @@ internal class DriverLinkLocationPublisher(
         val pending = queue.pending(now(), 20)
         if (pending.isEmpty()) return
         val returned = runCatching { api.deliverLinkMessages(installationId, pending.map { it.message }) }.getOrNull() ?: return
-        returned.take(pending.size).forEachIndexed { index, receipt -> if (receipt != null) queue.acknowledge(receipt, verifier) }
+        returned.take(pending.size).forEach { receipt -> if (receipt != null) queue.acknowledge(receipt, verifier) }
     }
 
     private fun bootId(): String = synchronized(counters) {
@@ -115,5 +117,6 @@ internal class DriverLinkLocationPublisher(
     companion object {
         private const val GRANT_REFRESH_MILLIS = 30_000L
         private const val FLUSH_INTERVAL_MILLIS = 5_000L
+        private const val MAX_CLOCK_SKEW_MILLIS = 120_000L
     }
 }

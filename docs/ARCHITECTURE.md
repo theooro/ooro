@@ -498,8 +498,12 @@ phone-derived position to the screen while it is at most 15 seconds old and at m
 accuracy. That position remains separate from screen GNSS, playback proof and radius eligibility.
 The Driver App now enrolls its AndroidKeyStore identity, obtains the current grant over authenticated
 HTTPS, captures only duty fixes, queues signed dual-encrypted envelopes durably and sends them through
-the authenticated direct HTTPS path. Screen OS enrolls its own key after pairing and keeps the existing
-freshness-checked HTTPS recovery path. These application paths still do not complete BLE integration:
+the authenticated direct HTTPS path. Screen OS requests server-signed grants for the enrolled phone
+keys on its active driver's registered installations, verifies each against its own AndroidKeyStore
+identity, and retains them only for the current boot using monotonic expiry. Both bootstrap responses
+include authenticated server time; the Driver App refuses grants when its wall clock differs by more
+than two minutes. Screen OS keeps the existing freshness-checked HTTPS recovery path. These application
+paths still do not complete BLE integration:
 the GATT challenge-response state machine, BLE lifecycle call sites, screen-side BLE-decrypted position
 application and physical two-device failover remain outstanding. Shared native queue and receipt code lives in `packages/link-android`, included
 by both Android apps. BLE central and peripheral primitives are present but neither app starts radio

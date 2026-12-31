@@ -80,6 +80,7 @@ test('Link authorized direct/relay vertical slice and bounded diagnostics', { sk
     const response = await call('POST', '/api/driver/link/grants/current', f.headers, { keyId: f.phoneKeyId })
     assert.equal(response.statusCode, 200, response.body)
     const bootstrap = response.json().data
+    assert.ok(Number.isFinite(Date.parse(bootstrap.serverTime)))
     const claims = await verifyJws(bootstrap.grant, signing.publicKey, LINK_TYP.grant) as {
       driver: string; screen: string; epoch: string; phoneKey: { kid: string }; screenKey: { kid: string }
     }
@@ -92,6 +93,25 @@ test('Link authorized direct/relay vertical slice and bounded diagnostics', { sk
     assert.equal((await call('POST', '/api/driver/link/grants/current', {
       ...f.headers, 'x-ooro-installation-id': `unowned-${randomUUID()}`,
     }, { keyId: f.phoneKeyId })).statusCode, 403)
+  })
+  await t.test('screen grant bootstrap returns only its assigned active driver phone key', async () => {
+    const f = await fixture()
+    const response = await call('POST', '/api/device/link/grants/current', f.screenHeaders, { keyId: f.screenKeyId })
+    assert.equal(response.statusCode, 200, response.body)
+    const grants = response.json().data.grants as Array<{ phoneKeyId: string; grant: string; assignmentEpoch: string }>
+    assert.ok(Number.isFinite(Date.parse(response.json().data.serverTime)))
+    assert.equal(grants.length, 1)
+    assert.equal(grants[0]?.phoneKeyId, f.phoneKeyId)
+    assert.equal(grants[0]?.assignmentEpoch, f.shift.id)
+    const claims = await verifyJws(grants[0]!.grant, signing.publicKey, LINK_TYP.grant) as {
+      driver: string; screen: string; epoch: string; phoneKey: { kid: string }; screenKey: { kid: string }
+    }
+    assert.equal(claims.driver, f.driver.id)
+    assert.equal(claims.screen, f.display.id)
+    assert.equal(claims.epoch, f.shift.id)
+    assert.equal(claims.phoneKey.kid, f.phoneKeyId)
+    assert.equal(claims.screenKey.kid, f.screenKeyId)
+    assert.equal((await call('POST', '/api/device/link/grants/current', f.screenHeaders, { keyId: randomUUID() })).statusCode, 403)
   })
   await t.test('same event delivered directly and by its paired screen has one durable effect', async () => {
     const f = await fixture(), event = await f.message()
