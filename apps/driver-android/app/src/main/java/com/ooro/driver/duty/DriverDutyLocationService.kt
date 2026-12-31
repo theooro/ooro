@@ -46,6 +46,7 @@ class DriverDutyLocationService : Service() {
     private var nativeGnssListener: LocationListener? = null
     @Volatile private var nativeFallbackNeeded = false
     @Volatile private var trackingGeneration = 0L
+    @Volatile private var fusedRequestGeneration = 0L
     private val observationDeduplicator = LocationObservationDeduplicator()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastFinePermission: Boolean? = null
@@ -222,29 +223,43 @@ class DriverDutyLocationService : Service() {
             .build()
         val active = callback ?: return
         requestedIntervalMillis = intervalMillis
+        val generation = trackingGeneration
+        val dutyId = sessionId ?: return
+        val owner = sessionOwner ?: return
+        val captureAssignmentEpoch = assignmentEpoch
+        val requestGeneration = ++fusedRequestGeneration
         val client = runCatching { LocationServices.getFusedLocationProviderClient(this) }.getOrNull()
         if (client == null) {
-            if (LocationProviderPolicy.shouldUseNativeFallback(locationEngineEnabled, LocationProviderPolicy.FusedState.PLAY_SERVICES_MISSING, finePermission)) startNativeGnssFallback(trackingGeneration, sessionId ?: return, sessionOwner ?: return, assignmentEpoch)
+            if (LocationProviderPolicy.shouldUseNativeFallback(locationEngineEnabled, LocationProviderPolicy.FusedState.PLAY_SERVICES_MISSING, finePermission)) startNativeGnssFallback(generation, dutyId, owner, captureAssignmentEpoch)
             return
         }
-        runCatching {
-            client.removeLocationUpdates(active)
-            client.requestLocationUpdates(request, active, mainLooper).addOnFailureListener {
-                if (active === callback && trackingSessionId == sessionId && LocationProviderPolicy.shouldUseNativeFallback(locationEngineEnabled, LocationProviderPolicy.FusedState.REGISTRATION_FAILED, finePermission)) {
-                    val id = sessionId ?: return@addOnFailureListener
-                    val owner = sessionOwner ?: return@addOnFailureListener
-                    startNativeGnssFallback(trackingGeneration, id, owner, assignmentEpoch)
-                }
+        fun requestIsCurrent() = active === callback && requestGeneration == fusedRequestGeneration &&
+            captureStillAuthorized(generation, dutyId, owner, SecureSessionStore(this).get()?.driverId, captureAssignmentEpoch)
+        fun fallbackAfterRegistrationFailure() {
+            if (requestIsCurrent() && LocationProviderPolicy.shouldUseNativeFallback(locationEngineEnabled, LocationProviderPolicy.FusedState.REGISTRATION_FAILED, finePermission)) {
+                startNativeGnssFallback(generation, dutyId, owner, captureAssignmentEpoch)
             }
+        }
+        fun register() {
+            if (!requestIsCurrent()) return
+            runCatching {
+                client.requestLocationUpdates(request, active, mainLooper).addOnFailureListener { fallbackAfterRegistrationFailure() }
+            }.onFailure {
+                android.util.Log.w("OoroLocation", "Fused location registration unavailable")
+                fallbackAfterRegistrationFailure()
+            }
+        }
+        runCatching {
+            client.removeLocationUpdates(active).addOnCompleteListener { if (requestIsCurrent()) register() }
         }.onFailure {
             android.util.Log.w("OoroLocation", "Fused location registration unavailable")
-            if (LocationProviderPolicy.shouldUseNativeFallback(locationEngineEnabled, LocationProviderPolicy.FusedState.REGISTRATION_FAILED, finePermission)) startNativeGnssFallback(trackingGeneration, sessionId ?: return, sessionOwner ?: return, assignmentEpoch)
+            fallbackAfterRegistrationFailure()
         }
     }
     /** The fix's own time may come from satellites. The server corrects for this phone's clock, so use that. */
     private fun capturedOnPhoneClock(fix: android.location.Location) = Instant.ofEpochMilli(System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos) / 1_000_000)
     private fun stopTracking() {
-        synchronized(this) { trackingGeneration++ }
+        synchronized(this) { trackingGeneration++; fusedRequestGeneration++ }
         mainHandler.removeCallbacks(permissionMonitor)
         stopNativeGnssFallback()
         val oldCallback = callback
