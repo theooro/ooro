@@ -22,14 +22,73 @@ import android.os.ParcelUuid
 import android.os.Handler
 import android.os.Looper
 import java.util.UUID
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Callbacks must use the existing backend grant and Link frame verifier; BLE addresses are never identity. */
 interface LinkGattPeerGate {
+    /** Provisional assignment/grant eligibility only; Bluetooth address is never peer identity. */
     fun authorize(device: BluetoothDevice): Boolean
+    /** Current assignment, consent and grant lease remain valid. This is not session authentication. */
     fun stillAuthorized(): Boolean
+    /** Phone only: returns a fresh grant-bound HELLO after notification subscription succeeds. */
+    fun beginHandshake(device: BluetoothDevice): ByteArray?
+    /** Consumes one complete, reassembled handshake packet; returns the next packet, if any. */
+    fun handshake(device: BluetoothDevice, fromPhone: Boolean, packet: ByteArray): ByteArray?
+    /** True only after the mutual challenge and peer proof exchange has completed. */
+    fun sessionAuthenticated(device: BluetoothDevice): Boolean
+    fun handshakeFailed(device: BluetoothDevice): Boolean
     fun receive(device: BluetoothDevice, fromPhone: Boolean, frame: ByteArray): ByteArray?
+}
+
+/** Reassembles bounded JSON handshake control packets using the same MTU-aware frame format. */
+internal class LinkGattControlAssembler {
+    private var transfer: Int? = null
+    private var next = 0
+    private var total = 0
+    private var length = 0
+    private var startedAt = 0L
+    private var bytes = ByteArrayOutputStream()
+
+    @Synchronized fun accept(frame: ByteArray, now: Long): ByteArray? {
+        try {
+            require(now >= 0 && frame.size in 14..512)
+            val input = ByteBuffer.wrap(frame)
+            require(input.get().toInt() == 1)
+            val id = input.int
+            val index = input.short.toInt() and 0xffff
+            val count = input.short.toInt() and 0xffff
+            val expectedLength = input.int
+            require(count in 1..256 && expectedLength in 2..8192 && index < count)
+            if (index == 0) {
+                transfer = id; next = 0; total = count; length = expectedLength; startedAt = now
+                bytes = ByteArrayOutputStream(minOf(length, 1024))
+            }
+            require(id == transfer && index == next && count == total && expectedLength == length)
+            require(now - startedAt <= 30_000 && bytes.size() + input.remaining() <= length)
+            bytes.write(frame, 13, input.remaining())
+            next++
+            if (next < total) return null
+            require(bytes.size() == length)
+            val result = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
+                .toByteArray(Charsets.UTF_8)
+            require(result.size in 2..8192)
+            reset()
+            return result
+        } catch (_: Exception) {
+            reset()
+            return null
+        }
+    }
+
+    @Synchronized fun reset() {
+        transfer = null; next = 0; total = 0; length = 0; startedAt = 0L; bytes.reset()
+    }
 }
 
 internal object LinkGattCccdPolicy {
@@ -55,8 +114,13 @@ internal object LinkGattCccdPolicy {
 }
 
 internal object LinkGattConnectionPolicy {
-    fun shouldAccept(running: Boolean, successful: Boolean, peerAuthorized: Boolean): Boolean =
-        running && successful && peerAuthorized
+    fun shouldAccept(running: Boolean, successful: Boolean, peerAuthorized: Boolean, noActivePeer: Boolean): Boolean =
+        running && successful && peerAuthorized && noActivePeer
+}
+
+internal object LinkGattSessionPolicy {
+    fun canTransferPayload(grantValid: Boolean, mutualHandshakeComplete: Boolean): Boolean =
+        grantValid && mutualHandshakeComplete
 }
 
 /** Screen-side peripheral. Advertisement contains only the service UUID and no device identity. */
@@ -66,10 +130,15 @@ class LinkGattPeripheral(private val context: Context, private val gate: LinkGat
     private val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val active = ConcurrentHashMap<String, BluetoothDevice>()
     private val subscribed = ConcurrentHashMap.newKeySet<String>()
+    private val controlAssemblers = ConcurrentHashMap<String, LinkGattControlAssembler>()
+    private val mtuPayloads = ConcurrentHashMap<String, Int>()
+    private val controlQueues = ConcurrentHashMap<String, ArrayDeque<ByteArray>>()
+    private val controlNotificationInFlight = ConcurrentHashMap.newKeySet<String>()
     private var server: BluetoothGattServer? = null
     private var advertiser: android.bluetooth.le.BluetoothLeAdvertiser? = null
     private var tx: BluetoothGattCharacteristic? = null
     private val running = AtomicBoolean(false)
+    private val peerClaimed = AtomicBoolean(false)
     private var advertiseCallback: AdvertiseCallback? = null
 
     private val callback = object : BluetoothGattServerCallback() {
@@ -86,18 +155,35 @@ class LinkGattPeripheral(private val context: Context, private val gate: LinkGat
         }
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                val peerAuthorized = if (running.get() && status == BluetoothGatt.GATT_SUCCESS)
+                val noActivePeer = running.get() && peerClaimed.compareAndSet(false, true)
+                val peerAuthorized = if (running.get() && status == BluetoothGatt.GATT_SUCCESS && noActivePeer)
                     runCatching { gate.authorize(device) }.getOrDefault(false) else false
-                if (LinkGattConnectionPolicy.shouldAccept(running.get(), status == BluetoothGatt.GATT_SUCCESS, peerAuthorized)) {
+                if (LinkGattConnectionPolicy.shouldAccept(running.get(), status == BluetoothGatt.GATT_SUCCESS, peerAuthorized, noActivePeer)) {
                     active[device.address] = device
+                    controlAssemblers[device.address] = LinkGattControlAssembler()
                 }
                 else {
+                    if (noActivePeer) peerClaimed.set(false)
                     onState("Link peer authorization refused")
                     disconnectPeer(device)
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
-                active.remove(device.address); subscribed.remove(device.address)
+                active.remove(device.address); subscribed.remove(device.address); controlAssemblers.remove(device.address); mtuPayloads.remove(device.address)
+                controlQueues.remove(device.address); controlNotificationInFlight.remove(device.address)
+                peerClaimed.set(false)
             }
+        }
+        override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+            mtuPayloads[device.address] = (mtu - 3).coerceIn(20, 512)
+        }
+        override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                disconnectPeer(device)
+                onState("Link handshake notification interrupted; peer must reconnect")
+                return
+            }
+            controlNotificationInFlight.remove(device.address)
+            drainControlNotifications(device)
         }
         override fun onDescriptorWriteRequest(device: BluetoothDevice, requestId: Int,
             descriptor: android.bluetooth.BluetoothGattDescriptor, preparedWrite: Boolean, responseNeeded: Boolean,
@@ -138,10 +224,20 @@ class LinkGattPeripheral(private val context: Context, private val gate: LinkGat
             val allowed = running.get() && characteristic.uuid == PHONE_TO_SCREEN && offset == 0 && !preparedWrite &&
                 active[device.address] != null && gate.stillAuthorized()
             if (!allowed && active[device.address] != null && !gate.stillAuthorized()) disconnectPeer(device)
-            val ack = if (allowed) runCatching { gate.receive(device, true, value) }.getOrNull() else null
+            var ack: ByteArray? = null
+            if (allowed && gate.sessionAuthenticated(device)) {
+                ack = runCatching { gate.receive(device, true, value) }.getOrNull()
+            } else if (allowed) {
+                val packet = controlAssemblers[device.address]?.accept(value, android.os.SystemClock.elapsedRealtime())
+                if (packet != null) {
+                    val response = runCatching { gate.handshake(device, true, packet) }.getOrNull()
+                    if (response != null) sendControl(device, response)
+                    else if (gate.handshakeFailed(device)) disconnectPeer(device)
+                }
+            }
             if (responseNeeded) server?.sendResponse(device, requestId,
                 if (allowed) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, 0, ack)
-            if (ack != null) notify(device, ack)
+            if (ack != null) sendDataFrame(device, ack)
         }
     }
 
@@ -166,6 +262,19 @@ class LinkGattPeripheral(private val context: Context, private val gate: LinkGat
     }
 
     fun notify(device: BluetoothDevice, frame: ByteArray): Boolean {
+        if (!LinkGattSessionPolicy.canTransferPayload(gate.stillAuthorized(), gate.sessionAuthenticated(device))) return false
+        return sendDataFrame(device, frame)
+    }
+
+    /** Reliable MTU-fragmented application message; backend receipts remain the only queue release. */
+    fun sendMessage(device: BluetoothDevice, message: String): Boolean {
+        if (!LinkGattSessionPolicy.canTransferPayload(gate.stillAuthorized(), gate.sessionAuthenticated(device)) ||
+            message.toByteArray(Charsets.UTF_8).size !in 1..LinkOutbox.MAX_EVENT_BYTES) return false
+        sendControl(device, message.toByteArray(Charsets.UTF_8))
+        return true
+    }
+
+    private fun sendDataFrame(device: BluetoothDevice, frame: ByteArray): Boolean {
         if (!running.get() || frame.size !in 1..512 || active[device.address] == null) return false
         if (!gate.stillAuthorized()) { disconnectPeer(device); return false }
         if (!subscribed.contains(device.address)) return false
@@ -174,16 +283,47 @@ class LinkGattPeripheral(private val context: Context, private val gate: LinkGat
         return server?.notifyCharacteristicChanged(device, characteristic, false) == true
     }
 
+    private fun sendControl(device: BluetoothDevice, packet: ByteArray) {
+        val message = runCatching { Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(packet)).toString() }.getOrNull() ?: return
+        val frames = runCatching { LinkBleFrames.split(message, mtuPayloads[device.address] ?: 20) }.getOrNull() ?: return
+        val queue = controlQueues.computeIfAbsent(device.address) { ArrayDeque() }
+        synchronized(queue) { frames.forEach { queue.addLast(it) } }
+        drainControlNotifications(device)
+    }
+
+    private fun drainControlNotifications(device: BluetoothDevice) {
+        if (!controlNotificationInFlight.add(device.address)) return
+        val queue = controlQueues[device.address]
+        val next = if (queue == null) null else synchronized(queue) { queue.pollFirst() }
+        if (next == null) { controlNotificationInFlight.remove(device.address); return }
+        if (!sendFrame(device, next)) {
+            controlNotificationInFlight.remove(device.address)
+            disconnectPeer(device)
+            onState("Link handshake notification could not be delivered; peer must reconnect")
+        }
+    }
+
+    private fun sendFrame(device: BluetoothDevice, frame: ByteArray): Boolean {
+        if (!running.get() || frame.size !in 1..512 || active[device.address] == null || !gate.stillAuthorized() ||
+            !subscribed.contains(device.address)) return false
+        val characteristic = tx ?: return false
+        characteristic.value = frame
+        return server?.notifyCharacteristicChanged(device, characteristic, false) == true
+    }
+
     private fun failStart(): Boolean { close(); return false }
     private fun disconnectPeer(device: BluetoothDevice) {
-        active.remove(device.address); subscribed.remove(device.address)
+        active.remove(device.address); subscribed.remove(device.address); controlAssemblers.remove(device.address); mtuPayloads.remove(device.address)
+        controlQueues.remove(device.address); controlNotificationInFlight.remove(device.address)
         runCatching { server?.cancelConnection(device) }
     }
     override fun close() {
         if (!running.getAndSet(false)) return
         advertiseCallback?.let { cb -> runCatching { advertiser?.stopAdvertising(cb) } }
         active.values.forEach { runCatching { server?.cancelConnection(it) } }
-        active.clear(); subscribed.clear(); runCatching { server?.close() }; server = null; advertiser = null; tx = null
+        active.clear(); subscribed.clear(); controlAssemblers.clear(); mtuPayloads.clear(); controlQueues.clear(); controlNotificationInFlight.clear(); peerClaimed.set(false)
+        runCatching { server?.close() }; server = null; advertiser = null; tx = null
     }
 
     companion object {
@@ -206,6 +346,9 @@ class LinkGattCentral(private val context: Context, private val gate: LinkGattPe
     private var attempts = 0
     private var authorized = false
     private var ready = false
+    private var controlAssembler = LinkGattControlAssembler()
+    private var sendingControl = false
+    private var handshakeTimeout: Runnable? = null
     private val running = AtomicBoolean(false)
     private val scanScheduled = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -257,14 +400,19 @@ class LinkGattCentral(private val context: Context, private val gate: LinkGattPe
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: android.bluetooth.BluetoothGattDescriptor, status: Int) {
             if (g !== this@LinkGattCentral.gatt || descriptor.uuid != cccd) return
             if (status == BluetoothGatt.GATT_SUCCESS && gate.stillAuthorized()) {
-                ready = true
-                onState("authorized Link GATT ready")
-                sendNext()
+                val hello = runCatching { gate.beginHandshake(g.device) }.getOrNull()
+                if (hello == null) { onState("grant-bound Link handshake could not start; queue retained"); reset(g); scheduleScan() }
+                else {
+                    ready = false
+                    onState("GATT connected; proving grant-bound peer identity")
+                    scheduleHandshakeTimeout(g)
+                    enqueueControl(hello)
+                }
             } else if (!gate.stillAuthorized()) { onState("peer authorization expired; relay stopped"); close() }
             else { onState("Link notification authorization failed; queue retained"); reset(g); scheduleScan() }
         }
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-            if (g !== this@LinkGattCentral.gatt || !ready || characteristic.uuid != LinkGattPeripheral.PHONE_TO_SCREEN) return
+            if (g !== this@LinkGattCentral.gatt || (!ready && !sendingControl) || characteristic.uuid != LinkGattPeripheral.PHONE_TO_SCREEN) return
             if (!gate.stillAuthorized()) { onState("peer authorization expired; relay stopped"); close() }
             else if (status == BluetoothGatt.GATT_SUCCESS) { attempts = 0; nextFrame++; sendNext() }
             else if (++attempts <= MAX_RETRIES) sendNext()
@@ -273,7 +421,25 @@ class LinkGattCentral(private val context: Context, private val gate: LinkGattPe
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
             if (g !== this@LinkGattCentral.gatt) return
             if (!gate.stillAuthorized()) { onState("peer authorization expired; relay stopped"); close(); return }
-            if (characteristic.uuid == LinkGattPeripheral.SCREEN_TO_PHONE) onFrame(g.device, value.copyOf())
+            if (characteristic.uuid != LinkGattPeripheral.SCREEN_TO_PHONE) return
+            if (LinkGattSessionPolicy.canTransferPayload(gate.stillAuthorized(), gate.sessionAuthenticated(g.device))) {
+                ready = true
+                onFrame(g.device, value.copyOf())
+                return
+            }
+            val packet = controlAssembler.accept(value, android.os.SystemClock.elapsedRealtime()) ?: return
+            val response = runCatching { gate.handshake(g.device, false, packet) }.getOrNull()
+            if (response != null) enqueueControl(response)
+            else if (!gate.sessionAuthenticated(g.device) && gate.handshakeFailed(g.device)) {
+                onState("Link peer proof refused; scanning again")
+                reset(g); scheduleScan(); return
+            }
+            if (gate.sessionAuthenticated(g.device)) {
+                ready = true
+                cancelHandshakeTimeout()
+                onState("grant-bound Link peer authenticated")
+                sendNext()
+            }
         }
         @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
@@ -319,16 +485,21 @@ class LinkGattCentral(private val context: Context, private val gate: LinkGattPe
 
     /** Caller passes only messages already held by the shared durable outbox. */
     @Synchronized fun enqueueMessages(messages: List<String>): Boolean {
-        if (!ready || !authorized || !gate.stillAuthorized() || messages.size > 20 || messages.any { it.length > LinkOutbox.MAX_EVENT_BYTES }) return false
+        if (!ready || !authorized || !LinkGattSessionPolicy.canTransferPayload(gate.stillAuthorized(), gate.sessionAuthenticated(gatt?.device ?: return false)) || messages.size > 20 || messages.any { it.length > LinkOutbox.MAX_EVENT_BYTES }) return false
         if (nextFrame < frames.size) return false
         frames = messages.flatMap { LinkBleFrames.split(it, mtuPayload) }; nextFrame = 0; attempts = 0
         sendNext(); return true
     }
     @Synchronized private fun sendNext() {
         if (!running.get()) return
-        if (!authorized || !gate.stillAuthorized()) { onState("peer authorization expired; relay stopped"); close(); return }
-        if (!ready) return
-        if (nextFrame >= frames.size) { if (frames.isNotEmpty()) onState("frames transferred; backend receipt still required"); frames = emptyList(); nextFrame = 0; return }
+        if (!authorized || !gate.stillAuthorized() || (ready && !LinkGattSessionPolicy.canTransferPayload(true, gate.sessionAuthenticated(gatt?.device ?: return)))) { onState("peer authorization expired; relay stopped"); close(); return }
+        if (!ready && !sendingControl) return
+        if (nextFrame >= frames.size) {
+            if (frames.isNotEmpty() && !sendingControl) onState("frames transferred; backend receipt still required")
+            frames = emptyList(); nextFrame = 0
+            if (sendingControl) { sendingControl = false; return }
+            return
+        }
         val characteristic = tx ?: return
         val activeGatt = gatt ?: return
         characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
@@ -338,13 +509,36 @@ class LinkGattCentral(private val context: Context, private val gate: LinkGattPe
             else mainHandler.postDelayed({ sendNext() }, RETRY_DELAY_MS)
         }
     }
+    @Synchronized private fun enqueueControl(packet: ByteArray) {
+        if (packet.size !in 2..8192 || nextFrame < frames.size) return
+        val value = runCatching { Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(packet)).toString() }.getOrNull() ?: return
+        frames = runCatching { LinkBleFrames.split(value, mtuPayload) }.getOrNull() ?: return
+        nextFrame = 0; attempts = 0; sendingControl = true; sendNext()
+    }
+    @Synchronized private fun scheduleHandshakeTimeout(g: BluetoothGatt) {
+        cancelHandshakeTimeout()
+        val timeout = Runnable {
+            if (gatt === g && running.get() && !gate.sessionAuthenticated(g.device)) {
+                onState("Link mutual handshake timed out; scanning again")
+                reset(g)
+                scheduleScan()
+            }
+        }
+        handshakeTimeout = timeout
+        mainHandler.postDelayed(timeout, HANDSHAKE_TIMEOUT_MS)
+    }
+    @Synchronized private fun cancelHandshakeTimeout() {
+        handshakeTimeout?.let(mainHandler::removeCallbacks)
+        handshakeTimeout = null
+    }
     private fun reset(g: BluetoothGatt) {
-        if (gatt === g) { gatt = null; tx = null; authorized = false; ready = false; frames = emptyList(); nextFrame = 0 }
+        if (gatt === g) { cancelHandshakeTimeout(); gatt = null; tx = null; authorized = false; ready = false; frames = emptyList(); nextFrame = 0; sendingControl = false; controlAssembler.reset() }
         runCatching { g.close() }
     }
     private fun closeConnection() {
         runCatching { gatt?.disconnect() }; runCatching { gatt?.close() }
-        gatt = null; tx = null; authorized = false; ready = false; frames = emptyList(); nextFrame = 0
+        cancelHandshakeTimeout(); gatt = null; tx = null; authorized = false; ready = false; frames = emptyList(); nextFrame = 0; sendingControl = false; controlAssembler.reset()
     }
     override fun close() {
         if (!running.getAndSet(false)) return
@@ -352,5 +546,5 @@ class LinkGattCentral(private val context: Context, private val gate: LinkGattPe
         mainHandler.removeCallbacksAndMessages(null); scanScheduled.set(false)
         onState("Link GATT stopped")
     }
-    companion object { private const val MAX_RETRIES = 3; private const val RETRY_DELAY_MS = 250L }
+    companion object { private const val MAX_RETRIES = 3; private const val RETRY_DELAY_MS = 250L; private const val HANDSHAKE_TIMEOUT_MS = 30_000L }
 }

@@ -1,8 +1,7 @@
-import { approveEnrollment } from "../e2e/admin-mfa";
+import { approveEnrollment, nextAdminCode } from "../e2e/admin-mfa";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { hashPassword } from "../../apps/api/src/domain/admin-password-auth";
-import { totpCode } from "../../apps/api/src/domain/totp";
 import { expect, type BrowserContext } from "@playwright/test";
 const database = process.env.OORO_PLATFORM_TEST_DATABASE;
 if (!database) throw new Error("Set the explicitly isolated platform database.");
@@ -44,7 +43,7 @@ export async function loginStaff(context: BrowserContext, role = "SUPER_ADMIN", 
   const unlocked = await context.request.post(origin + "/api/auth/admin/mfa/enroll", { headers: { origin }, data: { challengeToken, enrollmentCode: await approveEnrollment(user.email!) } });
   expect(unlocked.status(), await unlocked.text()).toBe(200);
   const { secret } = (await unlocked.json()).data;
-  const verified = await context.request.post(origin + "/api/auth/admin/mfa", { headers: { origin }, data: { challengeToken, code: totpCode(secret, Math.floor(Date.now() / 30_000)) } });
+  const verified = await context.request.post(origin + "/api/auth/admin/mfa", { headers: { origin }, data: { challengeToken, code: nextAdminCode(user.email!, secret) } });
   expect(verified.status(), await verified.text()).toBe(200);
   return user;
 }

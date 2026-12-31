@@ -2,11 +2,14 @@ package com.ooro.driver.duty
 
 import android.content.Context
 import android.location.Location
+import android.bluetooth.BluetoothDevice
 import com.ooro.driver.network.DriverApi
 import com.ooro.link.LinkDriverLocation
 import com.ooro.link.LinkDriverLocationCodec
 import com.ooro.link.LinkOutbox
 import com.ooro.link.LinkPeerAuthorization
+import com.ooro.link.LinkGattHandshake
+import com.ooro.link.LinkGattPeerGate
 import com.ooro.link.LinkReceiptVerifier
 import com.ooro.link.LinkSigningIdentity
 import java.time.Instant
@@ -24,6 +27,10 @@ internal class DriverLinkLocationPublisher(
     private val counters = app.getSharedPreferences("ooro_link_source_v1", Context.MODE_PRIVATE)
     private var identity: LinkSigningIdentity? = null
     private var binding: com.ooro.link.LinkPeerBinding? = null
+    private var grantToken: String? = null
+    private var signingSpki: String? = null
+    private var signingKid: String? = null
+    private var trustedClockOffsetMillis = 0L
     private var backendKey: LinkDriverLocationCodec.BackendSealingKey? = null
     private var receipts: LinkReceiptVerifier? = null
     private var outbox: LinkOutbox? = null
@@ -38,6 +45,8 @@ internal class DriverLinkLocationPublisher(
         val signer = LinkPeerAuthorization(signing.getString("spki"), signing.getString("kid"), key.keyId, key.publicSpki)
         api.enrollLinkIdentity(installationId, key.keyId, key.publicSpki, key.enrollmentProof(installationId))
         identity = key
+        signingSpki = signing.getString("spki")
+        signingKid = signing.getString("kid")
         outbox = LinkOutbox(app, key.keyId)
         receipts = LinkReceiptVerifier(signing.getString("spki"), signing.getString("kid"))
         backendKey = LinkDriverLocationCodec.BackendSealingKey(sealing.getString("kid"), sealing.getString("spki"))
@@ -86,7 +95,48 @@ internal class DriverLinkLocationPublisher(
             ?: throw IllegalStateException("The current Link grant could not be verified")
         require(verified.driverId == driverId && verified.localKeyId == identity?.keyId)
         binding = verified
+        grantToken = token
+        trustedClockOffsetMillis = serverNow - now()
         nextGrantCheckAt = minOf(verified.expiresAt - 60_000L, now() + GRANT_REFRESH_MILLIS)
+    }
+
+    fun pendingMessages(): List<String> = outbox?.pending(trustedNow(), 20)?.map { it.message } ?: emptyList()
+    fun currentGrantId(): String? = binding?.grantId
+    fun acknowledgeReceipt(receipt: String): Boolean = receipts?.let { outbox?.acknowledge(receipt, it) } == true
+
+    fun gattPeerGate(): LinkGattPeerGate? {
+        val key = identity ?: return null
+        val initialBinding = binding ?: return null
+        if (grantToken == null) return null
+        val backendSpki = signingSpki ?: return null
+        val backendKid = signingKid ?: return null
+        var handshake: LinkGattHandshake? = null
+        return object : LinkGattPeerGate {
+            override fun authorize(device: BluetoothDevice): Boolean = stillAuthorized()
+            override fun stillAuthorized(): Boolean {
+                val current = binding ?: return false
+                return current.localKeyId == key.keyId && current.grantId == initialBinding.grantId &&
+                    current.assignmentEpoch == initialBinding.assignmentEpoch && trustedNow() < current.expiresAt
+            }
+            override fun beginHandshake(device: BluetoothDevice): ByteArray? {
+                if (!stillAuthorized()) return null
+                val current = binding ?: return null
+                val currentToken = grantToken ?: return null
+                val value = LinkGattHandshake.phone(key, backendSpki, backendKid, currentToken, current)
+                handshake = value
+                return value.begin(trustedNow(), clockTrusted = true)?.toByteArray(Charsets.UTF_8)
+            }
+            override fun handshake(device: BluetoothDevice, fromPhone: Boolean, packet: ByteArray): ByteArray? {
+                if (fromPhone || !stillAuthorized() || packet.size !in 2..8192) return null
+                val current = handshake ?: return null
+                return current.receive(String(packet, Charsets.UTF_8), trustedNow(), clockTrusted = true)
+                    ?.toByteArray(Charsets.UTF_8)
+            }
+            override fun sessionAuthenticated(device: BluetoothDevice): Boolean =
+                stillAuthorized() && handshake?.state == LinkGattHandshake.State.AUTHENTICATED
+            override fun handshakeFailed(device: BluetoothDevice): Boolean = handshake?.state == LinkGattHandshake.State.FAILED
+            override fun receive(device: BluetoothDevice, fromPhone: Boolean, frame: ByteArray): ByteArray? = null
+        }
     }
 
     private suspend fun flush(force: Boolean = false) {
@@ -105,6 +155,8 @@ internal class DriverLinkLocationPublisher(
             check(counters.edit().putString("boot", it).commit()) { "Link boot identity could not be stored" }
         }
     }
+
+    private fun trustedNow(): Long = now() + trustedClockOffsetMillis
 
     private fun nextSequence(): Long = synchronized(counters) {
         val previous = counters.getLong("sequence", 0)

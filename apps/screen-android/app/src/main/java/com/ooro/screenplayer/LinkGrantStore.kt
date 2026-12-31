@@ -9,6 +9,7 @@ import org.json.JSONObject
 
 /** Persist only server-signed, assignment-scoped grants that name this screen's enrolled key. */
 internal class LinkGrantStore(context: Context) {
+    data class CachedGrant(val phoneKeyId: String, val assignmentEpoch: String, val grantToken: String)
     private val preferences = context.applicationContext.getSharedPreferences("ooro_link_grants_v1", Context.MODE_PRIVATE)
 
     @Synchronized
@@ -29,9 +30,63 @@ internal class LinkGrantStore(context: Context) {
                 .put("assignmentEpoch", binding.assignmentEpoch).put("expiresAt", binding.expiresAt)
                 .put("serverReceivedAt", serverNow).put("elapsedReceivedAt", elapsed).put("bootCount", boot).put("grant", token))
         }
-        if (valid.length() == 0) return 0
         check(preferences.edit().putString("grants", valid.toString()).commit()) { "Link grant cache could not be saved" }
         return valid.length()
+    }
+
+    @Synchronized
+    fun trustedServerNow(): Long? {
+        val cached = runCatching { JSONArray(preferences.getString("grants", "[]")) }.getOrNull() ?: return null
+        val elapsed = SystemClock.elapsedRealtime()
+        val boot = bootCount()
+        for (index in 0 until cached.length()) {
+            val row = cached.optJSONObject(index) ?: continue
+            val elapsedSinceReceipt = elapsed - row.optLong("elapsedReceivedAt", elapsed)
+            val leaseRemaining = row.optLong("expiresAt") - row.optLong("serverReceivedAt") - elapsedSinceReceipt
+            if (row.optInt("bootCount", -1) == boot && elapsedSinceReceipt >= 0 && leaseRemaining > 0) {
+                return row.optLong("serverReceivedAt") + elapsedSinceReceipt
+            }
+        }
+        return null
+    }
+
+    @Synchronized
+    fun currentPhoneKeyIds(): Set<String> {
+        val cached = runCatching { JSONArray(preferences.getString("grants", "[]")) }.getOrNull() ?: return emptySet()
+        if (trustedServerNow() == null) return emptySet()
+        return (0 until cached.length()).mapNotNull { cached.optJSONObject(it)?.optString("phoneKeyId")?.takeIf(String::isNotBlank) }.toSet()
+    }
+
+    @Synchronized
+    fun activeGrants(): List<CachedGrant> {
+        val cached = runCatching { JSONArray(preferences.getString("grants", "[]")) }.getOrNull() ?: return emptyList()
+        val elapsed = SystemClock.elapsedRealtime()
+        val boot = bootCount()
+        return (0 until cached.length()).mapNotNull { index ->
+            val row = cached.optJSONObject(index) ?: return@mapNotNull null
+            val elapsedSinceReceipt = elapsed - row.optLong("elapsedReceivedAt", elapsed)
+            val leaseRemaining = row.optLong("expiresAt") - row.optLong("serverReceivedAt") - elapsedSinceReceipt
+            if (row.optInt("bootCount", -1) != boot || elapsedSinceReceipt < 0 || leaseRemaining <= 0) return@mapNotNull null
+            val phone = row.optString("phoneKeyId").takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val epoch = row.optString("assignmentEpoch").takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val token = row.optString("grant").takeIf(String::isNotBlank) ?: return@mapNotNull null
+            CachedGrant(phone, epoch, token)
+        }
+    }
+
+    @Synchronized
+    fun rememberSigningKey(kid: String, spki: String) {
+        require(kid.length in 1..128 && spki.length in 32..1024)
+        check(preferences.edit().putString("signingKid", kid).putString("signingSpki", spki).commit()) {
+            "Link verification key could not be saved"
+        }
+    }
+
+    @Synchronized
+    fun signingKey(): Pair<String, String>? {
+        val kid = preferences.getString("signingKid", null) ?: return null
+        val spki = preferences.getString("signingSpki", null) ?: return null
+        return (kid to spki).takeIf { kid.length in 1..128 && spki.length in 32..1024 }
     }
 
     @Synchronized

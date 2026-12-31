@@ -43,6 +43,7 @@ internal fun shouldEnqueueProofSync(pendingProofCount: Int): Boolean = pendingPr
 private const val PLAYBACK_CHECKPOINT_MILLIS = 5_000L
 
 class ScreenViewModel(private val context: Context, private val store: DeviceStore, private val api: DeviceApi, private val db: OoroDatabase, private val assets: AssetManager) : ViewModel() {
+    private var linkGattRuntime: ScreenLinkGattRuntime? = null
     private val _pairedScreenId = MutableStateFlow(store.credentials()?.screenId)
     val pairedScreenId: StateFlow<String?> = _pairedScreenId
     private val _state = MutableStateFlow<ScreenState>(if (store.credentials() == null) ScreenState.Setup() else ScreenState.Preparing)
@@ -221,19 +222,37 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             cachedStartupReady.await()
             while (true) {
                 val credentials = store.credentials()
-                if (!BuildConfig.LINK_ENABLED || credentials == null || !hasValidatedInternet()) {
+                if (!BuildConfig.LINK_ENABLED || credentials == null) {
                     _linkedPhoneLocation.value = null
                     _linkedPhoneLocationReason.value = if (BuildConfig.LINK_ENABLED) "NETWORK_OR_PAIRING_UNAVAILABLE" else "FEATURE_DISABLED"
                     delay(5_000L)
                     continue
                 }
+                if (!hasValidatedInternet()) {
+                    val current = _linkedPhoneLocation.value
+                    if (current == null || current.expiresAt <= Instant.now()) {
+                        _linkedPhoneLocation.value = null
+                        _linkedPhoneLocationReason.value = "OFFLINE_OR_STALE"
+                    }
+                    delay(1_000L)
+                    continue
+                }
                 val result = runCatching { api.linkedPhoneLocation(credentials) }
                 result.onSuccess { value ->
-                    _linkedPhoneLocation.value = value.location
-                    _linkedPhoneLocationReason.value = value.unavailableReason ?: "AVAILABLE"
+                    if (value.location != null) {
+                        _linkedPhoneLocation.value = value.location
+                        _linkedPhoneLocationReason.value = "AVAILABLE"
+                    } else if (_linkedPhoneLocationReason.value != "AVAILABLE_VIA_LINK" ||
+                        _linkedPhoneLocation.value?.expiresAt?.isAfter(Instant.now()) != true) {
+                        _linkedPhoneLocation.value = null
+                        _linkedPhoneLocationReason.value = value.unavailableReason ?: "UNAVAILABLE"
+                    }
                 }.onFailure {
-                    _linkedPhoneLocation.value = null
-                    _linkedPhoneLocationReason.value = "HTTPS_RECOVERY_FAILED"
+                    if (_linkedPhoneLocationReason.value != "AVAILABLE_VIA_LINK" ||
+                        _linkedPhoneLocation.value?.expiresAt?.isAfter(Instant.now()) != true) {
+                        _linkedPhoneLocation.value = null
+                        _linkedPhoneLocationReason.value = "HTTPS_RECOVERY_FAILED"
+                    }
                 }
                 delay(if (result.isSuccess) 5_000L else 15_000L)
             }
@@ -248,13 +267,21 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             while (true) {
                 val credentials = store.credentials()
                 if (!BuildConfig.LINK_ENABLED || credentials == null) {
+                    linkGattRuntime?.close()
+                    linkGattRuntime = null
                     grantStore.clear()
+                    if (_linkedPhoneLocationReason.value == "AVAILABLE_VIA_LINK") {
+                        _linkedPhoneLocation.value = null
+                        _linkedPhoneLocationReason.value = "NO_CURRENT_ASSIGNMENT"
+                    }
                     enrolledKeyId = null
                     grantRefreshAt = 0L
-                } else if (hasValidatedInternet()) {
-                    runCatching {
-                        val identity = com.ooro.link.LinkSigningIdentity.getOrCreate(context)
+                } else {
+                    val identity = runCatching { com.ooro.link.LinkSigningIdentity.getOrCreate(context) }.getOrNull()
+                    if (identity != null && hasValidatedInternet()) runCatching {
                         val config = api.linkConfiguration(credentials)
+                        val signing = config.getJSONObject("signing")
+                        grantStore.rememberSigningKey(signing.getString("kid"), signing.getString("spki"))
                         if (enrolledKeyId != identity.keyId) {
                             api.enrollLinkIdentity(credentials, identity.keyId, identity.publicSpki,
                                 identity.enrollmentProof(credentials.deviceId))
@@ -262,7 +289,6 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                             grantRefreshAt = 0L
                         }
                         if (System.currentTimeMillis() >= grantRefreshAt) {
-                            val signing = config.getJSONObject("signing")
                             val verifier = com.ooro.link.LinkPeerAuthorization(signing.getString("spki"),
                                 signing.getString("kid"), identity.keyId, identity.publicSpki)
                             val response = api.currentLinkGrants(credentials, identity.keyId)
@@ -270,6 +296,37 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                             grantRefreshAt = System.currentTimeMillis() + 30_000L
                         }
                     }.onFailure { Log.w("OoroLink", "Screen Link enrollment will retry after HTTPS recovery") }
+                    val cachedSigning = grantStore.signingKey()
+                    if (identity != null && cachedSigning != null && grantStore.trustedServerNow() != null) {
+                        val current = linkGattRuntime
+                        if (current == null) {
+                            val runtime = ScreenLinkGattRuntime(context, grantStore, identity, cachedSigning.second,
+                                cachedSigning.first, com.ooro.link.LinkReceiptVerifier(cachedSigning.second, cachedSigning.first),
+                                enabled = { BuildConfig.LINK_ENABLED && store.credentials()?.screenId == credentials.screenId },
+                                onPhoneLocation = { location ->
+                                    if (store.credentials()?.screenId == location.screenId && location.live(grantStore.trustedServerNow() ?: 0L)) {
+                                        _linkedPhoneLocation.value = LinkedPhoneLocation(location.eventId, location.driverId,
+                                            location.installationId, location.screenId, null, location.shiftId, location.assignmentEpoch,
+                                            Instant.ofEpochMilli(location.observedAtMillis), location.latitude, location.longitude,
+                                            location.accuracyMeters, location.speedMetersPerSecond, location.bearingDegrees,
+                                            location.source.name, location.sourceSequence,
+                                            Instant.ofEpochMilli(location.observedAtMillis + com.ooro.link.LinkDriverLocation.LIVE_LEASE_MILLIS))
+                                        _linkedPhoneLocationReason.value = "AVAILABLE_VIA_LINK"
+                                    }
+                                })
+                            linkGattRuntime = runtime
+                            runtime.start()
+                        } else current.start()
+                        if (hasValidatedInternet()) runCatching { linkGattRuntime?.flush(credentials, api) }
+                            .onFailure { Log.w("OoroLink", "Screen Link backend receipt synchronization will retry") }
+                    } else {
+                        linkGattRuntime?.close()
+                        linkGattRuntime = null
+                        if (_linkedPhoneLocationReason.value == "AVAILABLE_VIA_LINK") {
+                            _linkedPhoneLocation.value = null
+                            _linkedPhoneLocationReason.value = "NO_CURRENT_ASSIGNMENT"
+                        }
+                    }
                 }
                 delay(if (enrolledKeyId == null) 15_000L else 5_000L)
             }
@@ -1154,7 +1211,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     }
     fun retryQueue() { ProofSyncScheduler.enqueue(context, "diagnostic-retry") }
     private fun fallback(c: DeviceCredentials) = DeviceManifest(0,c.screenId,BuildConfig.DEFAULT_TIMEZONE,emptyList(),null)
-    override fun onCleared() { runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }; manifestRefreshJob?.cancel(); authorizationExpiryJob?.cancel(); reconnectJob?.cancel(); location.stop(); super.onCleared() }
+    override fun onCleared() { linkGattRuntime?.close(); linkGattRuntime = null; runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }; manifestRefreshJob?.cancel(); authorizationExpiryJob?.cancel(); reconnectJob?.cancel(); location.stop(); super.onCleared() }
     companion object { fun factory(context: Context) = object: ViewModelProvider.Factory { override fun <T:ViewModel> create(type:Class<T>):T = ScreenViewModel(context,DeviceStore(context),ApiProvider(DeviceStore(context)).api,OoroDatabase.get(context),AssetManager(context)) as T } }
 }
 

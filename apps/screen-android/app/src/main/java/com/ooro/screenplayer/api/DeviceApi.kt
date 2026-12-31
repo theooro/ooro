@@ -75,6 +75,7 @@ interface DeviceApi {
     suspend fun linkConfiguration(credentials: DeviceCredentials): JSONObject = throw UnsupportedOperationException("Link unavailable")
     suspend fun enrollLinkIdentity(credentials: DeviceCredentials, keyId: String, publicSpki: String, proof: String) { throw UnsupportedOperationException("Link unavailable") }
     suspend fun currentLinkGrants(credentials: DeviceCredentials, keyId: String): JSONObject = throw UnsupportedOperationException("Link unavailable")
+    suspend fun deliverLinkMessages(credentials: DeviceCredentials, messages: List<String>): List<String?> = throw UnsupportedOperationException("Link unavailable")
     suspend fun linkedPhoneLocation(credentials: DeviceCredentials): LinkLocationResult = LinkLocationResult(null, "UNSUPPORTED")
     suspend fun pulseContext(credentials: DeviceCredentials): JSONObject = throw UnsupportedOperationException("Pulse unavailable")
     suspend fun uploadPulse(credentials: DeviceCredentials, payload: String): JSONObject = throw UnsupportedOperationException("Pulse unavailable")
@@ -139,6 +140,16 @@ class HttpDeviceApi(private val baseUrl: String) : DeviceApi {
         require(keyId.length == 36)
         return JSONObject(request("/api/device/link/grants/current", "POST", credentials.token,
             JSONObject().put("keyId", keyId).toString())).getJSONObject("data")
+    }
+    override suspend fun deliverLinkMessages(credentials: DeviceCredentials, messages: List<String>): List<String?> {
+        if (!BuildConfig.LINK_ENABLED) return emptyList()
+        require(messages.size in 1..20 && messages.all { it.length in 1..32 * 1024 })
+        val data = JSONObject(request("/api/device/link/messages", "POST", credentials.token,
+            JSONObject().put("messages", org.json.JSONArray(messages)).toString())).getJSONObject("data")
+        val results = data.optJSONArray("results") ?: return emptyList()
+        return (0 until results.length()).map { index ->
+            results.optJSONObject(index)?.optString("receipt")?.takeIf { it.isNotBlank() && it != "null" }
+        }
     }
     override suspend fun linkedPhoneLocation(credentials: DeviceCredentials): LinkLocationResult {
         if (!BuildConfig.LINK_ENABLED) return LinkLocationResult(null, "FEATURE_DISABLED")

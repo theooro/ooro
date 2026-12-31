@@ -496,24 +496,42 @@ screen key on the active shift. The authenticated HTTPS config includes the back
 ECDH-ES/A256GCM ciphertexts, checks assignment identity and coordinates, and only returns a
 phone-derived position to the screen while it is at most 15 seconds old and at most 100 meters
 accuracy. That position remains separate from screen GNSS, playback proof and radius eligibility.
-The Driver App now enrolls its AndroidKeyStore identity, obtains the current grant over authenticated
-HTTPS, captures only duty fixes, queues signed dual-encrypted envelopes durably and sends them through
-the authenticated direct HTTPS path. Screen OS requests server-signed grants for the enrolled phone
-keys on its active driver's registered installations, verifies each against its own AndroidKeyStore
-identity, and retains them only for the current boot using monotonic expiry. Both bootstrap responses
-include authenticated server time; the Driver App refuses grants when its wall clock differs by more
-than two minutes. Screen OS keeps the existing freshness-checked HTTPS recovery path. These application
-paths still do not complete BLE integration:
-the GATT challenge-response state machine, BLE lifecycle call sites, screen-side BLE-decrypted position
-application and physical two-device failover remain outstanding. Shared native queue and receipt code lives in `packages/link-android`, included
-by both Android apps. BLE central and peripheral primitives are present but neither app starts radio
-transport. Keep Link disabled until those application and physical acceptance gates pass. Peer receipt
-alone never proves backend acceptance. Legacy queued ride records with unknown owners are retained in
-quarantine; they must never inherit the next signed-in driver's identity.
+The Driver App enrolls its AndroidKeyStore identity, obtains the current grant over authenticated
+HTTPS, captures only duty fixes, queues signed dual-encrypted envelopes durably and uses the same
+outbox for direct HTTPS and BLE. Screen OS verifies server-signed grants against its AndroidKeyStore
+identity, persists the public verification key and grant lease, and uses monotonic time tied to the
+current boot for offline validity. Its GATT peripheral starts only while the Link pilot flag is on and
+a current cached grant is valid. The Driver duty foreground service starts the GATT central after
+grant bootstrap. After process death, an authenticated Driver App dashboard refresh restarts tracking
+only for the server-reported active duty; a changed duty first closes the previous transport and
+clears its in-memory assignment state. Android 12+ scan/connect and advertise/connect permissions are
+requested by the respective applications.
 
-DeviceOS includes the shared package and reports BLE capability, but does not start transport
-until the server-grant bootstrap and authenticated peer-session lifecycle are wired and reviewed.
-The DeviceOS build flag is hard-disabled in this checkpoint.
+GATT peers are provisional until the four-message HELLO, CHALLENGE, PROOF, ACK exchange verifies the
+server grant, assignment epoch, AndroidKeyStore ES256 identities and one-use nonces. Control messages
+are MTU-fragmented and reassembled under strict size and time bounds. Location frames are refused
+until the mutual handshake succeeds and the grant remains valid. A changed or revoked online grant
+closes the session; process restart restores only same-boot leases. Phone-to-screen location frames
+are verified, durably stored under the phone producer key, decrypted for the assigned screen only,
+and exposed as phone-derived positioning only while fresh and quality-qualified. The screen submits
+the retained signed envelope through its authenticated device endpoint. Only backend-signed receipts
+release origin queue records; the screen propagates those receipts back over the authenticated BLE
+session, and the phone verifies them against the exact producer, event and digest. Direct HTTPS remains
+the recovery path for either device.
+
+An offline device cannot learn that a server assignment was revoked until its signed grant lease
+expires. The current grant maximum is one hour, so the offline revocation exposure window can be up to
+one hour; the 15-second location lease limits the age of any displayed observation but does not shorten
+that authorization window. This requires security/privacy acceptance before any pilot activation.
+Arbitrary screen-originated Pulse batching over BLE and physical two-device failover have not passed
+acceptance. Current local tests exercise mutual challenge direction, frame interruption/reassembly,
+duplicate deliveries, signed receipt verification and durable queues, but do not emulate Android radio
+behavior. Keep Link disabled until independent review, privacy acceptance and physical two-device
+failover gates pass. Legacy queued ride records with unknown owners remain quarantined and must never
+inherit the next signed-in driver's identity.
+
+DeviceOS includes shared Link protocol code but does not start transport. Its build flag is hard-disabled
+in this checkpoint.
 
 Cancelled rides cannot support ride compensation, including historical completed records with a
 cancellation event. Verification and release recheck cancellation evidence; valid ad delivery before

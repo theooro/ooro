@@ -39,10 +39,41 @@ class DriverDutyLocationService : Service() {
     private var sessionId: String? = null
     private var sessionOwner: String? = null
     private var linkPublisher: DriverLinkLocationPublisher? = null
+    private var linkCentral: com.ooro.link.LinkGattCentral? = null
+    private var linkCentralGrantId: String? = null
     private val linkMutex = Mutex()
     private val pulseSettings by lazy { com.ooro.driver.pulse.PulseSettings(this) }
     override fun onCreate() { super.onCreate(); getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "OORO duty location", NotificationManager.IMPORTANCE_LOW)) }
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int { sessionId = intent?.getStringExtra(EXTRA_SESSION_ID) ?: sessionId; if (sessionOwner == null) sessionOwner = SecureSessionStore(this).get()?.driverId; if (intent?.action == ACTION_END) { val id = sessionId; if (id == null) { stopTracking(); stopSelf() } else scope.launch { runCatching { val store = SecureSessionStore(this@DriverDutyLocationService); ApiProvider(object : SecureTokenProvider { override fun token() = store.get()?.accessToken }).api.stopDuty(id, "NOTIFICATION_ENDED", "android-notification-stop-${System.currentTimeMillis()}") }; stopTracking(); stopSelf() }; return START_NOT_STICKY }; if (sessionId == null || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) { stopSelf(); return START_NOT_STICKY }; startForeground(ID, notification()); startTracking(); return START_NOT_STICKY }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val requestedSession = intent?.getStringExtra(EXTRA_SESSION_ID)
+        if (requestedSession != null && sessionId != null && requestedSession != sessionId) {
+            stopTracking()
+            sessionOwner = SecureSessionStore(this).get()?.driverId
+        }
+        sessionId = requestedSession ?: sessionId
+        if (sessionOwner == null) sessionOwner = SecureSessionStore(this).get()?.driverId
+        if (intent?.action == ACTION_END) {
+            val id = sessionId
+            if (id == null) { stopTracking(); stopSelf() }
+            else scope.launch {
+                runCatching {
+                    val store = SecureSessionStore(this@DriverDutyLocationService)
+                    ApiProvider(object : SecureTokenProvider { override fun token() = store.get()?.accessToken }).api
+                        .stopDuty(id, "NOTIFICATION_ENDED", "android-notification-stop-${System.currentTimeMillis()}")
+                }
+                stopTracking(); stopSelf()
+            }
+            return START_NOT_STICKY
+        }
+        if (sessionId == null || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+        ) {
+            stopTracking(); stopSelf(); return START_NOT_STICKY
+        }
+        startForeground(ID, notification())
+        startTracking()
+        return START_NOT_STICKY
+    }
     private fun startTracking() {
         if (callback != null) return
         val fine = hasFineLocationPermission()
@@ -67,7 +98,10 @@ class DriverDutyLocationService : Service() {
                 linkPublisher = publisher
                 while (sessionOwner == owner && store.get()?.driverId == owner) {
                     val ready = runCatching { publisher.start() }.isSuccess
-                    if (ready) break
+                    if (ready) {
+                        ensureLinkCentral(publisher)
+                        break
+                    }
                     delay(15_000L)
                 }
             }
@@ -76,7 +110,11 @@ class DriverDutyLocationService : Service() {
                     val observedAt = capturedOnPhoneClock(fix)
                     db.dutyLocations().add(com.ooro.driver.data.DutyLocationEntity(UUID.randomUUID().toString(), id, observedAt.toString(), fix.latitude, fix.longitude, fix.accuracy, if (fix.hasSpeed()) fix.speed else null, if (fix.hasBearing()) fix.bearing else null))
                     if (com.ooro.driver.BuildConfig.LINK_ENABLED) linkMutex.withLock {
-                        runCatching { linkPublisher?.publish(fix, observedAt) }
+                        runCatching {
+                            linkPublisher?.publish(fix, observedAt)
+                            linkPublisher?.let(::ensureLinkCentral)
+                            linkCentral?.enqueueMessages(linkPublisher?.pendingMessages().orEmpty())
+                        }
                     }
                     if (com.ooro.driver.BuildConfig.PULSE_ENABLED) {
                         if (pulseSettings.needsRefresh(owner)) runCatching {
@@ -117,9 +155,37 @@ class DriverDutyLocationService : Service() {
         callback?.let { active -> client.removeLocationUpdates(active); client.requestLocationUpdates(request, active, mainLooper) }
         requestedIntervalMillis = intervalMillis
     }
+    @Synchronized
+    private fun ensureLinkCentral(publisher: DriverLinkLocationPublisher) {
+        if (!com.ooro.driver.BuildConfig.LINK_ENABLED) return
+        val grantId = publisher.currentGrantId() ?: return
+        if (linkCentral != null && linkCentralGrantId != grantId) {
+            linkCentral?.close()
+            linkCentral = null
+            linkCentralGrantId = null
+        }
+        if (linkCentral != null) return
+        val gate = publisher.gattPeerGate() ?: return
+        lateinit var relay: com.ooro.link.LinkGattCentral
+        val receiptAssembler = com.ooro.link.LinkGattControlAssembler()
+        relay = com.ooro.link.LinkGattCentral(this, gate,
+            onFrame = { _, frame ->
+                val packet = receiptAssembler.accept(frame, android.os.SystemClock.elapsedRealtime())
+                if (packet != null) {
+                    runCatching { publisher.acknowledgeReceipt(String(packet, Charsets.UTF_8)) }
+                }
+            },
+            onState = { status ->
+                if (status.contains("disconnected", ignoreCase = true) || status.contains("stopped", ignoreCase = true)) receiptAssembler.reset()
+                if (status == "grant-bound Link peer authenticated") {
+                    scope.launch { runCatching { relay.enqueueMessages(publisher.pendingMessages()) } }
+                }
+            })
+        if (relay.start()) { linkCentral = relay; linkCentralGrantId = grantId } else relay.close()
+    }
     /** The fix's own time may come from satellites. The server corrects for this phone's clock, so use that. */
     private fun capturedOnPhoneClock(fix: android.location.Location) = Instant.ofEpochMilli(System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos) / 1_000_000)
-    private fun stopTracking() { callback?.let { LocationServices.getFusedLocationProviderClient(this).removeLocationUpdates(it) }; callback = null; requestedIntervalMillis = null; lastFix = null; trackingSessionId = null; linkPublisher = null }
+    private fun stopTracking() { callback?.let { LocationServices.getFusedLocationProviderClient(this).removeLocationUpdates(it) }; callback = null; requestedIntervalMillis = null; lastFix = null; trackingSessionId = null; linkCentral?.close(); linkCentral = null; linkCentralGrantId = null; linkPublisher = null }
     private fun notification(): Notification = NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentTitle("OORO duty is active").setContentText("Location sharing is on for this duty session").setOngoing(true).addAction(NotificationCompat.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "End duty", PendingIntent.getService(this, 901, Intent(this, DriverDutyLocationService::class.java).setAction(ACTION_END).putExtra(EXTRA_SESSION_ID, sessionId).setPackage(packageName), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build()).build()
     override fun onDestroy() { stopTracking(); scope.coroutineContext.cancel(); super.onDestroy() }
     override fun onBind(intent: Intent?): IBinder? = null

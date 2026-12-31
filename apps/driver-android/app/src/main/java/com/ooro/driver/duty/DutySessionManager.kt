@@ -17,3 +17,9 @@ class DutySessionManager(private val context: Context, private val api: ApiProvi
     suspend fun stop(session: DutySessionSummary, reason: String = "DRIVER_ENDED"): DutySessionSummary = withContext(Dispatchers.IO) { val ended = api.api.stopDuty(session.id, reason, "android-duty-stop-${UUID.randomUUID()}"); context.stopService(DriverDutyLocationService.intent(context, session.id)); ended }
     companion object { fun forContext(context: Context): DutySessionManager { val store = SecureSessionStore(context); return DutySessionManager(context, ApiProvider(object : SecureTokenProvider { override fun token() = store.get()?.accessToken })) } }
 }
+
+/** A cold process can resume an already-open server duty after the authenticated dashboard reloads. */
+internal object DutyServiceRecoveryPolicy {
+    fun shouldStart(activeDutyId: String?, serviceDutyId: String?): Boolean =
+        !activeDutyId.isNullOrBlank() && activeDutyId != serviceDutyId
+}

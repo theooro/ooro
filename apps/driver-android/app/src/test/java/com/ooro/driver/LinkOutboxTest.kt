@@ -11,6 +11,8 @@ import com.ooro.link.LinkPeerJwe
 import com.ooro.link.LinkGattHandshake
 import com.ooro.link.LinkSigningIdentity
 import com.ooro.link.LinkCompactSigner
+import com.ooro.link.LinkGattControlAssembler
+import com.ooro.link.LinkGattSessionPolicy
 import com.ooro.link.LinkGattCccdPolicy
 import com.ooro.link.LinkGattConnectionPolicy
 import org.json.JSONObject
@@ -90,10 +92,36 @@ class LinkOutboxTest {
     }
 
     @Test fun peripheralAcceptsOnlySuccessfulAuthorizedConnectionsWhileRunning() {
-        assertTrue(LinkGattConnectionPolicy.shouldAccept(running = true, successful = true, peerAuthorized = true))
-        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = false, successful = true, peerAuthorized = true))
-        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = true, successful = false, peerAuthorized = true))
-        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = true, successful = true, peerAuthorized = false))
+        assertTrue(LinkGattConnectionPolicy.shouldAccept(running = true, successful = true, peerAuthorized = true, noActivePeer = true))
+        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = false, successful = true, peerAuthorized = true, noActivePeer = true))
+        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = true, successful = false, peerAuthorized = true, noActivePeer = true))
+        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = true, successful = true, peerAuthorized = false, noActivePeer = true))
+        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = true, successful = true, peerAuthorized = true, noActivePeer = false))
+        assertFalse(LinkGattSessionPolicy.canTransferPayload(grantValid = true, mutualHandshakeComplete = false))
+        assertFalse(LinkGattSessionPolicy.canTransferPayload(grantValid = false, mutualHandshakeComplete = true))
+        assertTrue(LinkGattSessionPolicy.canTransferPayload(grantValid = true, mutualHandshakeComplete = true))
+    }
+
+    @Test fun gattControlAssemblerRequiresOrderedCompleteUnexpiredFragments() {
+        val body = JSONObject().put("v", 1).put("typ", "screen-receipt").put("receipt", "signed-evidence-".repeat(12)).toString()
+        val fragments = LinkBleFrames.split(body, 32)
+        assertTrue(fragments.size > 1)
+        val receiver = LinkGattControlAssembler()
+        fragments.dropLast(1).forEachIndexed { index, fragment ->
+            assertNull(receiver.accept(fragment, 10_000L + index))
+        }
+        val complete = receiver.accept(fragments.last(), 10_000L + fragments.size)
+        assertNotNull(complete)
+        assertEquals(body, String(requireNotNull(complete), Charsets.UTF_8))
+
+        val outOfOrder = LinkGattControlAssembler()
+        assertNull(outOfOrder.accept(fragments[1], 20_000L))
+        assertNull(outOfOrder.accept(fragments[0], 20_001L))
+        assertNull(outOfOrder.accept(fragments[1], 20_002L))
+
+        val expired = LinkGattControlAssembler()
+        assertNull(expired.accept(fragments[0], 30_000L))
+        assertNull(expired.accept(fragments[1], 60_001L))
     }
 
     private fun receipt(entry: LinkOutbox.Entry, result: String = "ACCEPTED", key: PrivateKey = server.private,
@@ -316,6 +344,21 @@ class LinkOutboxTest {
         assertEquals(LinkGattHandshake.State.FAILED, screenHandshake.state)
         assertNull(phoneHandshake.receive("{}", now + 31_000, clockTrusted = true))
         assertEquals(LinkGattHandshake.State.FAILED, phoneHandshake.state)
+    }
+
+    @Test fun gattControlFramesReassembleBoundedUtf8HandshakePacketsAcrossReconnect() {
+        val packet = "{\"typ\":\"CHALLENGE\",\"proof\":\"${"x".repeat(700)}\"}"
+        val partial = LinkBleFrames.split(packet, 32)
+        val firstConnection = LinkGattControlAssembler()
+        assertNull(firstConnection.accept(partial.first(), now))
+        // A fresh connection starts from frame zero and may use a new transfer id.
+        val resumed = LinkBleFrames.split(packet, 64)
+        val secondConnection = LinkGattControlAssembler()
+        assertEquals(packet, resumed.mapNotNull { secondConnection.accept(it, now + 1) }.single().toString(Charsets.UTF_8))
+
+        val outOfOrder = LinkGattControlAssembler()
+        assertNull(outOfOrder.accept(partial[1], now))
+        assertEquals(packet, partial.mapNotNull { outOfOrder.accept(it, now + 1) }.single().toString(Charsets.UTF_8))
     }
 
     @Test fun deduplicationAndQuotaNeverEvictEarlierEvents() {
