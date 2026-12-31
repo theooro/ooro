@@ -109,6 +109,41 @@ test("3D switches vehicles, inspects cabin, maps artwork and exports transparent
   expect(errors).toEqual([]);
 });
 
+test("PNG export recovers after an encoder failure without losing the vehicle selection", async ({ page }) => {
+  test.setTimeout(90000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/studio");
+  await page.getByRole("button", { name: "Open interactive 3D" }).click();
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-state", "ready", { timeout: 30000 });
+  await page.getByRole("button", { name: "City cab", exact: true }).click();
+  await page.getByLabel("Transparent PNG").check();
+  await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
+  await page.evaluate(() => {
+    const nativeToBlob = HTMLCanvasElement.prototype.toBlob;
+    let failOnce = true;
+    HTMLCanvasElement.prototype.toBlob = function(callback, type, quality) {
+      if (failOnce) {
+        failOnce = false;
+        queueMicrotask(() => callback.call(this, null));
+        return;
+      }
+      nativeToBlob.call(this, callback, type, quality);
+    };
+  });
+
+  await page.getByRole("button", { name: "Save PNG", exact: true }).click();
+  await expect(page.locator(".studio-error")).toContainText("Snapshot failed. Your selections are preserved");
+  await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "City cab", exact: true })).toHaveAttribute("aria-pressed", "true");
+
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save PNG", exact: true }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("ooro-cab-concept.png");
+  await expect(page.getByRole("status").filter({ hasText: "PNG saved." })).toBeVisible();
+});
+
 test("wheel and mobile vertical touch remain native over an active canvas", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/studio");

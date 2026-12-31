@@ -15,6 +15,15 @@ import { useArtworkTexture } from "./use-artwork-texture";
 import type { Finish, Lighting, Placement, Placements, VehicleKind, View } from "./studio-config";
 
 export type Capture = (transparent: boolean) => Promise<Blob>;
+function withCaptureDeadline<T>(promise: Promise<T>, message: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timeout = window.setTimeout(() => reject(new Error(message)), 15_000);
+    promise.then(
+      value => { window.clearTimeout(timeout); resolve(value); },
+      error => { window.clearTimeout(timeout); reject(error); },
+    );
+  });
+}
 export interface SceneProps {
   vehicle: VehicleKind; color: string; finish: Finish; zones: Placements; lighting: Lighting;
   view: View; active: boolean; playing: boolean; reduced: boolean;
@@ -175,6 +184,8 @@ function World(props: SceneProps) {
       const previousBackground = scene.background;
       const previousTarget = gl.getRenderTarget();
       let target: WebGLRenderTarget | undefined;
+      let readback: Promise<unknown> | undefined;
+      let readbackFinished = true;
       try {
         if (floor.current) floor.current.visible = !transparent;
         if (transparent) scene.background = null;
@@ -188,7 +199,10 @@ function World(props: SceneProps) {
         gl.setRenderTarget(target);
         gl.render(scene, camera);
         const pixels = new Uint8Array(captureWidth * captureHeight * 4);
-        gl.readRenderTargetPixels(target, 0, 0, captureWidth, captureHeight, pixels);
+        readbackFinished = false;
+        readback = gl.readRenderTargetPixelsAsync(target, 0, 0, captureWidth, captureHeight, pixels);
+        readback.then(() => { readbackFinished = true; }, () => { readbackFinished = true; });
+        await withCaptureDeadline(readback, "Snapshot rendering took too long. You can retry the export.");
         if (gl.getContext().isContextLost()) throw new Error("The graphics context was lost during snapshot capture.");
         const canvas = document.createElement("canvas");
         canvas.width = captureWidth;
@@ -202,13 +216,22 @@ function World(props: SceneProps) {
           image.data.set(pixels.subarray(source, source + rowBytes), row * rowBytes);
         }
         context.putImageData(image, 0, 0);
-        return await new Promise<Blob>((resolve, reject) => {
+        const encoded = new Promise<Blob>((resolve, reject) => {
           canvas.toBlob(blob => {
-            if (blob) resolve(blob); else reject(new Error("Snapshot could not be captured."));
+            if (blob) resolve(blob); else reject(new Error("Snapshot could not be captured. You can retry the export."));
           }, "image/png");
         });
+        return await withCaptureDeadline(encoded, "PNG encoding took too long. You can retry the export.");
       } finally {
         gl.setRenderTarget(previousTarget);
+        if (target && readback && !readbackFinished) {
+          // Keep the framebuffer alive until the GPU's asynchronous readback
+          // settles. The UI can recover immediately without freeing a buffer
+          // still in use by the driver.
+          const pendingTarget = target;
+          void readback.then(() => pendingTarget.dispose(), () => pendingTarget.dispose());
+          target = undefined;
+        }
         target?.dispose();
         if (floor.current) floor.current.visible = previousFloor;
         scene.background = previousBackground;
