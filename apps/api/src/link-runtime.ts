@@ -6,7 +6,7 @@ import { prisma } from './prisma.js'
 import { ApiError, forbidden } from './errors.js'
 import { takeToken } from './domain/rate-limit.js'
 import { assertLinkEnabled, validateLinkTiming } from './domain/link-policy.js'
-import { contentDigest, envelopeSchema, LINK_LIMITS, LINK_MESSAGE_TYPES, LINK_TYP, linkServerKeys, parseDeviceKey, sealedSchema, signJws, unseal, verifyJws, type LinkServerKeys } from './domain/link-protocol.js'
+import { contentDigest, driverLocationBodySchema, envelopeSchema, LINK_LIMITS, LINK_MESSAGE_TYPES, LINK_TYP, linkServerKeys, parseDeviceKey, sealedSchema, signJws, unseal, verifyJws, type DriverLocationBody, type LinkServerKeys } from './domain/link-protocol.js'
 import { ingestPulseBatch } from './pulse-ingest.js'
 
 export type LinkActor = { type: 'DRIVER_PHONE' | 'SCREEN'; ownerId: string; deviceBinding: string; userId?: string }
@@ -129,9 +129,44 @@ export async function revokeLinkKey(actor: LinkActor, keyId: string) {
     const now = new Date()
     await tx.linkProducerKey.update({ where: { id: keyId }, data: { revokedAt: key.revokedAt ?? now } })
     await tx.linkGrant.updateMany({ where: { revokedAt: null, OR: [{ phoneKeyId: keyId }, { screenKeyId: keyId }] }, data: { revokedAt: now } })
+    await tx.linkLocationLease.deleteMany({ where: { producerKeyId: keyId } })
     await tx.auditLog.create({ data: { actorId: actor.userId ?? null, actorRole: actor.type === 'SCREEN' ? 'DEVICE' : 'DRIVER', action: 'LINK_KEY_REVOKED', entityType: 'LinkProducerKey', entityId: keyId } })
     return { keyId, revoked: true }
   })
+}
+
+/** Screen-only HTTPS recovery for the one current, still-live position lease. */
+export async function latestLinkLocation(actor: LinkActor) {
+  if (actor.type !== 'SCREEN') throw forbidden('A paired screen is required')
+  return prisma.$transaction(async tx => {
+    await validateActor(tx, actor)
+    const shift = await tx.driverShift.findFirst({ where: { displayId: actor.ownerId, endedAt: null }, orderBy: { startedAt: 'desc' } })
+    if (!shift) return { state: 'UNAVAILABLE' as const, reason: 'NO_ACTIVE_ASSIGNMENT' }
+    const grant = await tx.linkGrant.findFirst({ where: { shiftId: shift.id, displayId: actor.ownerId, revokedAt: null, expiresAt: { gt: new Date() } }, orderBy: { createdAt: 'desc' } })
+    if (!grant) return { state: 'UNAVAILABLE' as const, reason: 'NO_ACTIVE_LINK_GRANT' }
+    const assignment = await currentAssignment(tx, grant)
+    actorInGrant(actor, assignment.phone, assignment.screen)
+    const lease = await tx.linkLocationLease.findUnique({ where: { displayId: actor.ownerId } })
+    if (!lease || lease.expiresAt <= new Date() || lease.shiftId !== shift.id || lease.assignmentEpoch !== shift.id
+      || lease.driverId !== shift.driverId || lease.producerKeyId !== assignment.phone.id) {
+      return { state: 'UNAVAILABLE' as const, reason: 'NO_FRESH_AUTHORIZED_LOCATION' }
+    }
+    return {
+      state: 'AVAILABLE' as const,
+      location: {
+        eventId: lease.eventId, driverId: lease.driverId, installationId: assignment.phone.deviceBinding,
+        displayId: lease.displayId, vehicleId: shift.vehicleId, shiftId: lease.shiftId,
+        assignmentEpoch: lease.assignmentEpoch, observedAt: lease.observedAt,
+        latitude: lease.latitude, longitude: lease.longitude, accuracyM: lease.accuracyM,
+        speedMps: lease.speedMps, bearingDegrees: lease.bearingDegrees,
+        source: lease.source, sourceSequence: Number(lease.sourceSequence), expiresAt: lease.expiresAt,
+      },
+    }
+  })
+}
+
+export async function purgeExpiredLinkLocations(now = new Date()) {
+  return prisma.linkLocationLease.deleteMany({ where: { expiresAt: { lte: now } } })
 }
 
 const heartbeat = z.object({ schemaVersion: z.literal(1), network: z.enum(['WIFI', 'CELLULAR', 'ETHERNET', 'OFFLINE', 'UNKNOWN']), appVersion: z.string().max(40).optional() }).strict()
@@ -179,6 +214,8 @@ export async function deliverLinkMessage(actor: LinkActor, token: string) {
   if ('receipt' in admission) return { eventId: input.eid, receipt: admission.receipt }
   let status: 'ACCEPTED' | 'REJECTED' | 'RETRY' = 'ACCEPTED', code: string | null = null
   let result: Prisma.InputJsonValue | undefined
+  let location: DriverLocationBody | undefined
+  let locationLiveEligible = false
   try {
     const sealed = sealedSchema.parse(await unseal(input.sealed, keys.sealing.privateKey))
     if (sealed.eid !== input.eid || sealed.kid !== source.id || sealed.typ !== input.typ) throw new ApiError('LINK_ORIGIN_MISMATCH', 'The sealed content does not match its origin', 422)
@@ -190,6 +227,33 @@ export async function deliverLinkMessage(actor: LinkActor, token: string) {
       const receipt = await ingestPulseBatch({ driverId: source.ownerId, userId: admission.assignment.userId, via: actor.type === source.ownerType && actor.ownerId === source.ownerId ? 'DIRECT' : 'RELAY' }, sealed.body)
       result = receipt as unknown as Prisma.InputJsonValue
       if (receipt.counts.retry) { status = 'RETRY'; code = 'PULSE_RETRY' }
+    } else if (input.typ === 'DRIVER_LOCATION') {
+      if (source.ownerType !== 'DRIVER_PHONE' || !input.peerSealed) throw new ApiError('LINK_LOCATION_PEER_CIPHERTEXT_REQUIRED', 'Driver location must be encrypted for the assigned screen', 422)
+      const peerHeader = (() => {
+        try { return decodeProtectedHeader(input.peerSealed!) }
+        catch { throw new ApiError('LINK_LOCATION_PEER_CIPHERTEXT_INVALID', 'Driver location uses an invalid screen ciphertext', 422) }
+      })()
+      if (input.peerSealed.split('.').length !== 5 || peerHeader.alg !== 'ECDH-ES' || peerHeader.enc !== 'A256GCM' || peerHeader.typ !== 'ooro-link-peer+jwe' || peerHeader.kid !== admission.assignment.screen.id) {
+        throw new ApiError('LINK_LOCATION_PEER_CIPHERTEXT_INVALID', 'Driver location is not encrypted for the assigned screen', 422)
+      }
+      const body = driverLocationBodySchema.parse(sealed.body)
+      const observedAt = new Date(body.observedAt)
+      if (body.producer.id !== source.deviceBinding || body.installationId !== source.deviceBinding
+        || body.driverId !== admission.assignment.shift.driverId
+        || body.displayId !== admission.assignment.shift.displayId
+        || body.shiftId !== admission.assignment.shift.id || body.assignmentEpoch !== admission.assignment.shift.id
+        || +observedAt !== input.obs || +observedAt < +admission.assignment.shift.startedAt - LINK_LIMITS.clockSkewMs) {
+        throw new ApiError('LINK_LOCATION_ASSIGNMENT_MISMATCH', 'The location does not belong to this active phone and assignment', 409)
+      }
+      const ageMs = Date.now() - +observedAt
+      location = body
+      locationLiveEligible = ageMs >= 0 && ageMs <= 15_000 && body.accuracyM <= 100
+      result = {
+        type: 'DRIVER_LOCATION', schemaVersion: 1, eventId: input.eid,
+        driverId: body.driverId, installationId: body.installationId, displayId: body.displayId,
+        shiftId: body.shiftId, assignmentEpoch: body.assignmentEpoch, observedAt: body.observedAt,
+        source: body.source, sourceSequence: body.sourceSequence, liveEligible: locationLiveEligible,
+      }
     }
   } catch (error) {
     // A retry never authorizes origin deletion; configuration/availability errors remain retryable.
@@ -207,7 +271,36 @@ export async function deliverLinkMessage(actor: LinkActor, token: string) {
       const grant = await tx.linkGrant.findUniqueOrThrow({ where: { id: row.grantId } })
       if (grant.revokedAt || grant.expiresAt <= new Date()) throw forbidden()
       await validateActor(tx, actor)
-      await currentAssignment(tx, grant)
+      const assignment = await currentAssignment(tx, grant)
+      if (status === 'ACCEPTED' && location && locationLiveEligible) {
+        const observedAt = new Date(location.observedAt)
+        const expiresAt = new Date(+observedAt + 15_000)
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`link-location:${location.displayId}`}, 0))`
+        const prior = await tx.linkLocationLease.findUnique({ where: { displayId: location.displayId } })
+        // A delayed callback from the same assignment cannot replace a newer fix.
+        if (!prior || prior.shiftId !== assignment.shift.id || prior.observedAt < observedAt) {
+          await tx.linkLocationLease.upsert({
+            where: { displayId: location.displayId },
+            create: {
+              displayId: assignment.shift.displayId, driverId: assignment.shift.driverId,
+              shiftId: assignment.shift.id, assignmentEpoch: assignment.shift.id,
+              producerKeyId: source.id, eventId: input.eid, observedAt,
+              latitude: location.latitude, longitude: location.longitude, accuracyM: location.accuracyM,
+              speedMps: location.speedMps, bearingDegrees: location.bearingDegrees,
+              source: location.source, sourceSequence: BigInt(location.sourceSequence), expiresAt,
+            },
+            update: {
+              driverId: assignment.shift.driverId, shiftId: assignment.shift.id, assignmentEpoch: assignment.shift.id,
+              producerKeyId: source.id, eventId: input.eid, observedAt,
+              latitude: location.latitude, longitude: location.longitude, accuracyM: location.accuracyM,
+              speedMps: location.speedMps, bearingDegrees: location.bearingDegrees,
+              source: location.source, sourceSequence: BigInt(location.sourceSequence), expiresAt,
+            },
+          })
+        } else {
+          code = 'LINK_LOCATION_OUT_OF_ORDER'
+        }
+      }
     } catch { status = 'REJECTED'; code = 'LINK_ASSIGNMENT_ENDED' }
     const signed = await signedReceipt(keys, source.id, input.eid, digest, status, code)
     await tx.linkDelivery.update({ where: { id: row.id }, data: { status, code, receipt: signed, result, leaseUntil: null, leaseToken: null } })

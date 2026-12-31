@@ -1369,6 +1369,13 @@ internal fun technicianStateSubscriptions(section: TechnicianSection): Technicia
                         TechnicianLine("Mock backend", if (BuildConfig.USE_MOCK_BACKEND) "Enabled" else "Disabled")
                         val pulseState by com.ooro.screenplayer.pulse.ScreenPulseStatus.message.collectAsState()
                         TechnicianLine("Pulse", pulseState)
+                        val linkedPhoneLocation by vm.linkedPhoneLocation.collectAsState()
+                        val linkedPhoneReason by vm.linkedPhoneLocationReason.collectAsState()
+                        val phonePositionLabel = linkedPhoneLocation?.let {
+                            val ageSeconds = java.time.Duration.between(it.observedAt, java.time.Instant.now()).seconds.coerceAtLeast(0)
+                            "Authenticated phone fix · ${ageSeconds}s old · ±${it.accuracyM.toInt()}m · ${it.source}"
+                        } ?: linkedPhoneReason.replace('_', ' ').lowercase()
+                        TechnicianLine("Driver phone position", if (BuildConfig.LINK_ENABLED) phonePositionLabel else "disabled")
                         if (BuildConfig.PULSE_ENABLED) {
                             OutlinedButton(onClick = vm::withdrawPulseLocally, modifier = Modifier.fillMaxWidth()) { Text("STOP OPTIONAL PULSE ON THIS SCREEN") }
                             OutlinedButton(onClick = vm::allowPulseLocally, modifier = Modifier.fillMaxWidth()) { Text("ALLOW ONLY WITH CURRENT DRIVER CONSENT") }

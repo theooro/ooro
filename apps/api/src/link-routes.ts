@@ -6,7 +6,7 @@ import { authenticateDisplay, requireAuth, requirePermission, response } from '.
 import { forbidden } from './errors.js'
 import { assertLinkEnabled } from './domain/link-policy.js'
 import { LINK_LIMITS } from './domain/link-protocol.js'
-import { deliverLinkMessage, enrollLinkKey, issueLinkGrant, linkKeyConfiguration, rateLimitLink, revokeLinkKey, validateActor, type LinkActor } from './link-runtime.js'
+import { deliverLinkMessage, enrollLinkKey, issueLinkGrant, latestLinkLocation, linkKeyConfiguration, purgeExpiredLinkLocations, rateLimitLink, revokeLinkKey, validateActor, type LinkActor } from './link-runtime.js'
 
 async function actor(request: FastifyRequest, type: 'DRIVER_PHONE' | 'SCREEN'): Promise<LinkActor> {
   assertLinkEnabled()
@@ -74,6 +74,10 @@ export function registerLink(app: FastifyInstance) {
     const who = await actor(request, 'DRIVER_PHONE')
     return response(request, await diagnostics(page.parse(request.query), who.ownerId))
   })
+  app.get('/api/device/link/location', async request => {
+    const who = await actor(request, 'SCREEN')
+    return response(request, await latestLinkLocation(who))
+  })
   app.get('/api/admin/link', async request => {
     assertLinkEnabled()
     const auth = await requirePermission(request, 'link:read')
@@ -81,4 +85,15 @@ export function registerLink(app: FastifyInstance) {
     await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'LINK_DIAGNOSTICS_VIEWED', entityType: 'LinkDiagnostics', entityId: 'link', after: { returned: result.deliveries.length }, requestId: request.id } })
     return response(request, result)
   })
+}
+
+export function startLinkWorkers(background: () => boolean, failed: (error: unknown) => void) {
+  let busy = false
+  const timer = setInterval(() => {
+    if (!background() || busy) return
+    busy = true
+    void purgeExpiredLinkLocations().catch(failed).finally(() => { busy = false })
+  }, 15_000)
+  timer.unref()
+  return () => clearInterval(timer)
 }

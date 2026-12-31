@@ -483,6 +483,7 @@ model Display {
   sponsorSlotAuthorization  DisplaySponsorSlotAuthorization?
   deviceOsDevice            ManagedDevice?
   layoutAssignments         LayoutAssignment[]
+  linkLocationLease         LinkLocationLease?
 
   @@index([vehicleId, state])
   screenOsConfiguration ScreenOsConfiguration?
@@ -2748,6 +2749,7 @@ model LinkProducerKey {
   phoneGrants LinkGrant[] @relation("LinkPhoneKey")
   screenGrants LinkGrant[] @relation("LinkScreenKey")
   deliveries LinkDelivery[]
+  locationLeases LinkLocationLease[]
   @@index([ownerType, ownerId, deviceBinding, revokedAt])
 }
 
@@ -2791,4 +2793,28 @@ model LinkDelivery {
   @@unique([producerKeyId, bootId, sequence])
   @@index([receivedAt, id])
   @@index([grantId, status])
+}
+
+/** One current, short-lived phone-derived position per screen. Old observations are never a route history. */
+model LinkLocationLease {
+  displayId String @id @db.Uuid
+  driverId String @db.Uuid
+  shiftId String @db.Uuid
+  assignmentEpoch String @db.Uuid
+  producerKeyId String @db.Uuid
+  eventId String @db.Uuid
+  observedAt DateTime
+  latitude Float
+  longitude Float
+  accuracyM Float
+  speedMps Float?
+  bearingDegrees Float?
+  source String
+  sourceSequence BigInt
+  expiresAt DateTime
+  updatedAt DateTime @updatedAt
+  display Display @relation(fields: [displayId], references: [id], onDelete: Cascade)
+  producerKey LinkProducerKey @relation(fields: [producerKeyId], references: [id], onDelete: Restrict)
+  @@index([expiresAt])
+  @@index([driverId, shiftId])
 }

@@ -9,6 +9,7 @@ import { prisma } from './prisma.js'
 import { runPublishJobs } from './domain/campaign-publish-job.js'
 import { sweepNotifications } from './domain/notifications.js'
 import { startPulseWorkers } from './pulse-routes.js'
+import { startLinkWorkers } from './link-routes.js'
 import { startDocumentScanWorker } from './document-scan-worker.js'
 
 // With several processes only one of them runs the timers below.
@@ -53,10 +54,12 @@ const notificationTimer = setInterval(() => {
 notificationTimer.unref()
 
 const stopPulse = startPulseWorkers(() => background, error => app.log.error({ err: error }, 'Pulse worker failed'))
+const stopLink = startLinkWorkers(() => background, error => app.log.error({ err: error }, 'Link location lease cleanup failed'))
 const stopDocumentScan = startDocumentScanWorker(() => background, () => app.log.error('Private document scan worker failed'))
 
 const shutdown = async () => {
   stopPulse()
+  stopLink()
   stopDocumentScan()
   clearInterval(notificationTimer)
   clearInterval(publishTimer)
