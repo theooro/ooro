@@ -8,6 +8,9 @@ import com.ooro.link.LinkSyncCoordinator
 import com.ooro.link.LinkBleFrames
 import com.ooro.link.LinkPeerBinding
 import com.ooro.link.LinkPeerJwe
+import com.ooro.link.LinkGattHandshake
+import com.ooro.link.LinkSigningIdentity
+import com.ooro.link.LinkCompactSigner
 import com.ooro.link.LinkGattCccdPolicy
 import com.ooro.link.LinkGattConnectionPolicy
 import org.json.JSONObject
@@ -256,6 +259,63 @@ class LinkOutboxTest {
         assertEquals(LinkBleFrames.Receiver.Result.STORED, screenResults.last())
         assertEquals(1, driverInbox.pending(now).size)
         assertEquals(1, screenInbox.pending(now).size)
+    }
+
+    @Test fun grantBoundGattHandshakeAuthenticatesBothDirectionsBeforePayload() {
+        val serverKeys = keys()
+        val phoneKeys = keys()
+        val screenKeys = keys()
+        val phoneId = UUID.randomUUID().toString()
+        val screenId = UUID.randomUUID().toString()
+        val grantId = UUID.randomUUID().toString()
+        val epoch = UUID.randomUUID().toString()
+        fun identity(id: String, key: KeyPair) = LinkSigningIdentity(id, Base64.getEncoder().encodeToString(key.public.encoded), key.private)
+        val phone = identity(phoneId, phoneKeys)
+        val screen = identity(screenId, screenKeys)
+        val grant = LinkCompactSigner.sign(JSONObject().put("v", 1).put("gid", grantId).put("epoch", epoch).put("sid", epoch)
+            .put("iat", now - 1_000).put("exp", now + 600_000)
+            .put("phoneKey", JSONObject().put("kid", phoneId).put("spki", phone.publicSpki))
+            .put("screenKey", JSONObject().put("kid", screenId).put("spki", screen.publicSpki))
+            .put("types", org.json.JSONArray().put("DRIVER_LOCATION")).put("maxMessages", 100).put("maxBytes", 100_000)
+            .put("driver", "driver-1").put("screen", "screen-1"), serverKeys.private, "ooro-link-grant+jws", "backend-key")
+        val phoneBinding = LinkPeerBinding(grantId, epoch, phoneId, screenId, screen.publicSpki, now + 600_000,
+            setOf("DRIVER_LOCATION"), "driver-1", "screen-1")
+        val phoneHandshake = LinkGattHandshake.phone(phone, Base64.getEncoder().encodeToString(serverKeys.public.encoded), "backend-key", grant, phoneBinding)
+        val screenHandshake = LinkGattHandshake.screen(screen, Base64.getEncoder().encodeToString(serverKeys.public.encoded), "backend-key") { key, assignment ->
+            if (key == phoneId && assignment == epoch) grant else null
+        }
+
+        val hello = phoneHandshake.begin(now, clockTrusted = true)
+        assertEquals(LinkGattHandshake.State.WAITING_FOR_CHALLENGE, phoneHandshake.state)
+        assertEquals(LinkGattHandshake.State.NEW, screenHandshake.state)
+        val challenge = screenHandshake.receive(requireNotNull(hello), now, clockTrusted = true)
+        assertEquals(LinkGattHandshake.State.WAITING_FOR_PROOF, screenHandshake.state)
+        val phoneProof = phoneHandshake.receive(requireNotNull(challenge), now + 1, clockTrusted = true)
+        assertEquals(LinkGattHandshake.State.WAITING_FOR_ACK, phoneHandshake.state)
+        val ack = screenHandshake.receive(requireNotNull(phoneProof), now + 2, clockTrusted = true)
+        assertEquals(LinkGattHandshake.State.AUTHENTICATED, screenHandshake.state)
+        assertEquals(screenId, screenHandshake.peerBinding?.localKeyId)
+        assertEquals(phoneId, screenHandshake.peerBinding?.peerKeyId)
+        assertNull(phoneHandshake.receive(requireNotNull(ack), now + 3, clockTrusted = true))
+        assertEquals(LinkGattHandshake.State.AUTHENTICATED, phoneHandshake.state)
+        assertEquals(phoneId, phoneHandshake.peerBinding?.localKeyId)
+        assertEquals(screenId, phoneHandshake.peerBinding?.peerKeyId)
+    }
+
+    @Test fun gattHandshakeRejectsUnknownGrantAndExpiredChallenge() {
+        val serverKeys = keys(); val phoneKeys = keys(); val screenKeys = keys()
+        val phoneId = UUID.randomUUID().toString(); val screenId = UUID.randomUUID().toString()
+        val phone = LinkSigningIdentity(phoneId, Base64.getEncoder().encodeToString(phoneKeys.public.encoded), phoneKeys.private)
+        val screen = LinkSigningIdentity(screenId, Base64.getEncoder().encodeToString(screenKeys.public.encoded), screenKeys.private)
+        val phoneHandshake = LinkGattHandshake.phone(phone, Base64.getEncoder().encodeToString(serverKeys.public.encoded), "backend-key",
+            "invalid", LinkPeerBinding(UUID.randomUUID().toString(), UUID.randomUUID().toString(), phoneId, screenId,
+                screen.publicSpki, now + 60_000, setOf("DRIVER_LOCATION")))
+        val hello = requireNotNull(phoneHandshake.begin(now, clockTrusted = true))
+        val screenHandshake = LinkGattHandshake.screen(screen, Base64.getEncoder().encodeToString(serverKeys.public.encoded), "backend-key") { _, _ -> null }
+        assertNull(screenHandshake.receive(hello, now, clockTrusted = true))
+        assertEquals(LinkGattHandshake.State.FAILED, screenHandshake.state)
+        assertNull(phoneHandshake.receive("{}", now + 31_000, clockTrusted = true))
+        assertEquals(LinkGattHandshake.State.FAILED, phoneHandshake.state)
     }
 
     @Test fun deduplicationAndQuotaNeverEvictEarlierEvents() {
