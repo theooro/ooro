@@ -12,6 +12,8 @@ data class LinkPeerBinding internal constructor(
     val peerSpki: String,
     val expiresAt: Long,
     val allowedTypes: Set<String>,
+    val driverId: String? = null,
+    val screenId: String? = null,
 )
 
 /** Uses a backend key pinned over the authenticated HTTPS configuration endpoint. */
@@ -58,7 +60,8 @@ class LinkPeerAuthorization(signingSpki: String, signingKid: String, private val
         require(proof.getString("local") == expectedPeerKeyId && proof.getString("peer") == localKeyId)
         require(proof.getLong("exp") in (now + 1)..challenge.expiresAt)
         outstanding = null
-        LinkPeerBinding(grantId, epoch, localKeyId, expectedPeerKeyId, peer.getString("spki"), expires, allowed)
+        LinkPeerBinding(grantId, epoch, localKeyId, expectedPeerKeyId, peer.getString("spki"), expires, allowed,
+            grant.getString("driver"), grant.getString("screen"))
     }.getOrNull()
 
     @Synchronized fun cancel() { outstanding = null }

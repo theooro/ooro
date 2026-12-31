@@ -72,6 +72,27 @@ test('Link authorized direct/relay vertical slice and bounded diagnostics', { sk
       assert.equal((await call('POST', '/api/driver/link/keys', {}, {})).statusCode, 404)
     } finally { process.env.OORO_LINK_ENABLED = 'true' }
   })
+  await t.test('driver grant bootstrap binds the phone installation to the currently assigned screen key', async () => {
+    const f = await fixture()
+    const config = await call('GET', '/api/driver/link/config', f.headers)
+    assert.equal(config.statusCode, 200, config.body)
+    assert.equal(config.json().data.sealing.spki, sealing.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'))
+    const response = await call('POST', '/api/driver/link/grants/current', f.headers, { keyId: f.phoneKeyId })
+    assert.equal(response.statusCode, 200, response.body)
+    const bootstrap = response.json().data
+    const claims = await verifyJws(bootstrap.grant, signing.publicKey, LINK_TYP.grant) as {
+      driver: string; screen: string; epoch: string; phoneKey: { kid: string }; screenKey: { kid: string }
+    }
+    assert.equal(claims.driver, f.driver.id)
+    assert.equal(claims.screen, f.display.id)
+    assert.equal(claims.epoch, f.shift.id)
+    assert.equal(claims.phoneKey.kid, f.phoneKeyId)
+    assert.equal(claims.screenKey.kid, f.screenKeyId)
+    assert.equal(bootstrap.assignmentEpoch, f.shift.id)
+    assert.equal((await call('POST', '/api/driver/link/grants/current', {
+      ...f.headers, 'x-ooro-installation-id': `unowned-${randomUUID()}`,
+    }, { keyId: f.phoneKeyId })).statusCode, 403)
+  })
   await t.test('same event delivered directly and by its paired screen has one durable effect', async () => {
     const f = await fixture(), event = await f.message()
     const [direct, relayed] = await Promise.all([deliver(f, event.token), deliver(f, event.token, 'device')])

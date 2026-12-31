@@ -30,7 +30,11 @@ export async function linkKeyConfiguration() {
   return {
     version: 1,
     signing: { kid: keys.signing.kid, spki: keys.signing.spki },
-    sealing: { kid: keys.sealing.kid, jwk: keys.sealing.publicKey.export({ format: 'jwk' }) },
+    sealing: {
+      kid: keys.sealing.kid,
+      jwk: keys.sealing.publicKey.export({ format: 'jwk' }),
+      spki: keys.sealing.spki,
+    },
     limits: LINK_LIMITS,
     allowedTypes: LINK_MESSAGE_TYPES,
   }
@@ -116,6 +120,60 @@ export async function issueLinkGrant(actor: LinkActor, body: unknown) {
     const grant = existing ?? await tx.linkGrant.create({ data: { ...binding, expiresAt: new Date(now + LINK_LIMITS.grantSeconds * 1000) } })
     const payload = { v: 1, gid: grant.id, epoch: shift.id, sid: shift.id, driver: shift.driverId, screen: shift.displayId, phoneKey: { kid: assignment.phone.id, spki: assignment.phone.publicSpki }, screenKey: { kid: assignment.screen.id, spki: assignment.screen.publicSpki }, types: LINK_MESSAGE_TYPES, iat: +grant.createdAt, exp: +grant.expiresAt, maxMessages: LINK_LIMITS.maxGrantMessages, maxBytes: LINK_LIMITS.maxGrantBytes }
     return { grant: await signJws(payload, keys.signing.privateKey, LINK_TYP.grant, keys.signing.kid), grantId: grant.id, expiresAt: grant.expiresAt, assignmentEpoch: shift.id }
+  })
+}
+
+/** Driver bootstrap resolves the assigned Screen key server-side; the phone never guesses a peer id. */
+export async function issueCurrentDriverLinkGrant(actor: LinkActor, keyId: string) {
+  const keys = await configuredLinkKeys()
+  if (actor.type !== 'DRIVER_PHONE') throw forbidden('A driver installation is required')
+  const phoneKeyId = z.uuid().parse(keyId)
+  return prisma.$transaction(async tx => {
+    await validateActor(tx, actor)
+    const shift = await tx.driverShift.findFirst({
+      where: { driverId: actor.ownerId, endedAt: null },
+      orderBy: { startedAt: 'desc' },
+    })
+    if (!shift) throw forbidden('An active screen shift is required')
+    const display = await tx.display.findFirst({
+      where: { id: shift.displayId, pairingStatus: 'PAIRED', vehicleId: shift.vehicleId },
+      select: { id: true, deviceId: true },
+    })
+    if (!display) throw forbidden('The assigned screen is no longer paired')
+    const phone = await tx.linkProducerKey.findFirst({
+      where: { id: phoneKeyId, ownerType: 'DRIVER_PHONE', ownerId: shift.driverId, deviceBinding: actor.deviceBinding, revokedAt: null },
+    })
+    const screen = await tx.linkProducerKey.findFirst({
+      where: { ownerType: 'SCREEN', ownerId: display.id, deviceBinding: display.deviceId, revokedAt: null },
+      orderBy: { createdAt: 'desc' },
+    })
+    if (!phone || !screen) throw new ApiError('LINK_PEER_NOT_ENROLLED', 'Both assigned devices must enroll their Link key first', 409)
+    const assignment = await currentAssignment(tx, {
+      shiftId: shift.id, driverId: shift.driverId, displayId: shift.displayId,
+      phoneKeyId: phone.id, screenKeyId: screen.id,
+    })
+    actorInGrant(actor, assignment.phone, assignment.screen)
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`link-grant:${shift.id}`}, 0))`
+    const now = Date.now()
+    const binding = { shiftId: shift.id, driverId: shift.driverId, displayId: shift.displayId, phoneKeyId: phone.id, screenKeyId: screen.id }
+    const existing = await tx.linkGrant.findFirst({
+      where: { ...binding, revokedAt: null, expiresAt: { gt: new Date(now + 60_000) } },
+      orderBy: { createdAt: 'desc' },
+    })
+    const grant = existing ?? await tx.linkGrant.create({
+      data: { ...binding, expiresAt: new Date(now + LINK_LIMITS.grantSeconds * 1000) },
+    })
+    const payload = {
+      v: 1, gid: grant.id, epoch: shift.id, sid: shift.id, driver: shift.driverId, screen: shift.displayId,
+      phoneKey: { kid: assignment.phone.id, spki: assignment.phone.publicSpki },
+      screenKey: { kid: assignment.screen.id, spki: assignment.screen.publicSpki },
+      types: LINK_MESSAGE_TYPES, iat: +grant.createdAt, exp: +grant.expiresAt,
+      maxMessages: LINK_LIMITS.maxGrantMessages, maxBytes: LINK_LIMITS.maxGrantBytes,
+    }
+    return {
+      grant: await signJws(payload, keys.signing.privateKey, LINK_TYP.grant, keys.signing.kid),
+      grantId: grant.id, expiresAt: grant.expiresAt, assignmentEpoch: shift.id,
+    }
   })
 }
 
