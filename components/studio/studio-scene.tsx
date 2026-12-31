@@ -3,7 +3,7 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { Box3, Spherical, Vector3, type Mesh, type Object3D } from "three";
+import { Box3, RGBAFormat, SRGBColorSpace, Spherical, UnsignedByteType, Vector3, WebGLRenderTarget, type Mesh, type Object3D } from "three";
 import gsap from "gsap";
 import { VehicleModel } from "./vehicle-models";
 import { ProductionVehicle } from "./production-vehicle";
@@ -173,20 +173,43 @@ function World(props: SceneProps) {
       const previousAlpha = gl.getClearAlpha();
       const previousFloor = floor.current?.visible ?? true;
       const previousBackground = scene.background;
+      const previousTarget = gl.getRenderTarget();
+      let target: WebGLRenderTarget | undefined;
       try {
         if (floor.current) floor.current.visible = !transparent;
         if (transparent) scene.background = null;
         gl.setClearAlpha(transparent ? 0 : 1);
         gl.setPixelRatio(Math.min(2048 / Math.max(width, height), 3));
-        gl.setSize(width, height, false); gl.render(scene, camera);
+        gl.setSize(width, height, false);
+        const captureWidth = gl.domElement.width;
+        const captureHeight = gl.domElement.height;
+        target = new WebGLRenderTarget(captureWidth, captureHeight, { format: RGBAFormat, type: UnsignedByteType });
+        target.texture.colorSpace = SRGBColorSpace;
+        gl.setRenderTarget(target);
+        gl.render(scene, camera);
+        const pixels = new Uint8Array(captureWidth * captureHeight * 4);
+        gl.readRenderTargetPixels(target, 0, 0, captureWidth, captureHeight, pixels);
+        if (gl.getContext().isContextLost()) throw new Error("The graphics context was lost during snapshot capture.");
+        const canvas = document.createElement("canvas");
+        canvas.width = captureWidth;
+        canvas.height = captureHeight;
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("Snapshot image conversion is unavailable.");
+        const image = context.createImageData(captureWidth, captureHeight);
+        const rowBytes = captureWidth * 4;
+        for (let row = 0; row < captureHeight; row += 1) {
+          const source = (captureHeight - row - 1) * rowBytes;
+          image.data.set(pixels.subarray(source, source + rowBytes), row * rowBytes);
+        }
+        context.putImageData(image, 0, 0);
         return await new Promise<Blob>((resolve, reject) => {
-          const timeout = window.setTimeout(() => reject(new Error("Snapshot capture timed out.")), 15_000);
-          gl.domElement.toBlob(blob => {
-            window.clearTimeout(timeout);
+          canvas.toBlob(blob => {
             if (blob) resolve(blob); else reject(new Error("Snapshot could not be captured."));
           }, "image/png");
         });
       } finally {
+        gl.setRenderTarget(previousTarget);
+        target?.dispose();
         if (floor.current) floor.current.visible = previousFloor;
         scene.background = previousBackground;
         gl.setClearAlpha(previousAlpha); gl.setPixelRatio(ratio); gl.setSize(width, height, false); invalidate();

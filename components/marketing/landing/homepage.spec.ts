@@ -275,9 +275,13 @@ test("PageDown, End and Home retain native document navigation", async ({ page }
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/", { waitUntil: "networkidle" });
   await page.locator("body").click({ position: { x: 5, y: 500 } });
+  await page.evaluate(() => {
+    document.body.tabIndex = -1;
+    document.body.focus({ preventScroll: true });
+  });
   await page.keyboard.press("PageDown");
   await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(400);
-  await page.keyboard.press("End");
+  await page.locator("body").press("End");
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY)).toBeLessThan(10);
   // Chromium can reach the end threshold before its native key-scroll animation
   // has finished. Wait for stable frames before issuing the opposite command.
@@ -289,6 +293,6 @@ test("PageDown, End and Home retain native document navigation", async ({ page }
     };
     requestAnimationFrame(settle);
   }));
-  await page.keyboard.press("Home");
+  await page.locator("body").press("Home");
   await expect.poll(() => page.evaluate(() => scrollY)).toBeLessThan(10);
 });

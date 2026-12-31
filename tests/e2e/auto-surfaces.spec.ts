@@ -14,13 +14,22 @@ test("auto creative controls accept a grid on each placement", async ({ page }) 
     ctx.fillStyle = "red"; ctx.font = "bold 32px sans-serif"; ctx.fillText("TOP LEFT", 12, 40);
     return canvas.toDataURL("image/png").split(",")[1];
   }), "base64");
+  const setRange = async (label: string, value: number, min: number, pageStep: number) => {
+    const slider = page.getByLabel(label, { exact: true });
+    await slider.scrollIntoViewIfNeeded();
+    await slider.focus();
+    await page.keyboard.press("Home");
+    const steps = Math.round((value - min) / pageStep);
+    for (let index = 0; index < steps; index += 1) await page.keyboard.press("PageUp");
+    await expect(slider).toHaveValue(String(value));
+  };
   for (const [value, label] of [["screen", "Passenger screen"], ["rear", "Rear panel"], ["roof", "Roof branding"], ["side", "Side panels"]]) {
     await page.getByLabel("Ad surface", { exact: true }).selectOption(value);
     await page.getByLabel("Upload placement creative").setInputFiles({ name: `${value}-grid.png`, mimeType: "image/png", buffer: grid });
     await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-filename")).toHaveText(`${value}-grid.png`);
-    await page.getByLabel("Scale", { exact: true }).fill("1.2");
-    await page.getByLabel("Horizontal offset", { exact: true }).fill("0.1");
-    await page.getByLabel("Vertical offset", { exact: true }).fill("0.1");
+    await setRange("Scale", 1.25, 0.5, 0.25);
+    await setRange("Horizontal offset", 0.1, -0.5, 0.1);
+    await setRange("Vertical offset", 0.1, -0.5, 0.1);
     await page.waitForTimeout(1200);
     await page.locator(".studio-viewport").screenshot({ path: `tmp/bajaj-${value}.png` });
     await expect(page.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-pressed", "true");

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
 import { studioModelFixture } from "./fixtures/studio-model";
 
@@ -86,13 +87,19 @@ test("3D switches vehicles, inspects cabin, maps artwork and exports transparent
   await page.getByRole("button", { name: "City cab", exact: true }).click();
   await page.getByLabel("Lighting", { exact: true }).selectOption("day");
   await page.waitForTimeout(1000);
-  await page.screenshot({ path: "tmp/studio-checks/cab-3d.png", fullPage: true });
+  await page.locator(".studio-viewport").screenshot({ path: "tmp/studio-checks/cab-3d.png" });
   await page.getByLabel("Transparent PNG").check();
   const downloaded = page.waitForEvent("download");
   await page.getByRole("button", { name: "Save PNG", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "PNG saved." })).toBeVisible();
   const file = await downloaded;
   expect(file.suggestedFilename()).toBe("ooro-cab-concept.png");
-  await file.saveAs("tmp/studio-checks/cab-transparent.png");
+  const exportedPath = "tmp/studio-checks/cab-transparent.png";
+  await file.saveAs(exportedPath);
+  const exportedPng = await readFile(exportedPath);
+  expect(exportedPng.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  expect(exportedPng.readUInt32BE(16)).toBeGreaterThan(0);
+  expect(exportedPng.readUInt32BE(20)).toBeGreaterThan(0);
   await page.getByRole("button", { name: "Exit 3D" }).click();
   await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
   await expect(page.locator(".studio-viewport .studio-poster img")).toBeVisible();
