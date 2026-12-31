@@ -219,9 +219,11 @@ class LinkOutboxTest {
         val wrongHeader = b64(JSONObject().put("alg", "ECDH-ES").put("enc", "A256GCM").put("typ", "ooro-link-peer+jwe").put("kid", "another-screen"))
         val wrong = signedPeerMessage(pair, grantId, keyId = "driver-key", type = "DRIVER_LOCATION",
             peerSealed = "$wrongHeader..${b64(ByteArray(12))}.${b64(byteArrayOf(1))}.${b64(ByteArray(16))}")
-        assertEquals(LinkBleFrames.Receiver.Result.REFUSED, LinkBleFrames.split(wrong, 512).single().let { receiver.accept(it, now, true) })
+        val wrongFrames = LinkBleFrames.split(wrong, 512)
+        assertEquals(LinkBleFrames.Receiver.Result.REFUSED, wrongFrames.map { receiver.accept(it, now, true) }.last())
         val missing = signedPeerMessage(pair, grantId, keyId = "driver-key", type = "DRIVER_LOCATION")
-        assertEquals(LinkBleFrames.Receiver.Result.REFUSED, LinkBleFrames.split(missing, 512).single().let { receiver.accept(it, now, true) })
+        val missingFrames = LinkBleFrames.split(missing, 512)
+        assertEquals(LinkBleFrames.Receiver.Result.REFUSED, missingFrames.map { receiver.accept(it, now, true) }.last())
         assertThrows(IllegalArgumentException::class.java) { LinkPeerJwe.decrypt(encrypted, wrongScreen.private, "screen-key", "ooro-link-peer+jwe") }
     }
 
