@@ -67,6 +67,7 @@ test("unsupported WebGL and reduced-motion policy preserve the complete planner"
 
 test("3D switches vehicles, inspects cabin, maps artwork and exports transparent PNG", async ({ page }) => {
   test.setTimeout(90000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1440, height: 1000 });
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -75,7 +76,7 @@ test("3D switches vehicles, inspects cabin, maps artwork and exports transparent
   await page.getByRole("button", { name: "Open interactive 3D" }).click();
   await expect(page.locator(".studio-viewport")).toHaveAttribute("data-state", "ready", { timeout: 30000 });
   await expect(page.locator(".studio-viewport canvas")).toBeVisible();
-  await page.screenshot({ path: "tmp/studio-checks/auto-3d.png", fullPage: true });
+  await page.locator(".studio-viewport").screenshot({ path: "tmp/studio-checks/auto-3d.png" });
   await page.getByRole("button", { name: "Passenger screen", exact: true }).click();
   await expect(page.getByLabel("Ad surface", { exact: true })).toHaveValue("screen");
   await page.waitForTimeout(1000);

@@ -72,6 +72,7 @@ test("canonical GLB slots bind to existing controls with clearcoat, glass and HD
 
 test("brand-neutral production auto keeps every UV surface and camera preset wired", async ({ page }) => {
   test.setTimeout(90000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
@@ -81,7 +82,9 @@ test("brand-neutral production auto keeps every UV surface and camera preset wir
   await expect(page.locator(".studio-viewport")).toHaveAttribute("data-state", "ready", { timeout: 30000 });
   await expect(page.locator(".studio-error")).toBeEmpty();
   for (const [preset, placement] of [["Overview", "screen"], ["Passenger screen", "screen"], ["Rear panel", "rear"], ["Roof branding", "roof"], ["Side panels", "side"]]) {
-    await page.getByRole("button", { name: preset, exact: true }).click();
+    const cameraPreset = page.getByRole("button", { name: preset, exact: true });
+    await cameraPreset.click();
+    await expect(cameraPreset).toHaveAttribute("aria-pressed", "true");
     await page.getByLabel("Ad surface", { exact: true }).selectOption(placement);
     await expect(page.locator(".studio-viewport canvas")).toBeVisible();
   }
