@@ -10,11 +10,16 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Bundle
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.*
 import com.ooro.driver.location.LocationSamplingPolicy
+import com.ooro.driver.location.LocationQualityPolicy
 import com.ooro.driver.R
 import com.ooro.driver.data.DriverDatabase
 import com.ooro.driver.data.SecureSessionStore
@@ -33,6 +38,7 @@ class DriverDutyLocationService : Service() {
     private var callback: LocationCallback? = null
     private var requestedIntervalMillis: Long? = null
     private var lastFix: android.location.Location? = null
+    private var nativeGnssListener: LocationListener? = null
     private var sessionId: String? = null
     private var sessionOwner: String? = null
     private val pulseSettings by lazy { com.ooro.driver.pulse.PulseSettings(this) }
@@ -47,7 +53,28 @@ class DriverDutyLocationService : Service() {
             fine -> LocationSamplingPolicy.MOVING_INTERVAL_MILLIS
             else -> LocationSamplingPolicy.COARSE_INTERVAL_MILLIS
         }
-        callback = object : LocationCallback() { override fun onLocationResult(result: LocationResult) { val id = sessionId ?: return; val db = DriverDatabase.get(this@DriverDutyLocationService); val store = SecureSessionStore(this@DriverDutyLocationService); val owner = sessionOwner; if (owner == null || store.get()?.driverId != owner) { stopTracking(); stopSelf(); return }; val producer = com.ooro.driver.pulse.DriverInstallation.id(this@DriverDutyLocationService); scope.launch { result.locations.forEach { fix ->
+        callback = object : LocationCallback() {
+            override fun onLocationAvailability(availability: LocationAvailability) {
+                if (availability.isLocationAvailable) stopNativeGnssFallback() else startNativeGnssFallback()
+            }
+            override fun onLocationResult(result: LocationResult) { handleLocations(result.locations, fine) }
+        }
+        updateLocationRequest(interval, fine, com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED)
+        trackingSessionId = sessionId
+    }
+    private fun handleLocations(locations: List<Location>, fine: Boolean) {
+        val id = sessionId ?: return
+        val db = DriverDatabase.get(this@DriverDutyLocationService)
+        val store = SecureSessionStore(this@DriverDutyLocationService)
+        val owner = sessionOwner
+        if (owner == null || store.get()?.driverId != owner) { stopTracking(); stopSelf(); return }
+        val producer = com.ooro.driver.pulse.DriverInstallation.id(this@DriverDutyLocationService)
+        val nowElapsedNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        val usableLocations = locations.filter { fix ->
+            val ageMillis = (nowElapsedNanos - fix.elapsedRealtimeNanos) / 1_000_000L
+            LocationQualityPolicy.accept(fix.accuracy, ageMillis)
+        }
+        scope.launch { usableLocations.forEach { fix ->
                     val observedAt = capturedOnPhoneClock(fix)
                     db.dutyLocations().add(com.ooro.driver.data.DutyLocationEntity(UUID.randomUUID().toString(), id, observedAt.toString(), fix.latitude, fix.longitude, fix.accuracy, if (fix.hasSpeed()) fix.speed else null, if (fix.hasBearing()) fix.bearing else null))
                     if (com.ooro.driver.BuildConfig.PULSE_ENABLED) {
@@ -59,9 +86,34 @@ class DriverDutyLocationService : Service() {
                         com.ooro.driver.pulse.PulseNative(db, pulseSettings).capture(owner, { store.get()?.driverId }, id, producer, fix, observedAt)
                     }
                     if (com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED) updateSampling(fix, fine)
-                } } } }
-        updateLocationRequest(interval, fine, com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED)
-        trackingSessionId = sessionId
+                } }
+    }
+    /** Fused remains primary; use Android's GPS provider only while the fused provider reports unavailable. */
+    @SuppressLint("MissingPermission")
+    @Synchronized
+    private fun startNativeGnssFallback() {
+        if (nativeGnssListener != null || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
+        val manager = getSystemService(LocationManager::class.java)
+        if (!runCatching { manager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) return
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                if (ContextCompat.checkSelfPermission(this@DriverDutyLocationService, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                    handleLocations(listOf(location), fine = true)
+                }
+            }
+            @Suppress("DEPRECATION") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+            override fun onProviderEnabled(provider: String) = Unit
+            override fun onProviderDisabled(provider: String) { stopNativeGnssFallback() }
+        }
+        val interval = requestedIntervalMillis ?: LocationSamplingPolicy.STATIONARY_INTERVAL_MILLIS
+        runCatching { manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, interval, 0f, listener, mainLooper) }
+            .onSuccess { nativeGnssListener = listener }
+            .onFailure { android.util.Log.w("OoroLocation", "Native GNSS fallback unavailable") }
+    }
+    @Synchronized
+    private fun stopNativeGnssFallback() {
+        nativeGnssListener?.let { runCatching { getSystemService(LocationManager::class.java).removeUpdates(it) } }
+        nativeGnssListener = null
     }
     private fun hasFineLocationPermission() = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     @Synchronized
@@ -91,7 +143,7 @@ class DriverDutyLocationService : Service() {
     }
     /** The fix's own time may come from satellites. The server corrects for this phone's clock, so use that. */
     private fun capturedOnPhoneClock(fix: android.location.Location) = Instant.ofEpochMilli(System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos) / 1_000_000)
-    private fun stopTracking() { callback?.let { LocationServices.getFusedLocationProviderClient(this).removeLocationUpdates(it) }; callback = null; requestedIntervalMillis = null; lastFix = null; trackingSessionId = null }
+    private fun stopTracking() { stopNativeGnssFallback(); callback?.let { LocationServices.getFusedLocationProviderClient(this).removeLocationUpdates(it) }; callback = null; requestedIntervalMillis = null; lastFix = null; trackingSessionId = null }
     private fun notification(): Notification = NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentTitle("OORO duty is active").setContentText("Location sharing is on for this duty session").setOngoing(true).addAction(NotificationCompat.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "End duty", PendingIntent.getService(this, 901, Intent(this, DriverDutyLocationService::class.java).setAction(ACTION_END).putExtra(EXTRA_SESSION_ID, sessionId).setPackage(packageName), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build()).build()
     override fun onDestroy() { stopTracking(); scope.coroutineContext.cancel(); super.onDestroy() }
     override fun onBind(intent: Intent?): IBinder? = null
