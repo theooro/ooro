@@ -224,7 +224,7 @@ class LinkOutboxTest {
         val missing = signedPeerMessage(pair, grantId, keyId = "driver-key", type = "DRIVER_LOCATION")
         val missingFrames = LinkBleFrames.split(missing, 512)
         assertEquals(LinkBleFrames.Receiver.Result.REFUSED, missingFrames.map { receiver.accept(it, now, true) }.last())
-        assertThrows(IllegalArgumentException::class.java) { LinkPeerJwe.decrypt(encrypted, wrongScreen.private, "screen-key", "ooro-link-peer+jwe") }
+        assertThrows(java.security.GeneralSecurityException::class.java) { LinkPeerJwe.decrypt(encrypted, wrongScreen.private, "screen-key", "ooro-link-peer+jwe") }
     }
 
     @Test fun twoPeerHarnessTransfersBothDirectionsAcrossInterruptedAndDuplicateFrames() {
