@@ -41,13 +41,6 @@ object LocationCaptureGate {
 }
 
 object LocationProviderPolicy {
-    enum class FusedState { AVAILABLE, UNAVAILABLE, PLAY_SERVICES_MISSING, REGISTRATION_FAILED }
-    fun shouldUseNativeFallback(locationEngineEnabled: Boolean, fusedUnavailable: Boolean, hasFinePermission: Boolean): Boolean =
-        locationEngineEnabled && fusedUnavailable && hasFinePermission
-
-    fun shouldUseNativeFallback(locationEngineEnabled: Boolean, fusedState: FusedState, hasFinePermission: Boolean): Boolean =
-        locationEngineEnabled && fusedState != FusedState.AVAILABLE && hasFinePermission
-
     enum class PermissionAction { KEEP, RESTART_WITH_NEW_PRECISION, STOP }
     fun permissionAction(hasCoarseOrFine: Boolean, hasFine: Boolean, previousFine: Boolean): PermissionAction = when {
         !hasCoarseOrFine -> PermissionAction.STOP
@@ -56,15 +49,36 @@ object LocationProviderPolicy {
     }
 }
 
-/** Elapsed time comes from the location provider's monotonic clock, so exact replayed fixes compare safely. */
+/** Suppresses exact replays and near-identical cross-provider callbacks from one transition. */
 class LocationObservationDeduplicator(private val capacity: Int = 64) {
-    private val timestamps = LinkedHashSet<Long>()
+    private data class Observation(val elapsedRealtimeNanos: Long, val latitude: Double, val longitude: Double, val source: String)
+    private val observations = ArrayDeque<Observation>()
     init { require(capacity in 1..1024) }
 
-    @Synchronized fun firstOccurrence(elapsedRealtimeNanos: Long): Boolean {
-        if (elapsedRealtimeNanos <= 0L || elapsedRealtimeNanos in timestamps) return false
-        timestamps.add(elapsedRealtimeNanos)
-        while (timestamps.size > capacity) timestamps.remove(timestamps.first())
+    @Synchronized fun firstOccurrence(elapsedRealtimeNanos: Long, latitude: Double, longitude: Double, source: String): Boolean {
+        if (elapsedRealtimeNanos <= 0L || !latitude.isFinite() || latitude !in -90.0..90.0 ||
+            !longitude.isFinite() || longitude !in -180.0..180.0) return false
+        val duplicate = observations.any { previous ->
+            if (previous.elapsedRealtimeNanos == elapsedRealtimeNanos) return@any true
+            if (previous.source == source || kotlin.math.abs(previous.elapsedRealtimeNanos - elapsedRealtimeNanos) > CROSS_PROVIDER_WINDOW_NANOS) return@any false
+            distanceMeters(previous.latitude, previous.longitude, latitude, longitude) <= CROSS_PROVIDER_DISTANCE_METERS
+        }
+        if (duplicate) return false
+        observations.addLast(Observation(elapsedRealtimeNanos, latitude, longitude, source))
+        while (observations.size > capacity) observations.removeFirst()
         return true
+    }
+
+    private fun distanceMeters(latA: Double, lonA: Double, latB: Double, lonB: Double): Double {
+        val meanLatitude = Math.toRadians((latA + latB) / 2.0)
+        val north = Math.toRadians(latB - latA) * METERS_PER_RADIAN
+        val east = Math.toRadians(lonB - lonA) * METERS_PER_RADIAN * kotlin.math.cos(meanLatitude)
+        return kotlin.math.sqrt(north * north + east * east)
+    }
+
+    private companion object {
+        const val CROSS_PROVIDER_WINDOW_NANOS = 2_000_000_000L
+        const val CROSS_PROVIDER_DISTANCE_METERS = 5.0
+        const val METERS_PER_RADIAN = 6_371_000.0
     }
 }

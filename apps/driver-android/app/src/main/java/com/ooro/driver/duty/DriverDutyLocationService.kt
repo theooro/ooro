@@ -25,6 +25,7 @@ import com.ooro.driver.location.LocationQualityPolicy
 import com.ooro.driver.location.LocationCaptureGate
 import com.ooro.driver.location.LocationObservationDeduplicator
 import com.ooro.driver.location.LocationProviderPolicy
+import com.ooro.driver.location.LocationProviderLifecycle
 import com.ooro.driver.R
 import com.ooro.driver.data.DriverDatabase
 import com.ooro.driver.data.SecureSessionStore
@@ -44,9 +45,9 @@ class DriverDutyLocationService : Service() {
     private var requestedIntervalMillis: Long? = null
     private var lastFix: android.location.Location? = null
     private var nativeGnssListener: LocationListener? = null
-    @Volatile private var nativeFallbackNeeded = false
     @Volatile private var trackingGeneration = 0L
     @Volatile private var fusedRequestGeneration = 0L
+    private val providerLifecycle = LocationProviderLifecycle()
     private val observationDeduplicator = LocationObservationDeduplicator()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastFinePermission: Boolean? = null
@@ -119,14 +120,18 @@ class DriverDutyLocationService : Service() {
         }
         callback = object : LocationCallback() {
             override fun onLocationAvailability(availability: LocationAvailability) {
-                val fusedState = if (availability.isLocationAvailable) LocationProviderPolicy.FusedState.AVAILABLE else LocationProviderPolicy.FusedState.UNAVAILABLE
-                if (LocationProviderPolicy.shouldUseNativeFallback(com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED, fusedState, fine)) startNativeGnssFallback(generation, dutyId, owner, captureAssignmentEpoch) else stopNativeGnssFallback()
+                if (availability.isLocationAvailable) {
+                    if (providerLifecycle.fusedAvailable(generation)) stopNativeGnssFallback()
+                } else if (providerLifecycle.fusedUnavailable(generation)) {
+                    startNativeGnssFallback(generation, dutyId, owner, captureAssignmentEpoch)
+                }
             }
             override fun onLocationResult(result: LocationResult) {
-                stopNativeGnssFallback()
+                if (providerLifecycle.fusedAvailable(generation)) stopNativeGnssFallback()
                 handleLocations(result.locations, fine, generation, dutyId, owner, captureAssignmentEpoch, "FUSED")
             }
         }
+        providerLifecycle.begin(generation, com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED, fine)
         trackingSessionId = dutyId
         updateLocationRequest(interval, fine, com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED)
         mainHandler.removeCallbacks(permissionMonitor)
@@ -144,7 +149,7 @@ class DriverDutyLocationService : Service() {
             if (!fix.hasAccuracy() || fix.elapsedRealtimeNanos <= 0L || fix.elapsedRealtimeNanos > nowElapsedNanos) return@filter false
             val ageMillis = (nowElapsedNanos - fix.elapsedRealtimeNanos) / 1_000_000L
             val quality = LocationQualityPolicy.assess(fix.latitude, fix.longitude, fix.hasAccuracy(), fix.accuracy, ageMillis)
-            quality.rawAccepted && observationDeduplicator.firstOccurrence(fix.elapsedRealtimeNanos)
+            quality.rawAccepted && observationDeduplicator.firstOccurrence(fix.elapsedRealtimeNanos, fix.latitude, fix.longitude, source)
         }
         scope.launch {
             for (fix in usableLocations) {
@@ -169,30 +174,34 @@ class DriverDutyLocationService : Service() {
     @SuppressLint("MissingPermission")
     @Synchronized
     private fun startNativeGnssFallback(generation: Long, dutyId: String, owner: String, captureAssignmentEpoch: String?) {
-        if (!LocationProviderPolicy.shouldUseNativeFallback(com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED, LocationProviderPolicy.FusedState.UNAVAILABLE, hasFineLocationPermission())) return
+        if (!providerLifecycle.acceptsNativeCallback(generation)) return
         if (!captureStillAuthorized(generation, dutyId, owner, SecureSessionStore(this).get()?.driverId, captureAssignmentEpoch)) return
         if (nativeGnssListener != null) return
         val manager = getSystemService(LocationManager::class.java)
         if (!runCatching { manager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) return
-        nativeFallbackNeeded = true
         val listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
-                if (nativeFallbackNeeded) {
+                if (providerLifecycle.acceptsNativeCallback(generation)) {
                     handleLocations(listOf(location), fine = true, generation = generation, dutyId = dutyId, owner = owner, captureAssignmentEpoch = captureAssignmentEpoch, source = "NATIVE_GNSS")
                 }
             }
             @Suppress("DEPRECATION") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
-            override fun onProviderEnabled(provider: String) = Unit
-            override fun onProviderDisabled(provider: String) { stopNativeGnssFallback() }
+            override fun onProviderEnabled(provider: String) {
+                if (provider == LocationManager.GPS_PROVIDER && providerLifecycle.acceptsNativeCallback(generation)) {
+                    startNativeGnssFallback(generation, dutyId, owner, captureAssignmentEpoch)
+                }
+            }
+            override fun onProviderDisabled(provider: String) {
+                if (provider == LocationManager.GPS_PROVIDER) stopNativeGnssFallback()
+            }
         }
         val interval = requestedIntervalMillis ?: LocationSamplingPolicy.STATIONARY_INTERVAL_MILLIS
         runCatching { manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, interval, 0f, listener, mainLooper) }
             .onSuccess { nativeGnssListener = listener }
-            .onFailure { nativeFallbackNeeded = false; android.util.Log.w("OoroLocation", "Native GNSS fallback unavailable") }
+            .onFailure { android.util.Log.w("OoroLocation", "Native GNSS fallback unavailable") }
     }
     @Synchronized
     private fun stopNativeGnssFallback() {
-        nativeFallbackNeeded = false
         nativeGnssListener?.let { runCatching { getSystemService(LocationManager::class.java).removeUpdates(it) } }
         nativeGnssListener = null
     }
@@ -230,13 +239,13 @@ class DriverDutyLocationService : Service() {
         val requestGeneration = ++fusedRequestGeneration
         val client = runCatching { LocationServices.getFusedLocationProviderClient(this) }.getOrNull()
         if (client == null) {
-            if (LocationProviderPolicy.shouldUseNativeFallback(locationEngineEnabled, LocationProviderPolicy.FusedState.PLAY_SERVICES_MISSING, finePermission)) startNativeGnssFallback(generation, dutyId, owner, captureAssignmentEpoch)
+            if (providerLifecycle.registrationFailed(generation)) startNativeGnssFallback(generation, dutyId, owner, captureAssignmentEpoch)
             return
         }
         fun requestIsCurrent() = active === callback && requestGeneration == fusedRequestGeneration &&
             captureStillAuthorized(generation, dutyId, owner, SecureSessionStore(this).get()?.driverId, captureAssignmentEpoch)
         fun fallbackAfterRegistrationFailure() {
-            if (requestIsCurrent() && LocationProviderPolicy.shouldUseNativeFallback(locationEngineEnabled, LocationProviderPolicy.FusedState.REGISTRATION_FAILED, finePermission)) {
+            if (requestIsCurrent() && providerLifecycle.registrationFailed(generation)) {
                 startNativeGnssFallback(generation, dutyId, owner, captureAssignmentEpoch)
             }
         }
@@ -260,6 +269,7 @@ class DriverDutyLocationService : Service() {
     private fun capturedOnPhoneClock(fix: android.location.Location) = Instant.ofEpochMilli(System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos) / 1_000_000)
     private fun stopTracking() {
         synchronized(this) { trackingGeneration++; fusedRequestGeneration++ }
+        providerLifecycle.stop()
         mainHandler.removeCallbacks(permissionMonitor)
         stopNativeGnssFallback()
         val oldCallback = callback
