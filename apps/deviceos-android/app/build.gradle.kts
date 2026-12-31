@@ -5,9 +5,11 @@ plugins {
 }
 
 android {
+    sourceSets["main"].java.srcDir(rootProject.file("../../packages/link-android/src/main/kotlin"))
     namespace = "com.ooro.deviceagent"
     compileSdk = 35
     defaultConfig {
+        buildConfigField("boolean", "LINK_ENABLED", "false")
         applicationId = "com.ooro.deviceagent"
         minSdk = 26
         targetSdk = 35
