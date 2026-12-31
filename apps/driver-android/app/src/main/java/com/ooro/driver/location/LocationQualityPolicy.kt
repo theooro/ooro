@@ -77,8 +77,8 @@ class LocationObservationDeduplicator(private val capacity: Int = 64) {
     }
 
     private companion object {
-        const val CROSS_PROVIDER_WINDOW_NANOS = 2_000_000_000L
-        const val CROSS_PROVIDER_DISTANCE_METERS = 5.0
+        const val CROSS_PROVIDER_WINDOW_NANOS = 250_000_000L
+        const val CROSS_PROVIDER_DISTANCE_METERS = 2.0
         const val METERS_PER_RADIAN = 6_371_000.0
     }
 }

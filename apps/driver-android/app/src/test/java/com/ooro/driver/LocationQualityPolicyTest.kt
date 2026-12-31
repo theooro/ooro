@@ -100,8 +100,8 @@ class LocationQualityPolicyTest {
     @Test fun crossProviderTransitionDeduplicatesNearbyCallbacksButKeepsDistinctObservations() {
         val seen = LocationObservationDeduplicator()
         assertTrue(seen.firstOccurrence(1_000_000_000L, 12.0, 77.0, "FUSED"))
-        assertFalse(seen.firstOccurrence(1_700_000_000L, 12.00001, 77.00001, "NATIVE_GNSS"))
-        assertTrue(seen.firstOccurrence(1_700_000_000L, 12.001, 77.001, "NATIVE_GNSS"))
-        assertTrue(seen.firstOccurrence(3_200_000_000L, 12.0, 77.0, "NATIVE_GNSS"))
+        assertFalse(seen.firstOccurrence(1_100_000_000L, 12.00001, 77.00001, "NATIVE_GNSS"))
+        assertTrue("a distinct one-second moving sample is retained", seen.firstOccurrence(2_000_000_000L, 12.00004, 77.0, "NATIVE_GNSS"))
+        assertTrue("the next moving sample is retained", seen.firstOccurrence(3_000_000_000L, 12.00008, 77.0, "FUSED"))
     }
 }
