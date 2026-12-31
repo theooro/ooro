@@ -86,14 +86,15 @@ test("3D switches vehicles, inspects cabin, maps artwork and exports transparent
   await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-filename")).toHaveText("brand.png");
   await page.getByLabel("Rotation", { exact: true }).fill("30");
   await page.getByRole("button", { name: "City cab", exact: true }).click();
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-model-state", "ready", { timeout: 30000 });
   await page.getByLabel("Lighting", { exact: true }).selectOption("day");
   await page.waitForTimeout(1000);
   await page.locator(".studio-viewport").screenshot({ path: "tmp/studio-checks/cab-3d.png" });
   await page.getByLabel("Transparent PNG").check();
   const downloaded = page.waitForEvent("download");
   await page.getByRole("button", { name: "Save PNG", exact: true }).click();
-  await expect(page.getByRole("status").filter({ hasText: "PNG saved." })).toBeVisible();
   const file = await downloaded;
+  await expect(page.getByRole("status").filter({ hasText: "PNG export ready." })).toBeVisible();
   expect(file.suggestedFilename()).toBe("ooro-cab-concept.png");
   const exportedPath = "tmp/studio-checks/cab-transparent.png";
   await file.saveAs(exportedPath);
@@ -117,6 +118,7 @@ test("PNG export recovers after an encoder failure without losing the vehicle se
   await page.getByRole("button", { name: "Open interactive 3D" }).click();
   await expect(page.locator(".studio-viewport")).toHaveAttribute("data-state", "ready", { timeout: 30000 });
   await page.getByRole("button", { name: "City cab", exact: true }).click();
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-model-state", "ready", { timeout: 30000 });
   await page.getByLabel("Transparent PNG").check();
   await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
   await page.evaluate(() => {
@@ -141,7 +143,7 @@ test("PNG export recovers after an encoder failure without losing the vehicle se
   await page.getByRole("button", { name: "Save PNG", exact: true }).click();
   const file = await download;
   expect(file.suggestedFilename()).toBe("ooro-cab-concept.png");
-  await expect(page.getByRole("status").filter({ hasText: "PNG saved." })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "PNG export ready." })).toBeVisible();
 });
 
 test("wheel and mobile vertical touch remain native over an active canvas", async ({ page }) => {
