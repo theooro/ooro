@@ -211,7 +211,8 @@ class LinkOutboxTest {
         val location = JSONObject().put("purpose", "SCREEN_POSITIONING").put("schemaVersion", 1).put("latitude", 12.9716).put("longitude", 77.5946).toString()
         val encrypted = LinkPeerJwe.encrypt(location.toByteArray(), Base64.getEncoder().encodeToString(screenKey.public.encoded), "screen-key", "ooro-link-peer+jwe")
         val correct = signedPeerMessage(pair, grantId, keyId = "driver-key", type = "DRIVER_LOCATION", peerSealed = encrypted)
-        assertEquals(LinkBleFrames.Receiver.Result.STORED, LinkBleFrames.split(correct, 512).single().let { receiver.accept(it, now, true) })
+        val correctResult = LinkBleFrames.split(correct, 512).map { receiver.accept(it, now, true) }.last()
+        assertEquals(LinkBleFrames.Receiver.Result.STORED, correctResult)
         assertEquals(location, String(LinkPeerJwe.decrypt(encrypted, screenKey.private, "screen-key", "ooro-link-peer+jwe")))
 
         val wrongScreen = keys()
