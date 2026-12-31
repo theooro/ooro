@@ -2,6 +2,8 @@ package com.ooro.driver
 
 import com.ooro.link.LinkCompactSigner
 import com.ooro.link.LinkJwsVerifier
+import com.ooro.link.LinkPeerAuthorization
+import com.ooro.link.LinkSigningIdentity
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
@@ -41,5 +43,39 @@ class LinkSigningIdentityTest {
         assertEquals(nonce, verified.getString("nonce"))
         assertEquals(id, verified.getString("local"))
         assertEquals(peer, verified.getString("peer"))
+    }
+
+    @Test fun mutualChallengeResponseVerifiesTheRemoteSignerAndLocalRecipient() {
+        val phonePair = pair(); val screenPair = pair(); val backend = pair()
+        val phoneId = UUID.randomUUID().toString(); val screenId = UUID.randomUUID().toString()
+        val grantId = UUID.randomUUID().toString(); val epoch = UUID.randomUUID().toString()
+        val backendKid = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val phoneSpki = Base64.getEncoder().encodeToString(phonePair.public.encoded)
+        val screenSpki = Base64.getEncoder().encodeToString(screenPair.public.encoded)
+        val phone = LinkSigningIdentity(phoneId, phoneSpki, phonePair.private)
+        val screen = LinkSigningIdentity(screenId, screenSpki, screenPair.private)
+        val grant = JSONObject().put("v", 1).put("gid", grantId).put("epoch", epoch).put("sid", epoch)
+            .put("driver", UUID.randomUUID().toString()).put("screen", UUID.randomUUID().toString())
+            .put("phoneKey", JSONObject().put("kid", phoneId).put("spki", phoneSpki))
+            .put("screenKey", JSONObject().put("kid", screenId).put("spki", screenSpki))
+            .put("types", org.json.JSONArray(listOf("DRIVER_LOCATION"))).put("iat", now - 1)
+            .put("exp", now + 60_000).put("maxMessages", 100).put("maxBytes", 4096)
+        val grantToken = LinkCompactSigner.sign(grant, backend.private, "ooro-link-grant+jws", backendKid)
+        val backendSpki = Base64.getEncoder().encodeToString(backend.public.encoded)
+        val phoneAuthorization = LinkPeerAuthorization(backendSpki, backendKid, phoneId)
+        val screenAuthorization = LinkPeerAuthorization(backendSpki, backendKid, screenId)
+
+        val phoneChallenge = phoneAuthorization.challenge(now)
+        val screenProof = screen.peerChallengeProof(grantId, epoch, phoneChallenge.nonce, screenId, phoneId, phoneChallenge.expiresAt)
+        val phoneBinding = phoneAuthorization.authorize(grantToken, screenProof, screenId, epoch, now, clockTrusted = true)
+        assertNotNull(phoneBinding)
+        assertEquals(screenId, phoneBinding!!.peerKeyId)
+
+        val screenChallenge = screenAuthorization.challenge(now)
+        val phoneProof = phone.peerChallengeProof(grantId, epoch, screenChallenge.nonce, phoneId, screenId, screenChallenge.expiresAt)
+        val screenBinding = screenAuthorization.authorize(grantToken, phoneProof, phoneId, epoch, now, clockTrusted = true)
+        assertNotNull(screenBinding)
+        assertEquals(phoneId, screenBinding!!.peerKeyId)
     }
 }

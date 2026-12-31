@@ -489,7 +489,9 @@ The Screen OS now has a feature-gated HTTPS recovery call and a separately surfa
 phone-position state. It does not feed that state into native screen telemetry, playback proofs or
 radius delivery. `LinkSigningIdentity` adds an AndroidKeyStore P-256 signing identity and ES256
 enrollment/challenge proof primitives; its private key remains in AndroidKeyStore and a missing key
-rotates the key id. Grant bootstrap, application use of those proofs, GATT lifecycle call sites, driver
+rotates the key id. Mutual proof verification binds the JWS signer in `local` and the recipient in
+`peer`, with a grant-bound round-trip test for phone and screen. Grant bootstrap, application use of
+those proofs, GATT lifecycle call sites, driver
 location capture, screen-side BLE-decrypted position application and full physical two-device failover
 are still outstanding. Shared native queue and receipt code lives in `packages/link-android`, included
 by both Android apps. BLE central and peripheral primitives are present but neither app starts radio

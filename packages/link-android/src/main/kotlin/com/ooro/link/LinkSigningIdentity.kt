@@ -68,7 +68,7 @@ object LinkCompactSigner {
     private val encoder = Base64.getUrlEncoder().withoutPadding()
 
     fun sign(payload: JSONObject, privateKey: PrivateKey, type: String, keyId: String): String {
-        require(type in setOf("ooro-link-key+jws", "ooro-link-peer+jws", "ooro-link-msg+jws"))
+        require(type in setOf("ooro-link-key+jws", "ooro-link-peer+jws", "ooro-link-msg+jws", "ooro-link-grant+jws"))
         UUID.fromString(keyId)
         val protected = encoder.encodeToString(JSONObject().put("alg", "ES256").put("typ", type).put("kid", keyId)
             .toString().toByteArray(StandardCharsets.UTF_8))
