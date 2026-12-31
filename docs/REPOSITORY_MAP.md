@@ -104,6 +104,9 @@ quarantine is an additive Room migration in `data/DriverDatabase.kt`.
 Screen OS direct HTTPS recovery for the latest short-lived, assignment-bound driver phone fix is in
 `apps/screen-android/.../api/DeviceApi.kt` and `ScreenViewModel.kt`; it remains a separate source from
 screen-native location and is shown in technician diagnostics only when Link is enabled.
+AndroidKeyStore Link identity and ES256 enrollment/challenge proofs are in
+`packages/link-android/src/main/kotlin/com/ooro/link/LinkSigningIdentity.kt`; clients still need to
+wire these primitives to authenticated config, enrollment and grant endpoints.
 Finance reconciliation inventories: `apps/api/scripts/preflight-money-workflow.sql` and
 `preflight-cancelled-earnings.sql`; immutable reaccrual and cancellation boundary regressions
 live beside their domain modules.
