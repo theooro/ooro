@@ -118,7 +118,12 @@ export async function issueLinkGrant(actor: LinkActor, body: unknown) {
     const now = Date.now()
     const existing = await tx.linkGrant.findFirst({ where: { ...binding, revokedAt: null, expiresAt: { gt: new Date(now + 60_000) } }, orderBy: { createdAt: 'desc' } })
     const grant = existing ?? await tx.linkGrant.create({ data: { ...binding, expiresAt: new Date(now + LINK_LIMITS.grantSeconds * 1000) } })
-    const payload = { v: 1, gid: grant.id, epoch: shift.id, sid: shift.id, driver: shift.driverId, screen: shift.displayId, phoneKey: { kid: assignment.phone.id, spki: assignment.phone.publicSpki }, screenKey: { kid: assignment.screen.id, spki: assignment.screen.publicSpki }, types: LINK_MESSAGE_TYPES, iat: +grant.createdAt, exp: +grant.expiresAt, maxMessages: LINK_LIMITS.maxGrantMessages, maxBytes: LINK_LIMITS.maxGrantBytes }
+    let locationExp = grant.locationAuthorizedUntil ? +grant.locationAuthorizedUntil : 0
+    if (actor.type === 'DRIVER_PHONE') {
+      locationExp = now + LINK_LIMITS.locationAuthorizationSeconds * 1000
+      await tx.linkGrant.update({ where: { id: grant.id }, data: { locationAuthorizedUntil: new Date(locationExp) } })
+    }
+    const payload = { v: 1, gid: grant.id, epoch: shift.id, sid: shift.id, driver: shift.driverId, screen: shift.displayId, phoneKey: { kid: assignment.phone.id, spki: assignment.phone.publicSpki }, screenKey: { kid: assignment.screen.id, spki: assignment.screen.publicSpki }, types: LINK_MESSAGE_TYPES, iat: +grant.createdAt, exp: +grant.expiresAt, locationExp, maxMessages: LINK_LIMITS.maxGrantMessages, maxBytes: LINK_LIMITS.maxGrantBytes }
     return { grant: await signJws(payload, keys.signing.privateKey, LINK_TYP.grant, keys.signing.kid), grantId: grant.id, expiresAt: grant.expiresAt, assignmentEpoch: shift.id }
   })
 }
@@ -163,11 +168,14 @@ export async function issueCurrentDriverLinkGrant(actor: LinkActor, keyId: strin
     const grant = existing ?? await tx.linkGrant.create({
       data: { ...binding, expiresAt: new Date(now + LINK_LIMITS.grantSeconds * 1000) },
     })
+    const locationExp = now + LINK_LIMITS.locationAuthorizationSeconds * 1000
+    await tx.linkGrant.update({ where: { id: grant.id }, data: { locationAuthorizedUntil: new Date(locationExp) } })
     const payload = {
       v: 1, gid: grant.id, epoch: shift.id, sid: shift.id, driver: shift.driverId, screen: shift.displayId,
       phoneKey: { kid: assignment.phone.id, spki: assignment.phone.publicSpki },
       screenKey: { kid: assignment.screen.id, spki: assignment.screen.publicSpki },
       types: LINK_MESSAGE_TYPES, iat: +grant.createdAt, exp: +grant.expiresAt,
+      locationExp,
       maxMessages: LINK_LIMITS.maxGrantMessages, maxBytes: LINK_LIMITS.maxGrantBytes,
     }
     return {
@@ -230,11 +238,13 @@ export async function issueCurrentScreenLinkGrants(actor: LinkActor, screenKeyId
       const grant = existing ?? await tx.linkGrant.create({
         data: { ...binding, expiresAt: new Date(now + LINK_LIMITS.grantSeconds * 1000) },
       })
+      const locationExp = grant.locationAuthorizedUntil ? +grant.locationAuthorizedUntil : 0
       const payload = {
         v: 1, gid: grant.id, epoch: shift.id, sid: shift.id, driver: shift.driverId, screen: display.id,
         phoneKey: { kid: assignment.phone.id, spki: assignment.phone.publicSpki },
         screenKey: { kid: assignment.screen.id, spki: assignment.screen.publicSpki },
         types: LINK_MESSAGE_TYPES, iat: +grant.createdAt, exp: +grant.expiresAt,
+        locationExp,
         maxMessages: LINK_LIMITS.maxGrantMessages, maxBytes: LINK_LIMITS.maxGrantBytes,
       }
       grants.push({
@@ -347,6 +357,15 @@ export async function deliverLinkMessage(actor: LinkActor, token: string) {
   let location: DriverLocationBody | undefined
   let locationLiveEligible = false
   try {
+    const locationGrant = input.typ === 'DRIVER_LOCATION'
+      ? await prisma.linkGrant.findUnique({ where: { id: input.gid! }, select: { locationAuthorizedUntil: true } })
+      : null
+    if (input.typ === 'DRIVER_LOCATION' && (!locationGrant?.locationAuthorizedUntil
+      || +locationGrant.locationAuthorizedUntil <= Date.now()
+      || input.locationExp !== +locationGrant.locationAuthorizedUntil
+      || input.exp > input.locationExp)) {
+      throw new ApiError('LINK_LOCATION_AUTHORIZATION_EXPIRED', 'Refresh the location-sharing authorization before sending phone positioning', 409)
+    }
     const sealed = sealedSchema.parse(await unseal(input.sealed, keys.sealing.privateKey))
     if (sealed.eid !== input.eid || sealed.kid !== source.id || sealed.typ !== input.typ) throw new ApiError('LINK_ORIGIN_MISMATCH', 'The sealed content does not match its origin', 422)
     if (input.typ === 'HEARTBEAT') result = heartbeat.parse(sealed.body)

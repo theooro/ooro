@@ -4,7 +4,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { app } from './server.js'
 import { prisma } from './prisma.js'
 import { hashSecret, issueTokens } from './http.js'
-import { contentDigest, LINK_TYP, seal, signJws, verifyJws, type LinkEnvelope } from './domain/link-protocol.js'
+import { contentDigest, LINK_LIMITS, LINK_TYP, seal, signJws, verifyJws, type LinkEnvelope } from './domain/link-protocol.js'
 import { CONSENT_DOCUMENTS, CONSENT_PURPOSES } from './domain/consent-documents.js'
 import { consentHash } from './domain/driver-consent.js'
 import { pulseConfig } from './domain/pulse.js'
@@ -41,13 +41,17 @@ test('Link authorized direct/relay vertical slice and bounded diagnostics', { sk
     const requested = await call('POST', '/api/driver/link/grants', headers, { shiftId: shift.id, phoneKeyId, screenKeyId })
     assert.equal(requested.statusCode, 200, requested.body)
     const grant = requested.json().data as { grantId: string; grant: string; expiresAt: string }
+    const grantClaims = await verifyJws(grant.grant, signing.publicKey, LINK_TYP.grant) as { locationExp: number }
     let sequence = 0
     const boot = randomUUID()
     async function message(body: object = { schemaVersion: 1, network: 'OFFLINE' }, changes: Partial<LinkEnvelope> = {}) {
       const eid = changes.eid ?? randomUUID()
       const typ = changes.typ ?? 'HEARTBEAT'
       const sealed = await seal({ eid, kid: phoneKeyId, typ, body }, sealing.publicKey, 'synthetic-sealing-key')
-      const envelope: LinkEnvelope = { v: 1, eid, typ, obs: Date.now(), exp: Date.now() + 60_000, seq: sequence++, boot, gid: grant.grantId, sealed, ...changes }
+      const envelope: LinkEnvelope = { v: 1, eid, typ, obs: Date.now(),
+        exp: Date.now() + (typ === 'DRIVER_LOCATION' ? 15_000 : 60_000),
+        ...(typ === 'DRIVER_LOCATION' ? { locationExp: grantClaims.locationExp } : {}),
+        seq: sequence++, boot, gid: grant.grantId, sealed, ...changes }
       return { token: await signJws(envelope, phoneKey.privateKey, LINK_TYP.message, phoneKeyId), envelope }
     }
     return { user, driver, device, vehicle, display, access, shift, headers, screenHeaders, phoneKeyId, screenKeyId, phoneKey, screenKey, grant, message }
@@ -82,13 +86,17 @@ test('Link authorized direct/relay vertical slice and bounded diagnostics', { sk
     const bootstrap = response.json().data
     assert.ok(Number.isFinite(Date.parse(bootstrap.serverTime)))
     const claims = await verifyJws(bootstrap.grant, signing.publicKey, LINK_TYP.grant) as {
-      driver: string; screen: string; epoch: string; phoneKey: { kid: string }; screenKey: { kid: string }
+      driver: string; screen: string; epoch: string; locationExp: number; exp: number; phoneKey: { kid: string }; screenKey: { kid: string }
     }
     assert.equal(claims.driver, f.driver.id)
     assert.equal(claims.screen, f.display.id)
     assert.equal(claims.epoch, f.shift.id)
     assert.equal(claims.phoneKey.kid, f.phoneKeyId)
     assert.equal(claims.screenKey.kid, f.screenKeyId)
+    assert.ok(claims.locationExp > Date.now() && claims.locationExp <= Date.now() + LINK_LIMITS.locationAuthorizationSeconds * 1000)
+    assert.ok(claims.locationExp < claims.exp)
+    const currentLease = await prisma.linkGrant.findUniqueOrThrow({ where: { id: bootstrap.grantId } })
+    assert.equal(claims.locationExp, +currentLease.locationAuthorizedUntil!)
     assert.equal(bootstrap.assignmentEpoch, f.shift.id)
     assert.equal((await call('POST', '/api/driver/link/grants/current', {
       ...f.headers, 'x-ooro-installation-id': `unowned-${randomUUID()}`,
@@ -98,19 +106,23 @@ test('Link authorized direct/relay vertical slice and bounded diagnostics', { sk
     const f = await fixture()
     const response = await call('POST', '/api/device/link/grants/current', f.screenHeaders, { keyId: f.screenKeyId })
     assert.equal(response.statusCode, 200, response.body)
-    const grants = response.json().data.grants as Array<{ phoneKeyId: string; grant: string; assignmentEpoch: string }>
+    const grants = response.json().data.grants as Array<{ phoneKeyId: string; grantId: string; grant: string; assignmentEpoch: string }>
     assert.ok(Number.isFinite(Date.parse(response.json().data.serverTime)))
     assert.equal(grants.length, 1)
     assert.equal(grants[0]?.phoneKeyId, f.phoneKeyId)
     assert.equal(grants[0]?.assignmentEpoch, f.shift.id)
     const claims = await verifyJws(grants[0]!.grant, signing.publicKey, LINK_TYP.grant) as {
-      driver: string; screen: string; epoch: string; phoneKey: { kid: string }; screenKey: { kid: string }
+      driver: string; screen: string; epoch: string; locationExp: number; exp: number; phoneKey: { kid: string }; screenKey: { kid: string }
     }
     assert.equal(claims.driver, f.driver.id)
     assert.equal(claims.screen, f.display.id)
     assert.equal(claims.epoch, f.shift.id)
     assert.equal(claims.phoneKey.kid, f.phoneKeyId)
     assert.equal(claims.screenKey.kid, f.screenKeyId)
+    assert.ok(claims.locationExp > Date.now() && claims.locationExp <= Date.now() + LINK_LIMITS.locationAuthorizationSeconds * 1000)
+    assert.ok(claims.locationExp < claims.exp)
+    const currentLease = await prisma.linkGrant.findUniqueOrThrow({ where: { id: grants[0]!.grantId } })
+    assert.equal(claims.locationExp, +currentLease.locationAuthorizedUntil!)
     assert.equal((await call('POST', '/api/device/link/grants/current', f.screenHeaders, { keyId: randomUUID() })).statusCode, 403)
   })
   await t.test('same event delivered directly and by its paired screen has one durable effect', async () => {
@@ -174,9 +186,9 @@ test('Link authorized direct/relay vertical slice and bounded diagnostics', { sk
     const futureBody = { ...body, observedAt: new Date(futureAt).toISOString(), sourceSequence: 43 }
     const futurePeer = await seal({ purpose: 'SCREEN_POSITIONING', body: futureBody }, f.screenKey.publicKey, f.screenKeyId, LINK_TYP.peerSealed)
     const future = await f.message(futureBody, { typ: 'DRIVER_LOCATION', obs: futureAt, peerSealed: futurePeer })
-    assert.equal((await receipt((await deliver(f, future.token)).receipt)).res, 'ACCEPTED')
-    const futureDelivery = await prisma.linkDelivery.findUniqueOrThrow({ where: { producerKeyId_eventId: { producerKeyId: f.phoneKeyId, eventId: future.envelope.eid } } })
-    assert.equal((futureDelivery.result as { liveEligible: boolean }).liveEligible, false, 'future device time is not reliable live positioning')
+    const futureResult = await deliver(f, future.token)
+    assert.equal(futureResult.receipt, null, 'future device time cannot consume a location authorization lease')
+    assert.equal(futureResult.code, 'LINK_INVALID_LIFETIME')
 
     const wrongEpochBody = { ...body, observedAt: new Date(Date.now()).toISOString(), assignmentEpoch: randomUUID(), sourceSequence: 43 }
     const wrongEpochAt = Date.parse(wrongEpochBody.observedAt)
@@ -192,6 +204,15 @@ test('Link authorized direct/relay vertical slice and bounded diagnostics', { sk
     })
     await purgeExpiredLinkLocations()
     assert.equal(await prisma.linkLocationLease.count({ where: { displayId: f.display.id } }), 0)
+
+    await prisma.linkGrant.update({ where: { id: f.grant.grantId }, data: { locationAuthorizedUntil: new Date(Date.now() - 1) } })
+    const expiredAt = Date.now()
+    const expiredBody = { ...body, observedAt: new Date(expiredAt).toISOString(), sourceSequence: 44 }
+    const expiredPeer = await seal({ purpose: 'SCREEN_POSITIONING', body: expiredBody }, f.screenKey.publicKey, f.screenKeyId, LINK_TYP.peerSealed)
+    const expired = await f.message(expiredBody, { typ: 'DRIVER_LOCATION', obs: expiredAt, peerSealed: expiredPeer })
+    const expiryReceipt = await receipt((await deliver(f, expired.token)).receipt)
+    assert.equal(expiryReceipt.res, 'REJECTED')
+    assert.equal(expiryReceipt.code, 'LINK_LOCATION_AUTHORIZATION_EXPIRED')
   })
   await t.test('foreign installation, foreign relay and ended assignment receive no deletion receipt', async () => {
     const f = await fixture(), other = await fixture(), event = await f.message()

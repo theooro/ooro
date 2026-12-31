@@ -14,6 +14,8 @@ data class LinkPeerBinding internal constructor(
     val allowedTypes: Set<String>,
     val driverId: String? = null,
     val screenId: String? = null,
+    /** Short purpose lease for phone positioning; GATT identity authentication can outlive it. */
+    val locationAuthorizationExpiresAt: Long = Long.MAX_VALUE,
 )
 
 /** Uses a backend key pinned over the authenticated HTTPS configuration endpoint. */
@@ -43,7 +45,9 @@ class LinkPeerAuthorization(signingSpki: String, signingKid: String, private val
         require(epoch == expectedEpoch && grant.getString("sid") == epoch)
         val issued = grant.getLong("iat")
         val expires = grant.getLong("exp")
+        val locationExpires = grant.getLong("locationExp")
         require(issued <= now && expires > now && expires - issued <= 3_600_000)
+        require(locationExpires >= 0 && locationExpires <= now + 20_000 && locationExpires <= expires)
         val phone = grant.getJSONObject("phoneKey")
         val screen = grant.getJSONObject("screenKey")
         val own = listOf(phone, screen).single { it.getString("kid") == localKeyId }
@@ -63,7 +67,7 @@ class LinkPeerAuthorization(signingSpki: String, signingKid: String, private val
         require(proof.getLong("exp") in (now + 1)..challenge.expiresAt)
         outstanding = null
         LinkPeerBinding(grantId, epoch, localKeyId, expectedPeerKeyId, peer.getString("spki"), expires, allowed,
-            grant.getString("driver"), grant.getString("screen"))
+            grant.getString("driver"), grant.getString("screen"), locationExpires)
     }.getOrNull()
 
     /** Verifies a server-issued grant for origin signing/HTTPS. This does not authorize a GATT peer. */
@@ -76,7 +80,9 @@ class LinkPeerAuthorization(signingSpki: String, signingKid: String, private val
         require(epoch == expectedEpoch && grant.getString("sid") == epoch)
         val issued = grant.getLong("iat")
         val expires = grant.getLong("exp")
+        val locationExpires = grant.getLong("locationExp")
         require(issued <= now && expires > now && expires - issued <= 3_600_000)
+        require(locationExpires >= 0 && locationExpires <= now + 20_000 && locationExpires <= expires)
         val phone = grant.getJSONObject("phoneKey")
         val screen = grant.getJSONObject("screenKey")
         val own = listOf(phone, screen).single { it.getString("kid") == localKeyId }
@@ -86,7 +92,7 @@ class LinkPeerAuthorization(signingSpki: String, signingKid: String, private val
         require(allowed.isNotEmpty() && allowed.all { it in setOf("HEARTBEAT", "PULSE_BATCH", "DRIVER_LOCATION") })
         require(grant.getInt("maxMessages") in 1..1000 && grant.getInt("maxBytes") in 1..4 * 1024 * 1024)
         LinkPeerBinding(grantId, epoch, localKeyId, peer.getString("kid"), peer.getString("spki"), expires,
-            allowed, grant.getString("driver"), grant.getString("screen"))
+            allowed, grant.getString("driver"), grant.getString("screen"), locationExpires)
     }.getOrNull()
 
     @Synchronized fun cancel() { outstanding = null }

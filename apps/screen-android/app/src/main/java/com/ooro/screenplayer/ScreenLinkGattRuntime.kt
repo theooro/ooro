@@ -114,8 +114,16 @@ internal class ScreenLinkGattRuntime(
     }
 
     private fun publishLatestLocation(binding: com.ooro.link.LinkPeerBinding, queue: LinkOutbox, trustedNow: Long) {
+        // Identity authentication belongs to the GATT session. Resolve the latest
+        // server-signed purpose lease separately so the long-lived session never
+        // extends the location-sharing authorization cached during its handshake.
+        val token = grants.matching(binding.peerKeyId, binding.assignmentEpoch) ?: return
+        val authorization = LinkPeerAuthorization(signingSpki, signingKid, identity.keyId, identity.publicSpki)
+        val locationBinding = authorization.bootstrapForOrigin(token, binding.assignmentEpoch, trustedNow, clockTrusted = true)
+            ?.takeIf { it.grantId == binding.grantId && it.localKeyId == binding.localKeyId &&
+                it.locationAuthorizationExpiresAt > trustedNow } ?: return
         val latest = queue.history().asSequence().filter { it.state != LinkOutbox.State.QUARANTINED }
-            .mapNotNull { LinkDriverLocationCodec.decodeForScreen(identity, binding, it.message, trustedNow) }
+            .mapNotNull { LinkDriverLocationCodec.decodeForScreen(identity, locationBinding, it.message, trustedNow) }
             .maxByOrNull { it.observedAtMillis } ?: return
         if (latest.observedAtMillis <= lastLocationObservedAt) return
         lastLocationObservedAt = latest.observedAtMillis

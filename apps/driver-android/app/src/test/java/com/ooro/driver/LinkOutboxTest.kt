@@ -45,9 +45,11 @@ class LinkOutboxTest {
     private fun signedPeerMessage(pair: KeyPair, grantId: String, expiresAt: Long = now + 60_000, keyId: String = "peer-key",
         type: String = "PULSE_BATCH", peerSealed: String? = null): String {
         val header = b64(JSONObject().put("alg", "ES256").put("typ", "ooro-link-msg+jws").put("kid", keyId))
+        val messageExpiresAt = if (type == "DRIVER_LOCATION") minOf(expiresAt, now + 15_000) else expiresAt
         val body = b64(JSONObject().put("v", 1).put("eid", UUID.randomUUID().toString()).put("typ", type).put("obs", now)
-            .put("exp", expiresAt).put("seq", 1).put("boot", UUID.randomUUID().toString())
-            .put("gid", grantId).put("sealed", "a.b.c.d.e").apply { peerSealed?.let { put("peerSealed", it) } })
+            .put("exp", messageExpiresAt).put("seq", 1).put("boot", UUID.randomUUID().toString())
+            .put("gid", grantId).put("sealed", "a.b.c.d.e")
+            .apply { if (type == "DRIVER_LOCATION") put("locationExp", now + 20_000); peerSealed?.let { put("peerSealed", it) } })
         val input = "$header.$body"
         val der = Signature.getInstance("SHA256withECDSA").run { initSign(pair.private); update(input.toByteArray()); sign() }
         var pos = 2
@@ -301,7 +303,7 @@ class LinkOutboxTest {
         val phone = identity(phoneId, phoneKeys)
         val screen = identity(screenId, screenKeys)
         val grant = LinkCompactSigner.sign(JSONObject().put("v", 1).put("gid", grantId).put("epoch", epoch).put("sid", epoch)
-            .put("iat", now - 1_000).put("exp", now + 600_000)
+            .put("iat", now - 1_000).put("exp", now + 600_000).put("locationExp", now + 20_000)
             .put("phoneKey", JSONObject().put("kid", phoneId).put("spki", phone.publicSpki))
             .put("screenKey", JSONObject().put("kid", screenId).put("spki", screen.publicSpki))
             .put("types", org.json.JSONArray().put("DRIVER_LOCATION")).put("maxMessages", 100).put("maxBytes", 100_000)

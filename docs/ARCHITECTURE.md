@@ -520,9 +520,14 @@ session, and the phone verifies them against the exact producer, event and diges
 the recovery path for either device.
 
 An offline device cannot learn that a server assignment was revoked until its signed grant lease
-expires. The current grant maximum is one hour, so the offline revocation exposure window can be up to
-one hour; the 15-second location lease limits the age of any displayed observation but does not shorten
-that authorization window. This requires security/privacy acceptance before any pilot activation.
+expires. The one-hour grant authenticates the enrolled peer; it does not authorize sensitive location
+sharing. A separately signed location-purpose lease expires after 20 seconds and is refreshed over
+authenticated HTTPS every five seconds by the assigned driver's authenticated bootstrap. The server
+stores the active lease expiry and binds it exactly to each signed location envelope, so an older
+cached lease cannot be extended by a later screen refresh. Location capture and transfer fail closed
+when that lease expires; the 15-second observation lease independently limits displayed-fix age. An offline device can
+retain peer identity longer but cannot continue collecting or sharing phone location after the purpose
+lease expires. This still requires security/privacy acceptance before any pilot activation.
 Arbitrary screen-originated Pulse batching over BLE and physical two-device failover have not passed
 acceptance. Current local tests exercise mutual challenge direction, frame interruption/reassembly,
 duplicate deliveries, signed receipt verification and durable queues, but do not emulate Android radio
@@ -586,6 +591,8 @@ Firebase telemetry is introduced by this path.
 # Pulse Screen consent lease
 
 Screen-native optional telemetry requires a backend-authenticated context with a 20 second maximum lease. The Screen OS anchors expiry to request start, checks it on every capture, and refreshes every five seconds while validated internet is available. Context responses are non-cacheable. If a screen is offline when a driver withdraws consent or is logged out, it can continue capture only until the outstanding request-start-anchored lease expires: the maximum unavoidable offline revocation window is 20 seconds. A delayed response cannot extend that bound. Failed refresh clears capture authority and retries after 30 seconds; consent denials quarantine queued raw observations. Local retention uses the server-time anchor advanced by the monotonic clock, not the device wall clock. If boot identity or monotonic continuity cannot be verified, queued raw observations are purged. The capture lease is held only in process memory and is lost on process death or reboot. Screen-local withdrawal is persisted until a technician explicitly allows collection again, and even then a fresh driver-consented context is required. Screen OS must remain disabled for production until privacy review accepts this bound and physical acceptance verifies it.
+
+Driver Pulse collection uses a separate 20 second consent freshness lease and checks again against the current driver identity before each Room transaction. The duty service refreshes consent every ten seconds while location callbacks arrive. A disconnected driver phone therefore stops optional capture when its cached consent ages past 20 seconds; captured observations do not extend that authorization. Queue upload is independently revalidated by the API, and local withdrawal immediately clears the driver's pending Pulse queue.
 
 ### Individual developer database access
 

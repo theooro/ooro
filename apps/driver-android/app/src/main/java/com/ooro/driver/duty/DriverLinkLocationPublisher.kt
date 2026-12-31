@@ -97,7 +97,7 @@ internal class DriverLinkLocationPublisher(
         binding = verified
         grantToken = token
         trustedClockOffsetMillis = serverNow - now()
-        nextGrantCheckAt = minOf(verified.expiresAt - 60_000L, now() + GRANT_REFRESH_MILLIS)
+        nextGrantCheckAt = now() + GRANT_REFRESH_MILLIS
     }
 
     fun pendingMessages(): List<String> = outbox?.pending(trustedNow(), 20)?.map { it.message } ?: emptyList()
@@ -167,7 +167,7 @@ internal class DriverLinkLocationPublisher(
     }
 
     companion object {
-        private const val GRANT_REFRESH_MILLIS = 30_000L
+        private const val GRANT_REFRESH_MILLIS = 5_000L
         private const val FLUSH_INTERVAL_MILLIS = 5_000L
         private const val MAX_CLOCK_SKEW_MILLIS = 120_000L
     }

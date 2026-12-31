@@ -2761,6 +2761,7 @@ model LinkGrant {
   phoneKeyId String @db.Uuid
   screenKeyId String @db.Uuid
   expiresAt DateTime
+  locationAuthorizedUntil DateTime?
   revokedAt DateTime?
   messageCount Int @default(0)
   byteCount Int @default(0)

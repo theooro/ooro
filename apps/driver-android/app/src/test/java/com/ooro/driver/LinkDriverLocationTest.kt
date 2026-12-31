@@ -94,6 +94,23 @@ class LinkDriverLocationTest {
         assertNotNull(message)
     }
 
+    @Test fun locationPurposeLeaseExpiresBeforeLongLivedPeerGrant() {
+        val phone = identity(); val screen = identity(); val server = identity()
+        val shift = UUID.randomUUID().toString(); val grantId = UUID.randomUUID().toString()
+        val leaseEnd = now + 20_000
+        val phoneGrant = LinkPeerBinding(grantId, shift, phone.keyId, screen.keyId, screen.publicSpki,
+            now + 3_600_000, setOf("DRIVER_LOCATION"), DRIVER, SCREEN, leaseEnd)
+        val screenGrant = LinkPeerBinding(grantId, shift, screen.keyId, phone.keyId, phone.publicSpki,
+            now + 3_600_000, setOf("DRIVER_LOCATION"), DRIVER, SCREEN, leaseEnd)
+        val key = LinkDriverLocationCodec.BackendSealingKey("backend-key-thumbprint", server.publicSpki)
+        val message = LinkDriverLocationCodec.encode(phone, phoneGrant, key, UUID.randomUUID().toString(), location(shift), now)
+        assertNotNull(LinkDriverLocationCodec.decodeForScreen(screen, screenGrant, message, now + 10_000))
+        assertNull(LinkDriverLocationCodec.decodeForScreen(screen, screenGrant, message, leaseEnd))
+        assertThrows(IllegalArgumentException::class.java) {
+            LinkDriverLocationCodec.encode(phone, phoneGrant, key, UUID.randomUUID().toString(), location(shift), leaseEnd)
+        }
+    }
+
     private companion object {
         const val DRIVER = "38000000-0000-4000-8000-000000000001"
         const val SCREEN = "38000000-0000-4000-8000-000000000002"

@@ -66,14 +66,21 @@ object LinkBleFrames {
             val valid = runCatching {
                 val fields = envelope.keys().asSequence().toSet()
                 require(fields == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "sealed") ||
-                    fields == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "sealed", "peerSealed"))
+                    fields == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "sealed", "peerSealed") ||
+                    fields == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "locationExp", "sealed", "peerSealed"))
                 require(envelope.getInt("v") == 1 && envelope.getString("gid") == binding.grantId)
                 UUID.fromString(envelope.getString("eid")); UUID.fromString(envelope.getString("boot"))
                 require(envelope.getLong("seq") >= 0)
                 val observed = envelope.getLong("obs")
                 val expiry = envelope.getLong("exp")
                 require(observed >= 0 && observed <= now + 300_000 && expiry > now && expiry <= binding.expiresAt && expiry > observed && expiry - observed <= 3_600_000)
-                require(envelope.getString("typ") in binding.allowedTypes)
+                val type = envelope.getString("typ")
+                require(type in binding.allowedTypes)
+                if (type == "DRIVER_LOCATION") {
+                    require(envelope.has("locationExp"))
+                    val locationExpiry = envelope.getLong("locationExp")
+                    require(locationExpiry > now && locationExpiry <= now + 20_000 && expiry <= locationExpiry)
+                } else require(!envelope.has("locationExp"))
                 require(envelope.getString("sealed").split('.').size == 5)
                 if (envelope.getString("typ") == "DRIVER_LOCATION") {
                     val peerSealed = envelope.getString("peerSealed")

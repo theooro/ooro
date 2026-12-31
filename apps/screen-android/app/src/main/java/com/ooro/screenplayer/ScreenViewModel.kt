@@ -293,7 +293,9 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                                 signing.getString("kid"), identity.keyId, identity.publicSpki)
                             val response = api.currentLinkGrants(credentials, identity.keyId)
                             grantStore.accept(response, verifier, System.currentTimeMillis())
-                            grantRefreshAt = System.currentTimeMillis() + 30_000L
+                            // The one-hour grant authenticates the peer. Location sharing uses
+                            // a distinct 20-second server-signed lease refreshed while online.
+                            grantRefreshAt = System.currentTimeMillis() + 5_000L
                         }
                     }.onFailure { Log.w("OoroLink", "Screen Link enrollment will retry after HTTPS recovery") }
                     val cachedSigning = grantStore.signingKey()

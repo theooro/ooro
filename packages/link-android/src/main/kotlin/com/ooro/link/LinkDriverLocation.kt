@@ -56,7 +56,9 @@ object LinkDriverLocationCodec {
         val backendSealed = LinkPeerJwe.encrypt(sealedBody, backendKey.spki, backendKey.kid, "ooro-link-sealed+jwe")
         val screenSealed = LinkPeerJwe.encrypt(sealedBody, grant.peerSpki, grant.peerKeyId, "ooro-link-peer+jwe")
         val payload = JSONObject().put("v", 1).put("eid", location.eventId).put("typ", "DRIVER_LOCATION")
-            .put("obs", location.observedAtMillis).put("exp", minOf(grant.expiresAt, location.observedAtMillis + 3_600_000L))
+            .put("obs", location.observedAtMillis).put("locationExp", grant.locationAuthorizationExpiresAt)
+            .put("exp", minOf(grant.expiresAt,
+                grant.locationAuthorizationExpiresAt, location.observedAtMillis + LinkDriverLocation.LIVE_LEASE_MILLIS))
             .put("seq", location.sourceSequence).put("boot", bootId).put("gid", grant.grantId)
             .put("sealed", backendSealed).put("peerSealed", screenSealed)
         return LinkCompactSigner.sign(payload, identity.privateKey, "ooro-link-msg+jws", identity.keyId)
@@ -72,9 +74,11 @@ object LinkDriverLocationCodec {
         require(identity.keyId == grant.localKeyId && grant.allowedTypes.contains("DRIVER_LOCATION"))
         val outer = LinkJwsVerifier(grant.peerSpki, grant.peerKeyId).verify(message, "ooro-link-msg+jws")
             ?: throw IllegalArgumentException("Untrusted Link origin")
-        require(outer.keys().asSequence().toSet() == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "sealed", "peerSealed"))
+        require(outer.keys().asSequence().toSet() == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "locationExp", "sealed", "peerSealed"))
         require(outer.getInt("v") == 1 && outer.getString("typ") == "DRIVER_LOCATION")
-        require(outer.getString("gid") == grant.grantId && outer.getLong("exp") <= grant.expiresAt)
+        require(outer.getString("gid") == grant.grantId && outer.getLong("exp") <= grant.expiresAt &&
+            outer.getLong("locationExp") == grant.locationAuthorizationExpiresAt &&
+            outer.getLong("exp") <= grant.locationAuthorizationExpiresAt && nowMillis < grant.locationAuthorizationExpiresAt)
         require(outer.getLong("exp") > nowMillis && outer.getLong("obs") <= nowMillis)
         val eventId = outer.getString("eid").also { UUID.fromString(it) }
         UUID.fromString(outer.getString("boot"))
@@ -104,6 +108,7 @@ object LinkDriverLocationCodec {
     private fun validateOrigin(identity: LinkSigningIdentity, grant: LinkPeerBinding,
         location: LinkDriverLocation, nowMillis: Long) {
         require(identity.keyId == grant.localKeyId && grant.driverId != null && grant.screenId != null)
+        require(nowMillis < grant.locationAuthorizationExpiresAt)
         require(location.driverId == grant.driverId && location.screenId == grant.screenId)
         require(location.shiftId == grant.assignmentEpoch && location.assignmentEpoch == grant.assignmentEpoch)
         require(location.installationId.length in 8..160)
