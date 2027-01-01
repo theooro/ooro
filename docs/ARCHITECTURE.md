@@ -33,9 +33,9 @@ flowchart LR
 | Web | `app/`, `components/`, `lib/`, `src/`, `public/` | Public site, client dashboards, admin UI, Next.js route handlers |
 | API | `apps/api` | Fastify service; sole owner of the Prisma schema and migrations |
 | DeviceOS API | `apps/deviceos-api` | Independently buildable DeviceOS service; same database, never migrates |
-| Screen Player | `apps/screen-android` | Kotlin/Compose player |
+| Screen Player | `apps/screen-android` | Kotlin/Compose player and device management (`manage/`); the only app installed on production screens |
 | Driver app | `apps/driver-android` | Kotlin/Compose driver companion |
-| DeviceOS agent | `apps/deviceos-android` | Kotlin device management agent |
+| DeviceOS agent | `apps/deviceos-android` | Earlier separate agent, built and tested only; its work is done by the Screen Player. Do not deploy it |
 
 ## Frontend
 

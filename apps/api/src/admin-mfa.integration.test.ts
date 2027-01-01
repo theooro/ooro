@@ -236,6 +236,8 @@ const routine = [
   'POST /api/admin/partners/submissions/:submissionId/review', 'POST /api/admin/partners/submissions/:submissionId/link-campaign', 'POST /api/admin/partners/webhooks/deliver-due',
   // Support, safety and roadside case handling: status, assignee and note only, audited. No money, access or device control.
   'POST /api/admin/support/cases',
+  // A one-use ticket for the read-only live view: same device:read permission as the screen list, changes nothing.
+  'POST /api/admin/live-tracking/ticket',
 ]
 const sensitive = [
   'POST /api/admin/finance/reconciliation-flags/scan',
