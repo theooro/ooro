@@ -27,6 +27,9 @@ export SEO_INDEXNOW_ENABLED=false
 export OORO_PRIMARY_OWNER_USER_ID=0f0f0f0f-1111-4222-8333-444444444444
 export RAZORPAY_WEBHOOK_SECRET=synthetic-webhook-secret
 export OORO_PAYOUT_DATA_KEY=ci-only-payout-data-key-at-least-32-characters
+# The live map test needs the socket, which is off by default everywhere.
+export OORO_LIVE_TRACKING_ENABLED=true
+export OORO_LIVE_TRACKING_PUBLIC_URL=ws://127.0.0.1:3191/api/live-tracking
 export DOCUMENT_STORAGE_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ooro-e2e-documents"
 
 database_url() { echo "postgresql://postgres:postgres@127.0.0.1:55432/$1?schema=public"; }
@@ -47,6 +50,7 @@ start_stack() {
   export DATABASE_URL
   DATABASE_URL=$(database_url "$1")
   export ADMIN_WEB_BASE_URL="http://localhost:$2"
+  export CORS_ORIGINS="http://127.0.0.1:$2,http://localhost:$2"
   psql_admin -c "DROP DATABASE IF EXISTS $1 WITH (FORCE)" -c "CREATE DATABASE $1" || exit 1
   pnpm --filter @ooro/api exec prisma migrate deploy >"$logs/migrate-$1.log" || exit 1
   if curl -s -o /dev/null "http://127.0.0.1:3191/health" || curl -s -o /dev/null "http://127.0.0.1:$2/"; then
