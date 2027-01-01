@@ -67,7 +67,7 @@ jobs:
         run: pnpm --filter @ooro/api exec node --test --import tsx "../../lib/admin/*.test.ts" ../../lib/admin-map-provider.test.ts
       - name: Radius, fleet and live layout integration tests
         run: |
-          for file in radius delivery fleet-admin rate-limit driver-identity identity-changes driver-consent driver-consent.rollout security-auth campaign-publish campaign-delivery notifications client-workspace proof-placement display-command-lifecycle display-credential campaign-payment campaign-client campaign-fleet campaign-guards campaign-publish-job fleet-history driver-dashboard-money inventory-summary; do
+          for file in radius delivery fleet-admin rate-limit driver-identity identity-changes driver-consent driver-consent.rollout security-auth campaign-publish campaign-delivery notifications client-workspace proof-placement display-command-lifecycle display-credential device-credential campaign-payment campaign-client campaign-fleet campaign-guards campaign-publish-job fleet-history driver-dashboard-money inventory-summary; do
             OORO_DELIVERY_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/$file.integration.test.ts
           done
           DOCUMENT_UPLOADS_ENABLED=true DOCUMENT_STORAGE_DIR="$RUNNER_TEMP/documents" OORO_DELIVERY_TESTS=true pnpm --filter @ooro/api exec node --test --import tsx src/driver-verification.integration.test.ts
