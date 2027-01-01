@@ -21,7 +21,7 @@ test('publishing reaches exactly the chosen screens', { skip: !enabled }, async 
     return prisma.$transaction(tx => applyCampaignScreens(tx, { campaignId, expectedUpdatedAt: read, activating: false, live: false, contentChanged: false, ...request }))
   }
   const active = async (campaignId: string) => (await prisma.displayCampaignAssignment.findMany({ where: { campaignId, active: true }, select: { displayId: true } })).map(item => item.displayId).sort()
-  const commands = (campaignId: string) => prisma.displayCommand.findMany({ where: { payload: { path: ['campaignId'], equals: campaignId } }, select: { displayId: true } })
+  const commands = (campaignId: string) => prisma.displayCommand.findMany({ where: { payload: { path: ['campaignId'], equals: campaignId } }, select: { id: true, displayId: true } })
   const revisions = async (campaignId: string) => (await prisma.displayCampaignAssignment.findMany({ where: { campaignId }, orderBy: { displayId: 'asc' }, select: { offlineQuotaRevision: true } })).map(item => item.offlineQuotaRevision)
   const rejects = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (error: unknown) => error instanceof CampaignPublishError && error.code === code)
   try {
@@ -44,9 +44,11 @@ test('publishing reaches exactly the chosen screens', { skip: !enabled }, async 
       assert.equal((await commands(a)).length, 20)
     })
     await t.test('swapping a screen tells the removed and the added screen only', async () => {
+      const before = new Set((await commands(a)).map(item => item.id))
       const result = await publish(a, { screenIds: [...screens.slice(1, 20), screens[60]!], live: true })
       assert.deepEqual([result.added, result.removed, result.notified], [1, 1, 2])
-      assert.deepEqual((await commands(a)).slice(-2).map(item => item.displayId).sort(), [screens[0], screens[60]].sort())
+      const addedCommands = (await commands(a)).filter(item => !before.has(item.id)).map(item => item.displayId).sort()
+      assert.deepEqual(addedCommands, [screens[0], screens[60]].sort())
     })
     await t.test('a broken assigned screen does not block pausing', async () => {
       await prisma.display.update({ where: { id: screens[5]! }, data: { state: 'MAINTENANCE' } })

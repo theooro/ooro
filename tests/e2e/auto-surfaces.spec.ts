@@ -26,8 +26,12 @@ test("auto creative controls accept a grid on each placement", async ({ page }) 
     await page.keyboard.press("Home");
     await page.keyboard.press("PageUp");
     await expect(scale).toHaveValue("0.75");
-    await page.getByLabel("Horizontal offset", { exact: true }).fill("0.1");
-    await page.getByLabel("Vertical offset", { exact: true }).fill("0.1");
+    for (const label of ["Horizontal offset", "Vertical offset"]) {
+      const offset = page.getByLabel(label, { exact: true });
+      await offset.focus();
+      for (let step = 0; step < 10; step += 1) await page.keyboard.press("ArrowRight");
+      await expect(offset).toHaveValue("0.1");
+    }
     await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-slider output").nth(0)).toHaveText("0.75");
     await page.waitForTimeout(1200);
     await page.locator(".studio-viewport").screenshot({ path: `tmp/bajaj-${value}.png` });
