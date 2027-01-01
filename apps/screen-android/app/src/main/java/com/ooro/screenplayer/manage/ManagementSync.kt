@@ -38,6 +38,8 @@ class ManagementSync(context: Context) {
         val targets = api.state(credentials)
         api.heartbeat(credentials, inventoryJson(applicationContext), capabilities(applicationContext))
         for (target in targets) isolated { process(credentials, target) }
+        // Last, because nothing after it in this pass may use the replaced credential.
+        renewManagementCredential(store, credentials, api::rotateCredential)
     }
 
     /** Asks the server which approved releases are not installed yet. Installing them stays with [full] and its rules. */
@@ -211,6 +213,18 @@ internal inline fun stageArtifact(apk: File, part: File, download: (File) -> Uni
     }
     validate(apk)
     return apk
+}
+
+/** A failure keeps the present credential and is tried again later. The server ends the old one only once the new one is used. */
+internal fun renewManagementCredential(store: ManagementStore, credentials: ManagementCredentials, rotate: (ManagementCredentials) -> ManagementCredentials) {
+    if (store.credentials() != credentials || !store.renewalDue()) return
+    store.recordRenewalAttempt()
+    try {
+        android.util.Log.i("OoroManage", "management credential renewed=${store.renew(credentials, rotate(credentials))}")
+    } catch (error: Exception) {
+        if (isCredentialTerminal(error)) throw error
+        android.util.Log.w("OoroManage", "management credential not renewed reason=${error.javaClass.simpleName}")
+    }
 }
 
 internal fun updatedPlayerIsHealthy(context: Context, installedAtMillis: Long): Boolean =

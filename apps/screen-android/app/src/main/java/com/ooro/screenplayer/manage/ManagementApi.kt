@@ -19,7 +19,7 @@ class ManagementApi {
     }
     fun rotateCredential(credentials: ManagementCredentials): ManagementCredentials {
         val data = request("/api/deviceos/rotate-credential", "POST", credentials.token, JSONObject().put("requestId", java.util.UUID.randomUUID().toString())).getJSONObject("data")
-        return ManagementCredentials(data.getString("managedDeviceId"), data.getString("displayId"), data.getString("credentialId"), data.getString("deviceToken"))
+        return credentials.copy(credentialId = data.getString("credentialId"), token = data.getString("deviceToken"))
     }
     fun state(credentials: ManagementCredentials): List<DeploymentTarget> {
         val data = request("/api/deviceos/state", "GET", credentials.token, null).getJSONObject("data")
