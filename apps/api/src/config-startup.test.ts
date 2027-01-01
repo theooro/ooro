@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 const requiredProductionEnv = {
@@ -42,7 +43,7 @@ function loadConfig(overrides: Record<string, string | undefined>) {
     else env[name] = value
   }
   return spawnSync(process.execPath, ['--import', 'tsx', '--eval', "import('./src/config.ts')"], {
-    cwd: new URL('..', import.meta.url).pathname,
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
     env,
     encoding: 'utf8',
   })
