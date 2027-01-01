@@ -350,7 +350,7 @@ Compatibility, oldest supported combinations:
 | Either | Previous API, new schema | Works; this is the rollback state |
 | Link, Pulse, live positions | New | Off unless their flags are set on both sides |
 
-Deploy order: migrations, `apps/api` and `apps/deviceos-api` together, web, then players through OTA, one canary first. `versionCode` is still 21, as on `main`: a release build needs a higher one before OTA will offer it.
+Deploy order: migrations, `apps/api` and `apps/deviceos-api` together, web, then players through OTA, one canary first. `versionCode` is still 21 (0.3.5-rc.10), as on `main` and the highest in any branch on 2 January 2027; OTA offers only a higher one. 22 is the next free number in Git, but 17 and 19 were never committed, so first compare with the releases registered in DeviceOS and the APKs handed out, and let the integration owner assign it.
 
 Going back:
 
