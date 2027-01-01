@@ -62,6 +62,11 @@ object LinkBleFrames {
                     .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
             }.getOrNull() ?: return refuse()
             reset()
+            return acceptMessage(message, now, clockTrusted)
+        }
+
+        @Synchronized fun acceptMessage(message: String, now: Long, clockTrusted: Boolean): Result {
+            if (!clockTrusted || now < 0 || now >= binding.expiresAt || message.toByteArray(Charsets.UTF_8).size !in 1..LinkOutbox.MAX_EVENT_BYTES) return Result.REFUSED
             val envelope = verifier.verify(message, "ooro-link-msg+jws") ?: return Result.REFUSED
             val valid = runCatching {
                 val fields = envelope.keys().asSequence().toSet()

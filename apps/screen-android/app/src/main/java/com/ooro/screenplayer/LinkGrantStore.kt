@@ -90,6 +90,21 @@ internal class LinkGrantStore(context: Context) {
     }
 
     @Synchronized
+    fun rememberSealingKey(kid: String, spki: String) {
+        require(kid.length in 1..128 && spki.length in 32..1024)
+        check(preferences.edit().putString("sealingKid", kid).putString("sealingSpki", spki).commit()) {
+            "Link backend sealing key could not be saved"
+        }
+    }
+
+    @Synchronized
+    fun sealingKey(): Pair<String, String>? {
+        val kid = preferences.getString("sealingKid", null) ?: return null
+        val spki = preferences.getString("sealingSpki", null) ?: return null
+        return (kid to spki).takeIf { kid.length in 1..128 && spki.length in 32..1024 }
+    }
+
+    @Synchronized
     fun matching(phoneKeyId: String, assignmentEpoch: String): String? {
         val cached = runCatching { JSONArray(preferences.getString("grants", "[]")) }.getOrNull() ?: return null
         var match: String? = null

@@ -12,6 +12,8 @@ import com.ooro.link.LinkGattHandshake
 import com.ooro.link.LinkGattPeerGate
 import com.ooro.link.LinkReceiptVerifier
 import com.ooro.link.LinkSigningIdentity
+import com.ooro.link.LinkBleFrames
+import com.ooro.link.LinkLocationLeaseRenewal
 import java.time.Instant
 import java.util.UUID
 
@@ -34,6 +36,8 @@ internal class DriverLinkLocationPublisher(
     private var backendKey: LinkDriverLocationCodec.BackendSealingKey? = null
     private var receipts: LinkReceiptVerifier? = null
     private var outbox: LinkOutbox? = null
+    private var peerOutbox: LinkOutbox? = null
+    private var peerReceiver: LinkBleFrames.Receiver? = null
     private var nextGrantCheckAt = 0L
     private var nextFlushAt = 0L
 
@@ -58,9 +62,11 @@ internal class DriverLinkLocationPublisher(
         val key = identity ?: return
         val grant = binding ?: return
         if (now() >= grant.expiresAt || now() >= nextGrantCheckAt) {
-            val config = api.linkConfiguration(installationId).getJSONObject("signing")
-            val signer = LinkPeerAuthorization(config.getString("spki"), config.getString("kid"), key.keyId, key.publicSpki)
-            refreshGrant(signer)
+            runCatching {
+                val config = api.linkConfiguration(installationId).getJSONObject("signing")
+                refreshGrant(LinkPeerAuthorization(config.getString("spki"), config.getString("kid"), key.keyId, key.publicSpki))
+            }
+                .onFailure { if (trustedNow() >= (binding?.locationAuthorizationExpiresAt ?: 0L)) return }
         }
         val current = binding ?: return
         if (current.localKeyId != key.keyId || current.driverId != driverId || current.assignmentEpoch.isBlank()) return
@@ -96,6 +102,8 @@ internal class DriverLinkLocationPublisher(
         require(verified.driverId == driverId && verified.localKeyId == identity?.keyId)
         binding = verified
         grantToken = token
+        peerOutbox = LinkOutbox(app, verified.peerKeyId)
+        peerReceiver = LinkBleFrames.Receiver(verified, peerOutbox!!)
         trustedClockOffsetMillis = serverNow - now()
         nextGrantCheckAt = now() + GRANT_REFRESH_MILLIS
     }
@@ -103,6 +111,23 @@ internal class DriverLinkLocationPublisher(
     fun pendingMessages(): List<String> = outbox?.pending(trustedNow(), 20)?.map { it.message } ?: emptyList()
     fun currentGrantId(): String? = binding?.grantId
     fun acknowledgeReceipt(receipt: String): Boolean = receipts?.let { outbox?.acknowledge(receipt, it) } == true
+    fun acceptPeerMessage(message: String): Boolean {
+        val receiver = peerReceiver ?: return false
+        return receiver.acceptMessage(message, trustedNow(), clockTrusted = true) in setOf(
+            LinkBleFrames.Receiver.Result.STORED, LinkBleFrames.Receiver.Result.DUPLICATE,
+        )
+    }
+    /** A connected screen may relay a fresh server-signed lease while the phone has no HTTPS path. */
+    fun acceptPeerLocationLease(message: String): Boolean {
+        val key = identity ?: return false
+        val current = binding ?: return false
+        val signer = LinkPeerAuthorization(signingSpki ?: return false, signingKid ?: return false, key.keyId, key.publicSpki)
+        val renewed = LinkLocationLeaseRenewal.accept(message, signer, current, trustedNow()) ?: return false
+        binding = renewed.binding
+        grantToken = renewed.token
+        nextGrantCheckAt = now() + GRANT_REFRESH_MILLIS
+        return true
+    }
 
     fun gattPeerGate(): LinkGattPeerGate? {
         val key = identity ?: return null
@@ -139,15 +164,26 @@ internal class DriverLinkLocationPublisher(
         }
     }
 
-    private suspend fun flush(force: Boolean = false) {
-        val queue = outbox ?: return
-        val verifier = receipts ?: return
-        if (!force && now() < nextFlushAt) return
+    internal suspend fun flush(force: Boolean = false): List<String> {
+        val queue = outbox ?: return emptyList()
+        val verifier = receipts ?: return emptyList()
+        if (!force && now() < nextFlushAt) return emptyList()
         nextFlushAt = now() + FLUSH_INTERVAL_MILLIS
-        val pending = queue.pending(now(), 20)
-        if (pending.isEmpty()) return
-        val returned = runCatching { api.deliverLinkMessages(installationId, pending.map { it.message }) }.getOrNull() ?: return
-        returned.take(pending.size).forEach { receipt -> if (receipt != null) queue.acknowledge(receipt, verifier) }
+        val pending = queue.pending(trustedNow(), 20)
+        if (pending.isNotEmpty()) {
+            val returned = runCatching { api.deliverLinkMessages(installationId, pending.map { it.message }) }.getOrNull()
+            returned?.take(pending.size)?.forEach { receipt -> if (receipt != null) queue.acknowledge(receipt, verifier) }
+        }
+        val peer = peerOutbox ?: return emptyList()
+        val peerPending = peer.pending(trustedNow(), 20)
+        if (peerPending.isNotEmpty()) {
+            val returned = runCatching { api.deliverLinkMessages(installationId, peerPending.map { it.message }) }.getOrNull()
+            returned?.take(peerPending.size)?.forEach { receipt -> if (receipt != null) peer.acknowledge(receipt, verifier) }
+        }
+        // Keep backend acknowledgements durable and resend them over BLE until the screen
+        // verifies one. This is intentionally separate from the phone-origin outbox.
+        return peer.history().asSequence().filter { it.state == LinkOutbox.State.ACCEPTED }
+            .mapNotNull { it.receipt }.toList().takeLast(20)
     }
 
     private fun bootId(): String = synchronized(counters) {

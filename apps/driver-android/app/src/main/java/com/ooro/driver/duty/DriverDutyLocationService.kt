@@ -111,8 +111,11 @@ class DriverDutyLocationService : Service() {
                     db.dutyLocations().add(com.ooro.driver.data.DutyLocationEntity(UUID.randomUUID().toString(), id, observedAt.toString(), fix.latitude, fix.longitude, fix.accuracy, if (fix.hasSpeed()) fix.speed else null, if (fix.hasBearing()) fix.bearing else null))
                     if (com.ooro.driver.BuildConfig.LINK_ENABLED) linkMutex.withLock {
                         runCatching {
-                            linkPublisher?.publish(fix, observedAt)
-                            linkPublisher?.let(::ensureLinkCentral)
+                            val publisher = linkPublisher
+                            publisher?.publish(fix, observedAt)
+                            publisher?.let(::ensureLinkCentral)
+                            val receipts = publisher?.flush().orEmpty()
+                            receipts.forEach { linkCentral?.sendMessage(it) }
                             linkCentral?.enqueueMessages(linkPublisher?.pendingMessages().orEmpty())
                         }
                     }
@@ -172,7 +175,26 @@ class DriverDutyLocationService : Service() {
             onFrame = { _, frame ->
                 val packet = receiptAssembler.accept(frame, android.os.SystemClock.elapsedRealtime())
                 if (packet != null) {
-                    runCatching { publisher.acknowledgeReceipt(String(packet, Charsets.UTF_8)) }
+                    val message = String(packet, Charsets.UTF_8)
+                    if (publisher.acceptPeerLocationLease(message)) {
+                        android.util.Log.i("OoroLink", "Backend-authorized location lease renewed through assigned screen")
+                        scope.launch {
+                            linkMutex.withLock {
+                                linkCentral?.close()
+                                linkCentral = null
+                                linkCentralGrantId = null
+                                ensureLinkCentral(publisher)
+                                linkCentral?.enqueueMessages(publisher.pendingMessages())
+                            }
+                        }
+                    } else if (publisher.acceptPeerMessage(message)) {
+                        scope.launch {
+                            linkMutex.withLock {
+                                runCatching { publisher.flush(force = true) }.getOrDefault(emptyList())
+                                    .forEach { relay.sendMessage(it) }
+                            }
+                        }
+                    } else runCatching { publisher.acknowledgeReceipt(message) }
                 }
             },
             onState = { status ->

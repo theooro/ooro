@@ -123,6 +123,12 @@ test('Link authorized direct/relay vertical slice and bounded diagnostics', { sk
     assert.ok(claims.locationExp < claims.exp)
     const currentLease = await prisma.linkGrant.findUniqueOrThrow({ where: { id: grants[0]!.grantId } })
     assert.equal(claims.locationExp, +currentLease.locationAuthorizedUntil!)
+    await prisma.linkGrant.update({ where: { id: grants[0]!.grantId }, data: { locationAuthorizedUntil: new Date(Date.now() - 1) } })
+    const renewed = await call('POST', '/api/device/link/grants/current', f.screenHeaders, { keyId: f.screenKeyId })
+    assert.equal(renewed.statusCode, 200, renewed.body)
+    const renewedClaims = await verifyJws(renewed.json().data.grants[0].grant, signing.publicKey, LINK_TYP.grant) as { locationExp: number }
+    assert.ok(renewedClaims.locationExp > Date.now() && renewedClaims.locationExp <= Date.now() + LINK_LIMITS.locationAuthorizationSeconds * 1000)
+    assert.equal(renewedClaims.locationExp, +(await prisma.linkGrant.findUniqueOrThrow({ where: { id: grants[0]!.grantId } })).locationAuthorizedUntil!)
     assert.equal((await call('POST', '/api/device/link/grants/current', f.screenHeaders, { keyId: randomUUID() })).statusCode, 403)
   })
   await t.test('same event delivered directly and by its paired screen has one durable effect', async () => {
@@ -307,5 +313,39 @@ test('Link authorized direct/relay vertical slice and bounded diagnostics', { sk
     assert.equal(refused.res, 'REJECTED')
     assert.equal(refused.code, 'PULSE_CONSENT_REQUIRED')
     assert.equal(await prisma.pulseSample.count({ where: { driverId: f.driver.id } }), 0)
+  })
+  await t.test('a Screen OS Pulse batch keeps screen producer identity across Link relay', async () => {
+    process.env.OORO_PULSE_ENABLED = 'true'
+    const f = await fixture()
+    const since = new Date(Date.now() - 86_400_000)
+    await prisma.driverConsentEvent.createMany({ data: CONSENT_PURPOSES.map(purpose => ({ driverId: f.driver.id, purpose, action: 'GRANTED', version: CONSENT_DOCUMENTS[purpose].version, locale: 'en', contentHash: consentHash(purpose, 'en'), source: 'DRIVER_APP', createdAt: since })) })
+    await prisma.driverConsentEvent.create({ data: { driverId: f.driver.id, purpose: 'PULSE', action: 'GRANTED', version: 1, locale: 'en', contentHash: pulseConsentHash(pulseConfig()), source: 'DRIVER_APP', createdAt: since } })
+    const duty = await prisma.dutySession.create({ data: { driverId: f.driver.id, driverDeviceId: f.device.id, vehicleId: f.vehicle.id, displayId: f.display.id, startedAt: f.shift.startedAt } })
+    const batchId = randomUUID(), sampleId = randomUUID()
+    const body = { schemaVersion: 1, batchId, producer: { id: f.display.deviceId, type: 'SCREEN_NATIVE' }, consentVersion: 1, dutySessionId: duty.id, shiftId: f.shift.id, samples: [{ eventId: sampleId, sequence: 0, signal: 'LOCATION', observedAt: new Date().toISOString(), latitude: 12, longitude: 77, accuracyM: 4 }] }
+    const sequence = 3, boot = randomUUID(), observedAt = Date.now()
+    const sealed = await seal({ eid: batchId, kid: f.screenKeyId, typ: 'PULSE_BATCH', body }, sealing.publicKey, 'synthetic-sealing-key')
+    const envelope: LinkEnvelope = { v: 1, eid: batchId, typ: 'PULSE_BATCH', obs: observedAt, exp: observedAt + 60_000, seq: sequence, boot, gid: f.grant.grantId, sealed }
+    const token = await signJws(envelope, f.screenKey.privateKey, LINK_TYP.message, f.screenKeyId)
+    const relayed = await deliver(f, token)
+    assert.equal((await receipt(relayed.receipt)).res, 'ACCEPTED')
+    const [sample, batch, pulseSession] = await Promise.all([
+      prisma.pulseSample.findFirst({ where: { driverId: f.driver.id, eventId: sampleId } }),
+      prisma.pulseBatch.findUniqueOrThrow({ where: { driverId_batchId: { driverId: f.driver.id, batchId } } }),
+      prisma.pulseSession.findFirstOrThrow({ where: { dutySessionId: duty.id, shiftId: f.shift.id } }),
+    ])
+    assert.ok(sample)
+    assert.equal(batch.via, 'RELAY')
+    assert.equal(pulseSession.source, 'SCREEN')
+    assert.equal((await deliver(f, token)).receipt, relayed.receipt)
+    assert.equal(await prisma.pulseSample.count({ where: { driverId: f.driver.id, eventId: sampleId } }), 1)
+    const invalidBatchId = randomUUID()
+    const invalidBody = { ...body, batchId: invalidBatchId, samples: [{ eventId: randomUUID(), sequence: 1, signal: 'LOCATION', observedAt: new Date().toISOString(), latitude: 91, longitude: 77, accuracyM: 4 }] }
+    const invalidSealed = await seal({ eid: invalidBatchId, kid: f.screenKeyId, typ: 'PULSE_BATCH', body: invalidBody }, sealing.publicKey, 'synthetic-sealing-key')
+    const invalidEnvelope: LinkEnvelope = { v: 1, eid: invalidBatchId, typ: 'PULSE_BATCH', obs: Date.now(), exp: Date.now() + 60_000, seq: sequence + 1, boot, gid: f.grant.grantId, sealed: invalidSealed }
+    const invalidToken = await signJws(invalidEnvelope, f.screenKey.privateKey, LINK_TYP.message, f.screenKeyId)
+    const invalidReceipt = await receipt((await deliver(f, invalidToken)).receipt)
+    assert.equal(invalidReceipt.res, 'REJECTED')
+    assert.ok(invalidReceipt.code)
   })
 })

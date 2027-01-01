@@ -281,6 +281,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                     if (identity != null && hasValidatedInternet()) runCatching {
                         val config = api.linkConfiguration(credentials)
                         val signing = config.getJSONObject("signing")
+                        config.getJSONObject("sealing").let { grantStore.rememberSealingKey(it.getString("kid"), it.getString("spki")) }
                         grantStore.rememberSigningKey(signing.getString("kid"), signing.getString("spki"))
                         if (enrolledKeyId != identity.keyId) {
                             api.enrollLinkIdentity(credentials, identity.keyId, identity.publicSpki,
@@ -299,11 +300,13 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                         }
                     }.onFailure { Log.w("OoroLink", "Screen Link enrollment will retry after HTTPS recovery") }
                     val cachedSigning = grantStore.signingKey()
-                    if (identity != null && cachedSigning != null && grantStore.trustedServerNow() != null) {
+                    val cachedSealing = grantStore.sealingKey()
+                    if (identity != null && cachedSigning != null && cachedSealing != null && grantStore.trustedServerNow() != null) {
                         val current = linkGattRuntime
                         if (current == null) {
                             val runtime = ScreenLinkGattRuntime(context, grantStore, identity, cachedSigning.second,
                                 cachedSigning.first, com.ooro.link.LinkReceiptVerifier(cachedSigning.second, cachedSigning.first),
+                                db, com.ooro.link.LinkDriverLocationCodec.BackendSealingKey(cachedSealing.first, cachedSealing.second), credentials.deviceId,
                                 enabled = { BuildConfig.LINK_ENABLED && store.credentials()?.screenId == credentials.screenId },
                                 onPhoneLocation = { location ->
                                     if (store.credentials()?.screenId == location.screenId && location.live(grantStore.trustedServerNow() ?: 0L)) {
@@ -319,8 +322,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                             linkGattRuntime = runtime
                             runtime.start()
                         } else current.start()
-                        if (hasValidatedInternet()) runCatching { linkGattRuntime?.flush(credentials, api) }
-                            .onFailure { Log.w("OoroLink", "Screen Link backend receipt synchronization will retry") }
+                        runCatching { linkGattRuntime?.flush(credentials, api) }
+                            .onFailure { Log.w("OoroLink", "Screen Link relay and backend receipt synchronization will retry") }
                     } else {
                         linkGattRuntime?.close()
                         linkGattRuntime = null

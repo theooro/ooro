@@ -12,8 +12,13 @@ import com.ooro.link.LinkOutbox
 import com.ooro.link.LinkPeerAuthorization
 import com.ooro.link.LinkReceiptVerifier
 import com.ooro.link.LinkSigningIdentity
+import com.ooro.link.LinkPulseBatchCodec
+import com.ooro.screenplayer.data.OoroDatabase
+import com.ooro.screenplayer.pulse.ScreenPulseAuthorization
+import android.os.SystemClock
 import com.ooro.screenplayer.api.DeviceApi
 import com.ooro.screenplayer.model.DeviceCredentials
+import java.util.UUID
 
 /** Screen-side BLE lifecycle and durable inbox. Radio connection never identifies the phone. */
 internal class ScreenLinkGattRuntime(
@@ -23,6 +28,9 @@ internal class ScreenLinkGattRuntime(
     private val signingSpki: String,
     private val signingKid: String,
     private val receipts: LinkReceiptVerifier,
+    private val db: OoroDatabase,
+    private val backendKey: LinkDriverLocationCodec.BackendSealingKey,
+    private val producerId: String,
     private val enabled: () -> Boolean,
     private val onPhoneLocation: (LinkDriverLocation) -> Unit = {},
     private val onState: (String) -> Unit = {},
@@ -32,6 +40,9 @@ internal class ScreenLinkGattRuntime(
     private var receiver: LinkBleFrames.Receiver? = null
     private var inbox: LinkOutbox? = null
     private var peripheral: LinkGattPeripheral? = null
+    private val screenOutbox = LinkOutbox(app, identity.keyId)
+    private val sourcePrefs = app.getSharedPreferences("ooro_link_source_v1", Context.MODE_PRIVATE)
+    private val sentGrantTokens = mutableMapOf<String, String>()
     @Volatile private var connectedDevice: BluetoothDevice? = null
     @Volatile private var lastLocationObservedAt = -1L
 
@@ -78,6 +89,13 @@ internal class ScreenLinkGattRuntime(
         override fun receive(device: BluetoothDevice, fromPhone: Boolean, frame: ByteArray): ByteArray? {
             if (!fromPhone || !sessionAuthenticated(device)) return null
             val trustedNow = grants.trustedServerNow() ?: return null
+            // Receipts use the same bounded BLE fragmentation as events, but have a distinct
+            // backend signature. Only that signature can release a screen-origin batch.
+            val receiptText = runCatching { controlReceiptAssembler.accept(frame, SystemClock.elapsedRealtime()) }.getOrNull()
+            if (receiptText != null) {
+                screenOutbox.acknowledge(String(receiptText, Charsets.UTF_8), receipts)
+                return null
+            }
             val attempt = runCatching { receiver?.accept(frame, trustedNow, clockTrusted = true) }
             if (attempt.isFailure) onState("Link frame was rejected; phone queue remains durable")
             val result = attempt.getOrNull()
@@ -88,6 +106,7 @@ internal class ScreenLinkGattRuntime(
             return null
         }
     }
+    private val controlReceiptAssembler = com.ooro.link.LinkGattControlAssembler()
 
     fun start(): Boolean {
         if (!enabled() || grants.trustedServerNow() == null) return false
@@ -133,6 +152,12 @@ internal class ScreenLinkGattRuntime(
     suspend fun flush(credentials: DeviceCredentials, api: DeviceApi) {
         if (!enabled()) return
         val trustedNow = grants.trustedServerNow() ?: return
+        stageScreenPulse(credentials, trustedNow)
+        acknowledgePulseRows(credentials.screenId)
+        sendLocationLeaseRenewals(trustedNow)
+        connectedDevice?.let { device ->
+            screenOutbox.pending(trustedNow, 20).forEach { entry -> peripheral?.sendMessage(device, entry.message) }
+        }
         val sent = mutableSetOf<String>()
         for (phoneKeyId in grants.currentPhoneKeyIds()) {
             val queue = LinkOutbox(app, phoneKeyId)
@@ -148,6 +173,64 @@ internal class ScreenLinkGattRuntime(
             }
             queue.history().filter { it.state == LinkOutbox.State.ACCEPTED }.mapNotNull { it.receipt }
                 .takeLast(20).filterNot { it in sent }.forEach(::sendReceiptToPhone)
+        }
+        val pending = screenOutbox.pending(trustedNow, 20)
+        if (pending.isNotEmpty()) {
+            val returned = runCatching { api.deliverLinkMessages(credentials, pending.map { it.message }) }.getOrNull()
+            returned?.take(pending.size)?.forEach { receipt -> if (receipt != null) screenOutbox.acknowledge(receipt, receipts) }
+            acknowledgePulseRows(credentials.screenId)
+        }
+    }
+
+    private suspend fun stageScreenPulse(credentials: DeviceCredentials, trustedNow: Long) {
+        if (!com.ooro.screenplayer.BuildConfig.PULSE_ENABLED || credentials.screenId.isBlank() || producerId != credentials.deviceId) return
+        val localAuthorization = ScreenPulseAuthorization.current(SystemClock.elapsedRealtime()) ?: return
+        if (localAuthorization.screenId != credentials.screenId || localAuthorization.producerId != producerId) return
+        val verifier = LinkPeerAuthorization(signingSpki, signingKid, identity.keyId, identity.publicSpki)
+        val boot = sourcePrefs.getString("boot", null) ?: UUID.randomUUID().toString().also {
+            check(sourcePrefs.edit().putString("boot", it).commit()) { "Link source boot identity could not be stored" }
+        }
+        val counterKey = "${identity.keyId}.sequence"
+        var sequence = sourcePrefs.getLong(counterKey, 0L)
+        val candidates = grants.activeGrants().filter { it.assignmentEpoch == localAuthorization.shiftId }
+        for (candidate in candidates) {
+            val peerBinding = verifier.bootstrapForOrigin(candidate.grantToken, candidate.assignmentEpoch, trustedNow, clockTrusted = true) ?: continue
+            if (peerBinding.localKeyId != identity.keyId || peerBinding.peerKeyId != candidate.phoneKeyId || "PULSE_BATCH" !in peerBinding.allowedTypes) continue
+            for (batch in db.screenPulseDao().pending(credentials.screenId, localAuthorization.shiftId, 20)) {
+                if (ScreenPulseAuthorization.current(SystemClock.elapsedRealtime()) != localAuthorization) return
+                if (runCatching { org.json.JSONObject(batch.payload).getJSONObject("producer").getString("id") != producerId }.getOrDefault(true)) continue
+                if (sequence == Long.MAX_VALUE) return
+                val message = runCatching { LinkPulseBatchCodec.encode(identity, peerBinding, backendKey, boot, sequence, batch.payload, trustedNow) }.getOrNull() ?: continue
+                if (screenOutbox.enqueue(message) == LinkOutbox.EnqueueResult.STORED) {
+                    sequence++
+                    check(sourcePrefs.edit().putLong(counterKey, sequence).commit()) { "Link source sequence could not be stored" }
+                }
+            }
+        }
+    }
+
+    private fun sendLocationLeaseRenewals(trustedNow: Long) {
+        val device = connectedDevice ?: return
+        val verifier = LinkPeerAuthorization(signingSpki, signingKid, identity.keyId, identity.publicSpki)
+        for (candidate in grants.activeGrants()) {
+            val token = candidate.grantToken
+            val binding = verifier.bootstrapForOrigin(token, candidate.assignmentEpoch, trustedNow, clockTrusted = true) ?: continue
+            if (binding.localKeyId != identity.keyId || binding.peerKeyId != candidate.phoneKeyId ||
+                binding.locationAuthorizationExpiresAt <= trustedNow || binding.locationAuthorizationExpiresAt > trustedNow + 20_000) continue
+            if (sentGrantTokens[candidate.phoneKeyId] == token) continue
+            val message = org.json.JSONObject().put("v", 1).put("type", "LINK_LOCATION_LEASE")
+                .put("assignmentEpoch", candidate.assignmentEpoch).put("grant", token).toString()
+            if (peripheral?.sendMessage(device, message) == true) sentGrantTokens[candidate.phoneKeyId] = token
+        }
+    }
+
+    private suspend fun acknowledgePulseRows(screenId: String) {
+        for (entry in screenOutbox.history()) {
+            when (entry.state) {
+                LinkOutbox.State.ACCEPTED -> db.screenPulseDao().acknowledge(entry.eventId, screenId)
+                LinkOutbox.State.QUARANTINED -> db.screenPulseDao().quarantine(entry.eventId, screenId, entry.reason ?: "LINK_REJECTED")
+                LinkOutbox.State.PENDING -> Unit
+            }
         }
     }
 

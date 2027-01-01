@@ -238,7 +238,11 @@ export async function issueCurrentScreenLinkGrants(actor: LinkActor, screenKeyId
       const grant = existing ?? await tx.linkGrant.create({
         data: { ...binding, expiresAt: new Date(now + LINK_LIMITS.grantSeconds * 1000) },
       })
-      const locationExp = grant.locationAuthorizedUntil ? +grant.locationAuthorizedUntil : 0
+      // The screen endpoint is itself authenticated to the paired device and checks the
+      // current assignment above. It can therefore relay a fresh, backend-signed short
+      // location purpose lease to its phone peer when that phone has no HTTPS route.
+      const locationExp = now + LINK_LIMITS.locationAuthorizationSeconds * 1000
+      await tx.linkGrant.update({ where: { id: grant.id }, data: { locationAuthorizedUntil: new Date(locationExp) } })
       const payload = {
         v: 1, gid: grant.id, epoch: shift.id, sid: shift.id, driver: shift.driverId, screen: display.id,
         phoneKey: { kid: assignment.phone.id, spki: assignment.phone.publicSpki },
@@ -370,12 +374,30 @@ export async function deliverLinkMessage(actor: LinkActor, token: string) {
     if (sealed.eid !== input.eid || sealed.kid !== source.id || sealed.typ !== input.typ) throw new ApiError('LINK_ORIGIN_MISMATCH', 'The sealed content does not match its origin', 422)
     if (input.typ === 'HEARTBEAT') result = heartbeat.parse(sealed.body)
     else if (input.typ === 'PULSE_BATCH') {
-      if (source.ownerType !== 'DRIVER_PHONE') throw new ApiError('LINK_SOURCE_UNSUPPORTED', 'This Pulse source is not available', 422)
-      const body = z.object({ batchId: z.uuid(), producer: z.object({ id: z.string() }), shiftId: z.uuid() }).passthrough().parse(sealed.body)
-      if (body.batchId !== input.eid || body.producer.id !== source.deviceBinding || body.shiftId !== admission.assignment.shift.id) throw new ApiError('LINK_ORIGIN_MISMATCH', 'Pulse origin or assignment does not match the grant', 422)
-      const receipt = await ingestPulseBatch({ driverId: source.ownerId, userId: admission.assignment.userId, via: actor.type === source.ownerType && actor.ownerId === source.ownerId ? 'DIRECT' : 'RELAY' }, sealed.body)
+      const body = z.object({
+        batchId: z.uuid(), producer: z.object({ id: z.string().min(8).max(160), type: z.enum(['DRIVER_PHONE', 'SCREEN_NATIVE']) }),
+        shiftId: z.uuid(),
+      }).passthrough().parse(sealed.body)
+      const phoneOrigin = source.ownerType === 'DRIVER_PHONE' && body.producer.type === 'DRIVER_PHONE'
+        && body.producer.id === source.deviceBinding
+      const screenOrigin = source.ownerType === 'SCREEN' && body.producer.type === 'SCREEN_NATIVE'
+        && body.producer.id === admission.assignment.screen.deviceBinding
+        && source.ownerId === admission.assignment.shift.displayId
+      if (body.batchId !== input.eid || body.shiftId !== admission.assignment.shift.id || (!phoneOrigin && !screenOrigin)) {
+        throw new ApiError('LINK_ORIGIN_MISMATCH', 'Pulse origin or assignment does not match the grant', 422)
+      }
+      const receipt = await ingestPulseBatch({
+        driverId: admission.assignment.shift.driverId,
+        userId: admission.assignment.userId,
+        ...(screenOrigin ? { displayId: admission.assignment.shift.displayId } : {}),
+        via: actor.type === source.ownerType && actor.ownerId === source.ownerId ? 'DIRECT' : 'RELAY',
+      }, sealed.body)
       result = receipt as unknown as Prisma.InputJsonValue
       if (receipt.counts.retry) { status = 'RETRY'; code = 'PULSE_RETRY' }
+      else if (receipt.counts.rejected) {
+        status = 'REJECTED'
+        code = receipt.results.find(item => item.status === 'REJECTED')?.reason ?? 'PULSE_REJECTED'
+      }
     } else if (input.typ === 'DRIVER_LOCATION') {
       if (source.ownerType !== 'DRIVER_PHONE' || !input.peerSealed) throw new ApiError('LINK_LOCATION_PEER_CIPHERTEXT_REQUIRED', 'Driver location must be encrypted for the assigned screen', 422)
       const peerHeader = (() => {

@@ -490,6 +490,15 @@ class LinkGattCentral(private val context: Context, private val gate: LinkGattPe
         frames = messages.flatMap { LinkBleFrames.split(it, mtuPayload) }; nextFrame = 0; attempts = 0
         sendNext(); return true
     }
+    /** Send a compact backend receipt over the authenticated notification/write channel. */
+    @Synchronized fun sendMessage(message: String): Boolean {
+        val peer = gatt?.device ?: return false
+        if (!ready || !authorized || message.toByteArray(Charsets.UTF_8).size !in 1..8192 ||
+            !LinkGattSessionPolicy.canTransferPayload(gate.stillAuthorized(), gate.sessionAuthenticated(peer)) ||
+            nextFrame < frames.size) return false
+        enqueueControl(message.toByteArray(Charsets.UTF_8))
+        return true
+    }
     @Synchronized private fun sendNext() {
         if (!running.get()) return
         if (!authorized || !gate.stillAuthorized() || (ready && !LinkGattSessionPolicy.canTransferPayload(true, gate.sessionAuthenticated(gatt?.device ?: return)))) { onState("peer authorization expired; relay stopped"); close(); return }

@@ -473,6 +473,15 @@ message ingestion, key revocation and diagnostics. `LinkProducerKey`, `LinkGrant
 are additive models: unique producer/event and producer/boot/sequence constraints, traffic quotas,
 processing leases and retained backend receipts make direct/relay retries converge on one result.
 Pulse relay calls the same consented ingestion boundary and never substitutes the relay's identity.
+Screen-native Pulse batches retain their screen producer key, device binding, duty and assignment
+through the BLE relay; the backend maps them to the assigned display and deduplicates the original
+batch across direct and relayed delivery. Both applications retain origin messages until a backend
+receipt is verified. The paired screen can refresh the backend-signed 20-second location-purpose
+lease over its authenticated HTTPS grant endpoint and relay that signed grant to the phone over the
+authenticated GATT session. The phone checks the server signature, current grant id, peer keys,
+driver, screen, assignment epoch and expiry before using it. A one-hour grant authenticates the peer
+only; it does not extend location sharing. If the screen cannot reach the backend, the lease expires
+closed.
 `link:read` is separate from Pulse and financial permissions; diagnostics expose no decrypted payload,
 coordinates or keys. The API flag defaults off, and enabling it also requires two distinct configured
 server keys. `DRIVER_LOCATION` now has a strict phone, installation, screen, shift, assignment epoch,
