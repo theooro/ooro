@@ -12,7 +12,8 @@ import { GraphicsBoundary } from "./graphics-boundary";
 import { ArtworkInput } from "./artwork-input";
 import { configurationBrief, initialPlacements, inquiryUrl, paints, placementLabels, placements, type Artwork, type Finish, type Lighting, type Placement, type VehicleKind, type View } from "./studio-config";
 import { supportsWebGL, useViewportActivity } from "./use-viewport-activity";
-import type { Capture } from "./studio-scene";
+import type { Capture, CaptureResult } from "./studio-scene";
+import { studioExportEdges, type StudioExportResolution } from "./studio-export";
 import { emptyVehicleAssets, type VehicleAssets } from "./vehicle-contract";
 
 const Scene = dynamic(() => import("./studio-scene"), { ssr: false });
@@ -29,6 +30,7 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [transparent, setTransparent] = useState(false), [capturing, setCapturing] = useState(false);
+  const [exportResolution, setExportResolution] = useState<StudioExportResolution>("high");
   const [pins, setPins] = useState<Pin[]>([]);
   const [models, setModels] = useState<Partial<Record<VehicleKind, { url: string; name: string }>>>({});
   const [modelState, setModelState] = useState<"ready" | "fallback" | "failed">("fallback");
@@ -77,14 +79,17 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
   }
   async function snapshot() {
     if (!capture.current) return;
-    setCapturing(true); setError("");
+    setCapturing(true); setError(""); setNotice("");
     try {
-      const blob = await capture.current(transparent);
-      setNotice("PNG export ready. This is a configuration concept, not a confirmed vehicle assignment.");
-      // Commit the completion state before handing the Blob to the browser's
-      // download manager, which can stall the UI thread on constrained runners.
-      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
-      download(blob, `ooro-${vehicle}-concept.png`);
+      const result: CaptureResult = await capture.current({ transparent, resolution: exportResolution });
+      const resolutionNotice = result.limited
+        ? ` Selected ${studioExportEdges[exportResolution]} px; exported at ${result.width} × ${result.height} px${result.fallbackUsed ? " after retrying at Standard because the selected resolution could not be completed" : " because device graphics or the pixel budget limit the output"}.`
+        : ` Exported at ${result.width} × ${result.height} px.`;
+      setNotice(`PNG export ready.${resolutionNotice} This is a configuration concept, not a confirmed vehicle assignment.`);
+      // Yield so React can paint the completion state, but do not depend on
+      // requestAnimationFrame: browsers may suspend it in a background tab.
+      await new Promise<void>(resolve => window.setTimeout(resolve, 0));
+      download(result.blob, `ooro-${vehicle}-concept.png`);
     }
     catch { setError("Snapshot failed. Your selections are preserved; download the brief instead."); }
     finally { setCapturing(false); }
@@ -132,7 +137,17 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
       <details className="studio-comparison"><summary>Compare illustrative concepts</summary><div>{[false,true].map(offer=><figure key={String(offer)}><Print art={{index:example,offer,fill:false,place:""}}/><figcaption>{offer?"Offer and response":"Brand awareness"}</figcaption></figure>)}</div></details>
       {!loaded && reduced && <p className="studio-stage-note">Reduced motion enabled. Camera changes will be instant.</p>}
       <p className="studio-stage-note">Drag to orbit. Use the view buttons to inspect each placement. Scroll passes through normally. Models show configuration geometry; vehicle specifications, permissions and availability require confirmation. <a href="/models/CREDITS.md">3D model credits</a>.</p>
-      <div className="studio-export"><label><input type="checkbox" checked={transparent} onChange={e => setTransparent(e.target.checked)} /> Transparent PNG</label><button onClick={() => download(new Blob([configurationBrief(vehicle, color, finish, zones, lighting)], { type: "text/plain" }), "ooro-configuration-brief.txt")}>Download brief</button></div>
+      <div className="studio-export">
+        <label><input type="checkbox" checked={transparent} onChange={e => setTransparent(e.target.checked)} /> Transparent PNG</label>
+        <label className="studio-export-resolution">PNG resolution
+          <select aria-label="PNG resolution" value={exportResolution} onChange={event => setExportResolution(event.target.value as StudioExportResolution)}>
+            <option value="standard">Standard — up to {studioExportEdges.standard}px</option>
+            <option value="high">High quality — up to {studioExportEdges.high}px</option>
+            <option value="maximum">Maximum — up to {studioExportEdges.maximum}px</option>
+          </select>
+        </label>
+        <button onClick={() => download(new Blob([configurationBrief(vehicle, color, finish, zones, lighting)], { type: "text/plain" }), "ooro-configuration-brief.txt")}>Download brief</button>
+      </div>
       <p className="studio-notice" role="status">{notice}</p>
     </div>
     <aside className="studio-controls" aria-label="Vehicle configuration">
@@ -154,7 +169,7 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
           select("screen");if(!loaded && vehicle==="cab")enable();
         }}><option value="">Choose a sample</option>{concepts.map(([name],i)=><option value={i} key={name}>{name}</option>)}</select></label>}
         <div className="studio-preset-row"><button onClick={() => assign(null)}>Sample artwork</button><button onClick={() => assign({ url: "/field/ooro-installation-01.mp4", kind: "video", name: "Original OORO installation film (demo)" })}>Field-film demo</button></div>
-        <button className="studio-play" disabled={reduced || !Object.values(zones).some(z => z.artwork?.kind === "video")} aria-pressed={playing && !reduced} onClick={() => setPlaying(!playing)}>{playing && !reduced ? "Pause creative" : "Play creative"}</button>
+        <button className="studio-play" disabled={reduced || !Object.values(zones).some(z => z.artwork?.kind === "video")} aria-pressed={playing && !reduced ? "true" : "false"} onClick={() => setPlaying(!playing)}>{playing && !reduced ? "Pause creative" : "Play creative"}</button>
         {reduced && <p className="studio-hint">Video stays paused under reduced motion.</p>}
         {([ ["scale", "Scale", .5, 3, .05], ["x", "Horizontal offset", -.5, .5, .01], ["y", "Vertical offset", -.5, .5, .01], ["rotation", "Rotation", -180, 180, 1] ] as const).map(([key, label, min, max, step]) => <label key={key} className="studio-slider">{label}<output>{chosen.mapping[key].toFixed(key === "rotation" ? 0 : 2)}{key === "rotation" ? "°" : ""}</output><input aria-label={label} type="range" min={min} max={max} step={step} value={chosen.mapping[key]} onChange={e => setZones(current => ({ ...current, [zone]: { ...current[zone], mapping: { ...current[zone].mapping, [key]: Number(e.target.value) } } }))} /></label>)}
       </section>

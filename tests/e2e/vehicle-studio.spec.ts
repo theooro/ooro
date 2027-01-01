@@ -1,7 +1,35 @@
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import sharp from "sharp";
 import AxeBuilder from "@axe-core/playwright";
 import { studioModelFixture } from "./fixtures/studio-model";
+
+async function assertPngHasImageContent(png: Buffer, transparent = false) {
+  // Decode outside the WebGL page process. CI software rendering can leave that
+  // main thread busy after a large capture, which made image verification time
+  // out despite a valid downloaded PNG.
+  const { data: pixels } = await sharp(png, { limitInputPixels: 12_000_000 })
+    .resize(64, 64, { fit: "fill" })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const colors = new Set<string>();
+  let opaque = 0;
+  let visible = 0;
+  for (let index = 0; index < pixels.length; index += 4) {
+    colors.add(`${pixels[index]},${pixels[index + 1]},${pixels[index + 2]}`);
+    if (pixels[index + 3] === 255) opaque += 1;
+    if (pixels[index + 3] > 0) visible += 1;
+  }
+  const content = { distinctColors: colors.size, opaqueSamples: opaque, visibleSamples: visible };
+  expect(content.distinctColors).toBeGreaterThan(24);
+  if (transparent) {
+    expect(content.visibleSamples).toBeGreaterThan(300);
+    expect(content.opaqueSamples).toBeLessThan(2500);
+  } else {
+    expect(content.opaqueSamples).toBeGreaterThan(3000);
+  }
+}
 
 test("studio ships semantic content, canonical and fallback without JavaScript", async ({ browser, baseURL }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
@@ -91,6 +119,7 @@ test("3D switches vehicles, inspects cabin, maps artwork and exports transparent
   await page.waitForTimeout(1000);
   await page.locator(".studio-viewport").screenshot({ path: "tmp/studio-checks/cab-3d.png" });
   await page.getByLabel("Transparent PNG").check();
+  await page.getByLabel("PNG resolution").selectOption("standard");
   const downloaded = page.waitForEvent("download");
   await page.getByRole("button", { name: "Save PNG", exact: true }).click();
   const file = await downloaded;
@@ -100,8 +129,9 @@ test("3D switches vehicles, inspects cabin, maps artwork and exports transparent
   await file.saveAs(exportedPath);
   const exportedPng = await readFile(exportedPath);
   expect(exportedPng.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-  expect(exportedPng.readUInt32BE(16)).toBeGreaterThan(0);
-  expect(exportedPng.readUInt32BE(20)).toBeGreaterThan(0);
+  expect(Math.max(exportedPng.readUInt32BE(16), exportedPng.readUInt32BE(20))).toBe(1024);
+  expect(exportedPng.byteLength).toBeGreaterThan(10_000);
+  await assertPngHasImageContent(exportedPng, true);
   await page.getByRole("button", { name: "Exit 3D" }).click();
   await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
   await expect(page.locator(".studio-viewport .studio-poster img")).toBeVisible();
@@ -121,6 +151,7 @@ test("PNG export recovers after an encoder failure without losing the vehicle se
   await expect(page.locator(".studio-viewport")).toHaveAttribute("data-model-state", "ready", { timeout: 30000 });
   await page.getByLabel("Transparent PNG").check();
   await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
+  await page.getByLabel("PNG resolution").selectOption("high");
   await page.evaluate(() => {
     const nativeToBlob = HTMLCanvasElement.prototype.toBlob;
     let failOnce = true;
@@ -134,16 +165,47 @@ test("PNG export recovers after an encoder failure without losing the vehicle se
     };
   });
 
+  const fallbackDownload = page.waitForEvent("download");
   await page.getByRole("button", { name: "Save PNG", exact: true }).click();
-  await expect(page.locator(".studio-error")).toContainText("Snapshot failed. Your selections are preserved");
+  const fallbackFile = await fallbackDownload;
+  expect(fallbackFile.suggestedFilename()).toBe("ooro-cab-concept.png");
+  const fallbackPath = "tmp/studio-checks/cab-resource-fallback.png";
+  await fallbackFile.saveAs(fallbackPath);
+  const fallbackPng = await readFile(fallbackPath);
+  expect(fallbackPng.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  expect(Math.max(fallbackPng.readUInt32BE(16), fallbackPng.readUInt32BE(20))).toBe(1024);
+  expect(fallbackPng.byteLength).toBeGreaterThan(10_000);
+  await expect(page.locator(".studio-notice")).toContainText("Selected 2048 px; exported at 1024 ×");
+  await expect(page.locator(".studio-notice")).toContainText("after retrying at Standard because the selected resolution could not be completed");
   await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
   await expect(page.getByRole("button", { name: "City cab", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("PNG export completes when animation frames are suspended", async ({ page }) => {
+  test.setTimeout(90000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/studio");
+  await page.getByRole("button", { name: "Open interactive 3D" }).click();
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-state", "ready", { timeout: 30000 });
+  await page.getByRole("button", { name: "City cab", exact: true }).click();
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-model-state", "ready", { timeout: 30000 });
+  await page.getByLabel("PNG resolution").selectOption("high");
+  await page.evaluate(() => { window.requestAnimationFrame = (() => 1) as typeof window.requestAnimationFrame; });
 
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Save PNG", exact: true }).click();
   const file = await download;
   expect(file.suggestedFilename()).toBe("ooro-cab-concept.png");
   await expect(page.getByRole("status").filter({ hasText: "PNG export ready." })).toBeVisible();
+  const exportedPath = "tmp/studio-checks/cab-high-resolution.png";
+  await file.saveAs(exportedPath);
+  const exportedPng = await readFile(exportedPath);
+  expect(exportedPng.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  expect(Math.max(exportedPng.readUInt32BE(16), exportedPng.readUInt32BE(20))).toBe(2048);
+  expect(exportedPng.byteLength).toBeGreaterThan(20_000);
+  await assertPngHasImageContent(exportedPng);
+  await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
 });
 
 test("wheel and mobile vertical touch remain native over an active canvas", async ({ page }) => {

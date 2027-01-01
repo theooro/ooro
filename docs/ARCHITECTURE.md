@@ -178,9 +178,13 @@ Location content comes from `src/data/seo/locations-registry.ts`; do not invent 
 
 `/studio` loads GLB models with named meshes (`Screen_Passenger_Display`, `Slot_Rear_Panel`, `Body_Paint` and others) in metres, +Y up, front −Z. The contract is `components/studio/vehicle-contract.ts`; model credits are in `public/models/CREDITS.md`.
 
+Studio keeps the interactive preview at a bounded device-pixel ratio and offers Standard, High and Maximum PNG exports (1024, 2048 and 4096 px longest edge). Export dimensions are limited by the active WebGL texture/renderbuffer capabilities and a 12-million-pixel working-set budget; any limit is shown with the actual dimensions. GPU readback and PNG encoding have bounded deadlines. A failed higher-resolution export retries at Standard and reports the downscale; a second failure preserves the configuration and leaves the text brief available. Full resolution is therefore conditional on browser and device graphics resources, not silently replaced by a fixed 1024 px export.
+
 ## Deployment
 
 **Intended:** remote VPS running Coolify with Traefik, Cloudflare in front, PostgreSQL reachable only by the services, and R2. A Vercel frontend backup capability is retained. **Unverified:** which services exist, which build pack each uses, and whether pushing to `main` auto-deploys. Check Coolify before merging.
+
+The current GitHub branch-protection API returns HTTP 403 on this private repository's plan. Treat protection settings as unknown; this response does not mean the branch is unprotected. Until settings are visible, use this manual merge record: an independent reviewer must approve the exact PR head in GitHub; a separate maintainer must verify each required check on that head and target and record the result; and the deployment operator must confirm Coolify will not deploy the merge. Merge through the normal GitHub path only. Never use an admin override, skip a failed or pending required check, or represent this manual process as technically enforced branch protection. If the deployment safeguard cannot be verified, keep the PR unmerged.
 
 | Service | Build | Port | Health |
 | --- | --- | --- | --- |
