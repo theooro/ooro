@@ -131,10 +131,25 @@ internal class CommandProcessor(
                         ReceiptRecovery.REPLAY_NOT_STARTED -> processLocked(com.ooro.screenplayer.api.DeviceCommand(receipt.commandId, receipt.commandType, receipt.payload?.let(::JSONObject), receipt.expiresAt), credentials)
                     }
                 }
+                if (!restartLaunched && !serverUnreachable) renewCredential(credentials)
             }
         } catch (error: Throwable) {
             Log.w("OoroScreen", "command poll failed displayId=${credentials.screenId}", error)
             throw error
+        }
+    }
+
+    /** Under the command lock, so it never crosses an unpair. A failure keeps the present token and is tried again later. */
+    private suspend fun renewCredential(credentials: DeviceCredentials) {
+        if (store.credentials() != credentials || store.authorizationRevocationPending() || !store.tokenRenewalDue()) return
+        store.recordTokenRenewalAttempt()
+        try {
+            val renewed = store.renewToken(credentials, api.renewCredential(credentials))
+            Log.i("OoroScreen", "screen credential renewed=$renewed")
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w("OoroScreen", "screen credential not renewed reason=${error.javaClass.simpleName}")
         }
     }
 

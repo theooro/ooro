@@ -1,0 +1,51 @@
+import type { Display, Prisma, PrismaClient } from '@prisma/client'
+import { ApiError, unauthorized } from '../errors.js'
+
+/** How long a renewed credential lasts. Players renew after 30 days, so one that connects at all never reaches it. */
+export const DISPLAY_TOKEN_TTL_MS = 180 * 86_400_000
+/** Requests already on their way with the replaced credential are still answered for this long. */
+export const DISPLAY_TOKEN_GRACE_MS = 10 * 60_000
+
+const expired = () => new ApiError('DEVICE_AUTH_EXPIRED', 'Device credential has expired; pair this screen again', 401)
+
+/**
+ * The screen a credential belongs to. A renewed credential takes over on its first use, never before: until then the
+ * screen may not have received it. Unpairing, removal or a new pairing changes the screen's hash, which ends both.
+ */
+export async function displayForTokenHash(prisma: PrismaClient, hash: string, now = new Date()): Promise<Display> {
+  const current = () => prisma.display.findFirst({ where: { deviceTokenHash: hash } })
+  const display = await current()
+  if (display) {
+    if (display.deviceTokenExpiresAt && display.deviceTokenExpiresAt <= now) throw expired()
+    return display
+  }
+  const renewal = await prisma.displayTokenRenewal.findFirst({ where: { OR: [{ tokenHash: hash }, { replacesHash: hash }] }, include: { display: true } })
+  if (renewal?.tokenHash === hash && !renewal.promotedAt) {
+    if (renewal.expiresAt <= now) throw expired()
+    await prisma.$transaction(async tx => {
+      const { count } = await tx.display.updateMany({ where: { id: renewal.displayId, deviceTokenHash: renewal.replacesHash }, data: { deviceTokenHash: hash, deviceTokenExpiresAt: renewal.expiresAt } })
+      if (!count) return
+      await tx.displayTokenRenewal.update({ where: { displayId: renewal.displayId }, data: { promotedAt: now } })
+      await tx.auditLog.create({ data: { actorRole: 'DEVICE', action: 'SCREEN_CREDENTIAL_RENEWED', entityType: 'Display', entityId: renewal.displayId, after: { expiresAt: renewal.expiresAt } } })
+    })
+    // Two first uses at once: whichever lost finds the other's result here.
+    const promoted = await current()
+    if (promoted) return promoted
+  } else if (renewal?.promotedAt && renewal.replacesHash === hash && renewal.display.deviceTokenHash === renewal.tokenHash && now.getTime() - renewal.promotedAt.getTime() < DISPLAY_TOKEN_GRACE_MS) {
+    return renewal.display
+  }
+  throw unauthorized('Invalid device credentials')
+}
+
+/** Issues the next credential. Asking again replaces one that was never used, so a lost response costs nothing. */
+export async function issueDisplayRenewal(tx: Prisma.TransactionClient, display: Display, presentedHash: string, tokenHash: string, now = new Date()) {
+  const refused = () => new ApiError('CREDENTIAL_RENEWAL_REFUSED', 'This screen cannot renew its credential now', 409)
+  // Locked so that an unpair or removal under way is either seen here or ends what is issued.
+  const [row] = await tx.$queryRaw<Array<{ deviceTokenHash: string | null; state: string; pairingStatus: string }>>`SELECT "deviceTokenHash", state, "pairingStatus" FROM "Display" WHERE id = ${display.id}::uuid FOR UPDATE`
+  // A credential in its grace period may finish requests, not obtain a new one.
+  if (!row || row.deviceTokenHash !== presentedHash || row.pairingStatus !== 'PAIRED' || ['DISABLED', 'BLOCKED', 'DELETED', 'UNPAIRED'].includes(row.state)) throw refused()
+  if (await tx.displayCommand.findFirst({ where: { displayId: display.id, commandType: 'UNPAIR', status: { in: ['QUEUED', 'DELIVERED', 'RECEIVED', 'PROCESSING'] } }, select: { id: true } })) throw refused()
+  const renewal = { tokenHash, replacesHash: presentedHash, expiresAt: new Date(now.getTime() + DISPLAY_TOKEN_TTL_MS), createdAt: now, promotedAt: null }
+  await tx.displayTokenRenewal.upsert({ where: { displayId: display.id }, create: { displayId: display.id, ...renewal }, update: renewal })
+  return renewal.expiresAt
+}

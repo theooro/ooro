@@ -32,9 +32,23 @@ class DeviceStore internal constructor(context: Context, preferencesName: String
     fun credentials(): DeviceCredentials? = prefs.getString("token", null)?.let { encrypted -> runCatching { DeviceCredentials(prefs.getString("device_id", deviceId)!!, prefs.getString("screen_id", "")!!, prefs.getString("workspace_id", "")!!, cipher.decrypt(encrypted), prefs.getString("device_name", "OORO Screen")!!) }.onFailure { Log.w("OoroScreen", "credential read failed; treating device as unpaired") }.getOrNull() }
     @Synchronized fun save(credentials: DeviceCredentials) {
         val encrypted = cipher.encrypt(credentials.token)
-        check(prefs.edit().putString("device_id", credentials.deviceId).putString("screen_id", credentials.screenId).putString("workspace_id", credentials.workspaceId).putLong("credential_saved_at", System.currentTimeMillis()).putBoolean("confirmed_unpair_pending", false).remove("confirmed_unpair_command_id").putString("token", encrypted).putString("device_name", credentials.name).commit()) { "credential preferences commit failed" }
+        check(prefs.edit().putString("device_id", credentials.deviceId).putString("screen_id", credentials.screenId).putString("workspace_id", credentials.workspaceId).putLong("credential_saved_at", System.currentTimeMillis()).remove("credential_renewed_at").remove("credential_renewal_tried_at").putBoolean("confirmed_unpair_pending", false).remove("confirmed_unpair_command_id").putString("token", encrypted).putString("device_name", credentials.name).commit()) { "credential preferences commit failed" }
         Log.i("OoroScreen", "credentials persisted displayId=${credentials.screenId} tokenPresent=${encrypted.isNotBlank()} paired=${credentials.screenId.isNotBlank()}")
     }
+    /** The same pairing with its next token. False leaves everything as it was: the pairing changed, or the token cannot be read back. */
+    @Synchronized fun renewToken(expected: DeviceCredentials, token: String, now: Long = System.currentTimeMillis()): Boolean {
+        if (token.isBlank() || credentials() != expected) return false
+        val encrypted = cipher.encrypt(token)
+        if (runCatching { cipher.decrypt(encrypted) }.getOrNull() != token) return false
+        return prefs.edit().putString("token", encrypted).putLong("credential_renewed_at", now).commit()
+    }
+    /** A clock that moved backwards makes it due, never later. */
+    fun tokenRenewalDue(now: Long = System.currentTimeMillis()): Boolean {
+        fun within(since: Long, span: Long) = since > 0 && now in since until since + span
+        return !within(prefs.getLong("credential_renewed_at", credentialsSavedAt()), TOKEN_RENEW_AFTER_MILLIS) &&
+            !within(prefs.getLong("credential_renewal_tried_at", 0L), TOKEN_RENEW_RETRY_MILLIS)
+    }
+    fun recordTokenRenewalAttempt(now: Long = System.currentTimeMillis()) { prefs.edit().putLong("credential_renewal_tried_at", now).apply() }
     /** Every way of losing the pairing also withdraws that screen's technician secret. */
     fun clear() { com.ooro.screenplayer.technician.TechnicianStore(appContext).clear(); com.ooro.screenplayer.PlaybackControl.clear(appContext); prefs.edit().remove("screen_id").remove("workspace_id").remove("token").remove("device_name").remove("last_successful_manifest_sync").commit() }
     fun credentialsSavedAt(): Long = prefs.getLong("credential_saved_at", 0L)
@@ -57,6 +71,8 @@ class DeviceStore internal constructor(context: Context, preferencesName: String
     fun deviceInfo() = mapOf("deviceId" to deviceId, "manufacturer" to Build.MANUFACTURER, "model" to Build.MODEL, "androidVersion" to Build.VERSION.RELEASE)
 
     companion object {
+        internal const val TOKEN_RENEW_AFTER_MILLIS = 30 * 86_400_000L
+        internal const val TOKEN_RENEW_RETRY_MILLIS = 6 * 3_600_000L
         private const val KEY_AUTHORIZATION_REVOCATION_PENDING = "authorization_revocation_pending"
         private const val KEY_AUTHORIZATION_REVOCATION_FAILURE = "authorization_revocation_failure"
     }

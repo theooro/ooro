@@ -5,6 +5,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { config } from './config.js'
 import { prisma } from './prisma.js'
 import { forbidden, unauthorized } from './errors.js'
+import { displayForTokenHash } from './domain/display-credential.js'
 import { isPrimaryOwner, ownerOnly } from './domain/account-owner.js'
 import { canAdmin, requiresMfa, type AdminPermission } from './domain/admin-auth.js'
 
@@ -91,9 +92,7 @@ export async function requireHiringHr(request: FastifyRequest) {
 export async function authenticateDisplay(request: FastifyRequest) {
   const token = request.headers.authorization?.replace(/^Bearer\s+/i, '')
   if (!token) throw unauthorized('Device authentication required')
-  const display = await prisma.display.findFirst({ where: { deviceTokenHash: hashSecret(token) } })
-  if (!display) throw unauthorized('Invalid device credentials')
-  return display
+  return displayForTokenHash(prisma, hashSecret(token))
 }
 
 export async function authenticateDeviceOs(request: FastifyRequest) {

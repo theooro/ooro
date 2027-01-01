@@ -45,6 +45,7 @@ import { receiptPdf } from './domain/receipt.js'
 import { boundedLocationLimit, shouldRecordDisplayLocation, validDisplayLocation } from './domain/display-location.js'
 import { getDisplayConnectivity, isVerifiedCurrentPlayback } from './domain/display-health.js'
 import { pairingStateAfterAdminRecoveryRequest, pairingStateAfterAuthenticatedHeartbeat } from './domain/display-pairing-state.js'
+import { issueDisplayRenewal } from './domain/display-credential.js'
 import { accrueDuty, accrueRide } from './domain/compensation.js'
 import { proofKey } from './domain/proof-retention.js'
 import { sealPayoutValue, validPayoutValue } from './domain/payout-data.js'
@@ -1154,11 +1155,23 @@ app.post('/api/device/pair', async (request, reply) => {
     }
     if (legacy) { const consumed = await tx.displayPairingCode.updateMany({ where: { id: legacy.id, consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, data: { consumedAt: new Date() } }); if (consumed.count !== 1) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or revoked', 400) }
     await tx.displayCommand.updateMany({ where: { displayId, commandType: 'UNPAIR', status: { in: DISPLAY_COMMAND_OPEN_STATES } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_SCREEN_REPAIR' } })
-    const updated = await tx.display.update({ where: { id: displayId }, data: { deviceId: input.deviceId, deviceTokenHash: hashSecret(token), state: 'READY', pairingStatus: 'PAIRING_PENDING', pairedAt: null, appVersion: input.appVersion, manufacturer: input.manufacturer, model: input.model, androidVersion: input.androidVersion } })
+    const updated = await tx.display.update({ where: { id: displayId }, data: { deviceId: input.deviceId, deviceTokenHash: hashSecret(token), deviceTokenExpiresAt: null, state: 'READY', pairingStatus: 'PAIRING_PENDING', pairedAt: null, appVersion: input.appVersion, manufacturer: input.manufacturer, model: input.model, androidVersion: input.androidVersion } })
     await tx.auditLog.create({ data: { actorRole: 'SCREEN_PLAYER', action: 'SCREEN_PLAYER_RECOVERY_ACCEPTED', entityType: 'Display', entityId: updated.id, after: { pairingStatus: updated.pairingStatus, appVersion: input.appVersion }, requestId: request.id } })
     return updated
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
   return ok(request, { success: true, pairingStatus: 'PAIRING_PENDING', deviceToken: token, screenId: display.id, displayId: display.id, workspaceId: 'default', deviceName: display.name }, reply)
+})
+
+app.post('/api/device/rotate-credential', async (request, reply) => {
+  const display = await authenticateDisplay(request)
+  const token = randomSecret()
+  const expiresAt = await prisma.$transaction(tx => issueDisplayRenewal(tx, display, hashSecret(request.headers.authorization!.replace(/^Bearer\s+/i, '')), hashSecret(token)))
+  return ok(request, { deviceToken: token, expiresAt }, reply.header('cache-control', 'no-store'))
+})
+/** The screen's first call with a renewed credential, which puts it in force. */
+app.get('/api/device/credential', async (request, reply) => {
+  const display = await authenticateDisplay(request)
+  return ok(request, { screenId: display.id, expiresAt: display.deviceTokenExpiresAt }, reply)
 })
 
 app.post('/api/device/pairing-failed', async (request, reply) => {

@@ -238,7 +238,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                         }
                     }.onFailure { error ->
                         persistDiagnosticError(error)
-                        if (error is DeviceApiException && error.kind.requiresRepair()) showRecovery(error)
+                        if (error is DeviceApiException && needsRepair(error, credentials)) showRecovery(error)
                         else { keepCachedPlayback(); scheduleReconnect() }
                     }
                     delay(BuildConfig.SYNC_INTERVAL_SECONDS * 1_000L)
@@ -696,7 +696,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             persistDiagnosticError(error)
             online=false
             if (currentOfflineAuthorizationRemainingMillis() <= 0L) trustedTimeFailureMessage = trustedTimeFailure(error)
-            if (error is DeviceApiException && error.kind.requiresRepair()) showRecovery(error) else { keepCachedPlayback(c); trustedTimeFailureMessage?.let { _diagnostic.value = it }; scheduleReconnect() }
+            if (error is DeviceApiException && needsRepair(error, c)) showRecovery(error) else { keepCachedPlayback(c); trustedTimeFailureMessage?.let { _diagnostic.value = it }; scheduleReconnect() }
             Log.w("OoroManifestSync", "manifest unavailable clientRequestId=$clientRequestId requestId=${attempt.requestId ?: "unavailable"} status=${attempt.httpStatus ?: "unknown"} contentType=${attempt.contentType ?: "unavailable"} failureClass=${attempt.failureClass} serverInstanceId=${attempt.serverInstanceId ?: "unavailable"}")
         }
         _state.value = stateAfterSync(_state.value, repairMode, active ?: fallback(c))
@@ -707,7 +707,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             Log.w("OoroScreen", "heartbeat accepted displayId=${c.screenId} tokenPresent=true paired=true")
             _diagnostic.value = trustedTimeFailureMessage ?: if (manifestResult.isSuccess) "Manifest accepted · heartbeat accepted" else "LKG/fallback active · heartbeat accepted"
         }.onFailure { error ->
-            if (error is DeviceApiException && error.kind.requiresRepair()) showRecovery(error) else _diagnostic.value = "Heartbeat failed · cached content remains active"
+            if (error is DeviceApiException && needsRepair(error, c)) showRecovery(error) else _diagnostic.value = "Heartbeat failed · cached content remains active"
             Log.w("OoroScreen", "heartbeat failed displayId=${c.screenId} tokenPresent=true paired=true", error)
         }
         runCatching { CommandProcessor(context, api, store, reportHealth = ::reportHealth).poll() }
@@ -784,6 +784,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             if (store.credentials() != null) sync()
         }
     }
+    /** A refusal of a token that has been renewed meanwhile says nothing about this screen. */
+    private fun needsRepair(error: DeviceApiException, used: DeviceCredentials) = error.kind.requiresRepair() && store.credentials()?.token == used.token
     private fun showRecovery(error: DeviceApiException) { _cachedPlaybackAllowed.value = false; _diagnostic.value = recoveryMessage(error.kind); _state.value = ScreenState.AuthRecovery(error.kind, recoveryMessage(error.kind), cachedManifest = active) }
     private fun trustedTimeFailure(error: Throwable?): String {
         if (error == null && !hasValidatedInternet()) return "Trusted time unavailable: Android has not validated this network; checking the authenticated OORO connection."

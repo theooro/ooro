@@ -463,6 +463,8 @@ model Display {
   supportsSponsoredSlot     Boolean                     @default(false)
   supportsDeliveryQuota     Boolean                     @default(false)
   supportedCommands         String[]                    @default([])
+  deviceTokenExpiresAt      DateTime?
+  tokenRenewal              DisplayTokenRenewal?
   createdAt                 DateTime                    @default(now())
   updatedAt                 DateTime                    @updatedAt
   pairingCodes              DisplayPairingCode[]
@@ -1465,6 +1467,18 @@ model ManagedDevice {
 
   @@index([enrollmentStatus, lastSeenAt])
   @@index([city, enrollmentStatus])
+}
+
+model DisplayTokenRenewal {
+  displayId    String    @id @db.Uuid
+  tokenHash    String    @unique
+  replacesHash String
+  expiresAt    DateTime
+  createdAt    DateTime  @default(now())
+  promotedAt   DateTime?
+  display      Display   @relation(fields: [displayId], references: [id], onDelete: Cascade)
+
+  @@index([replacesHash])
 }
 
 model DeviceCredential {
