@@ -218,8 +218,7 @@ internal class ScreenLinkGattRuntime(
             if (binding.localKeyId != identity.keyId || binding.peerKeyId != candidate.phoneKeyId ||
                 binding.locationAuthorizationExpiresAt <= trustedNow || binding.locationAuthorizationExpiresAt > trustedNow + 20_000) continue
             if (sentGrantTokens[candidate.phoneKeyId] == token) continue
-            val message = org.json.JSONObject().put("v", 1).put("type", "LINK_LOCATION_LEASE")
-                .put("assignmentEpoch", candidate.assignmentEpoch).put("grant", token).toString()
+            val message = com.ooro.link.LinkLocationLeaseRenewal.message(token, verifier, binding, trustedNow) ?: continue
             if (peripheral?.sendMessage(device, message) == true) sentGrantTokens[candidate.phoneKeyId] = token
         }
     }
