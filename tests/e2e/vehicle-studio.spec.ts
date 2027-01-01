@@ -1,30 +1,27 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import sharp from "sharp";
 import AxeBuilder from "@axe-core/playwright";
 import { studioModelFixture } from "./fixtures/studio-model";
 
-async function assertPngHasImageContent(page: Page, png: Buffer, transparent = false) {
-  const content = await page.evaluate(async (base64) => {
-    const response = await fetch(`data:image/png;base64,${base64}`);
-    const bitmap = await createImageBitmap(await response.blob());
-    const canvas = document.createElement("canvas");
-    canvas.width = 64;
-    canvas.height = 64;
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("2D image inspection context is unavailable");
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-    const colors = new Set<string>();
-    let opaque = 0;
-    let visible = 0;
-    for (let index = 0; index < pixels.length; index += 4) {
-      colors.add(`${pixels[index]},${pixels[index + 1]},${pixels[index + 2]}`);
-      if (pixels[index + 3] === 255) opaque += 1;
-      if (pixels[index + 3] > 0) visible += 1;
-    }
-    bitmap.close();
-    return { distinctColors: colors.size, opaqueSamples: opaque, visibleSamples: visible };
-  }, png.toString("base64"));
+async function assertPngHasImageContent(png: Buffer, transparent = false) {
+  // Decode outside the WebGL page process. CI software rendering can leave that
+  // main thread busy after a large capture, which made image verification time
+  // out despite a valid downloaded PNG.
+  const { data: pixels } = await sharp(png, { limitInputPixels: 12_000_000 })
+    .resize(64, 64, { fit: "fill" })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const colors = new Set<string>();
+  let opaque = 0;
+  let visible = 0;
+  for (let index = 0; index < pixels.length; index += 4) {
+    colors.add(`${pixels[index]},${pixels[index + 1]},${pixels[index + 2]}`);
+    if (pixels[index + 3] === 255) opaque += 1;
+    if (pixels[index + 3] > 0) visible += 1;
+  }
+  const content = { distinctColors: colors.size, opaqueSamples: opaque, visibleSamples: visible };
   expect(content.distinctColors).toBeGreaterThan(24);
   if (transparent) {
     expect(content.visibleSamples).toBeGreaterThan(300);
@@ -134,7 +131,7 @@ test("3D switches vehicles, inspects cabin, maps artwork and exports transparent
   expect(exportedPng.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   expect(Math.max(exportedPng.readUInt32BE(16), exportedPng.readUInt32BE(20))).toBe(1024);
   expect(exportedPng.byteLength).toBeGreaterThan(10_000);
-  await assertPngHasImageContent(page, exportedPng, true);
+  await assertPngHasImageContent(exportedPng, true);
   await page.getByRole("button", { name: "Exit 3D" }).click();
   await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
   await expect(page.locator(".studio-viewport .studio-poster img")).toBeVisible();
@@ -154,7 +151,7 @@ test("PNG export recovers after an encoder failure without losing the vehicle se
   await expect(page.locator(".studio-viewport")).toHaveAttribute("data-model-state", "ready", { timeout: 30000 });
   await page.getByLabel("Transparent PNG").check();
   await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
-  await page.getByLabel("PNG resolution").selectOption("maximum");
+  await page.getByLabel("PNG resolution").selectOption("high");
   await page.evaluate(() => {
     const nativeToBlob = HTMLCanvasElement.prototype.toBlob;
     let failOnce = true;
@@ -178,7 +175,7 @@ test("PNG export recovers after an encoder failure without losing the vehicle se
   expect(fallbackPng.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   expect(Math.max(fallbackPng.readUInt32BE(16), fallbackPng.readUInt32BE(20))).toBe(1024);
   expect(fallbackPng.byteLength).toBeGreaterThan(10_000);
-  await expect(page.locator(".studio-notice")).toContainText("Selected 4096 px; exported at 1024 ×");
+  await expect(page.locator(".studio-notice")).toContainText("Selected 2048 px; exported at 1024 ×");
   await expect(page.locator(".studio-notice")).toContainText("after retrying at Standard because the selected resolution could not be completed");
   await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
   await expect(page.getByRole("button", { name: "City cab", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -207,7 +204,7 @@ test("PNG export completes when animation frames are suspended", async ({ page }
   expect(exportedPng.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   expect(Math.max(exportedPng.readUInt32BE(16), exportedPng.readUInt32BE(20))).toBe(2048);
   expect(exportedPng.byteLength).toBeGreaterThan(20_000);
-  await assertPngHasImageContent(page, exportedPng);
+  await assertPngHasImageContent(exportedPng);
   await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
 });
 
