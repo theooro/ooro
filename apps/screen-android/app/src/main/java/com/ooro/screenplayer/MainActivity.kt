@@ -368,6 +368,16 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     if (confirmRepair) AlertDialog(onDismissRequest = { confirmRepair = false }, title = { Text("Repair this device?") }, text = { Text("Use this if Reconnect does not work. This keeps the existing screen identity and history, and may require a new pairing code.") }, confirmButton = { TextButton(onClick = { confirmRepair = false; vm.beginRepair() }) { Text("Continue Repair") } }, dismissButton = { TextButton(onClick = { confirmRepair = false }) { Text("Cancel") } })
 }
 
+/**
+ * Nothing is playable while paused, in any region or custom layout. While plays cannot be recorded, only the
+ * advertisement already on screen may finish.
+ */
+internal fun playableAssetIds(stored: Set<String>, paused: Boolean, recordable: Boolean, showing: String?): Set<String> = when {
+    paused -> emptySet()
+    !recordable -> stored.filterTo(mutableSetOf()) { it == showing }
+    else -> stored
+}
+
 @Composable internal fun Player(vm: ScreenViewModel?, manifest: DeviceManifest, preview: PlayerPreviewConfig? = null, presentationPreference: PresentationPreference = PresentationPreference.AUTO_FROM_MANIFEST) {
     var taps by remember { mutableIntStateOf(0) }
     val playbackOffset by (vm?.playbackOffset ?: flowOf(0)).collectAsState(initial = 0)
@@ -377,8 +387,9 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     val storedAssetIds by verifiedAssetFlow.collectAsState(initial = previewVerifiedIds)
     val pausedScreen by PlaybackControl.pausedScreen.collectAsState()
     val paused = preview == null && pausedScreen != null && pausedScreen == manifest.screenId
-    // Nothing is playable while paused, in any region or custom layout.
-    val verifiedAssetIds = if (paused) emptySet() else storedAssetIds
+    val playsRecordable by (vm?.playsRecordable ?: remember { kotlinx.coroutines.flow.MutableStateFlow(true) }).collectAsState()
+    val mainShowing by PlaybackControl.showing.collectAsState()
+    val verifiedAssetIds = playableAssetIds(storedAssetIds, paused, playsRecordable, presentationItem?.id.takeIf { mainShowing })
     val cachedPlaybackFlow = vm?.cachedPlaybackAllowed ?: remember { flowOf(false) }
     val cachedPlaybackAllowed by cachedPlaybackFlow.collectAsState(initial = false)
     val authorizationFlow = vm?.authorizationValid ?: remember { flowOf(preview != null) }

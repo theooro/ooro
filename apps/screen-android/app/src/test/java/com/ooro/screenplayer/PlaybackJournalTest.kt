@@ -6,7 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.ooro.screenplayer.data.DeliveryQuotaEntity
 import com.ooro.screenplayer.data.OoroDatabase
 import com.ooro.screenplayer.data.PlaybackJournal
-import com.ooro.screenplayer.data.persistEventually
+import com.ooro.screenplayer.data.PlayRecorder
 import com.ooro.screenplayer.model.ProofOfPlay
 import java.time.Instant
 import kotlinx.coroutines.runBlocking
@@ -101,9 +101,14 @@ class PlaybackJournalTest {
         // SQLite has already rolled back by itself; the simulator reports that second rollback instead of "disk is full".
         assertTrue("$refused", refused is android.database.sqlite.SQLiteException)
         assertEquals("nothing half written", 0, proofs().size)
+        assertTrue("a start is refused too", runCatching { journal.rehearse(finished.copy(eventId = "play-2"), 1) }.exceptionOrNull() is android.database.SQLException)
         val waits = mutableListOf<Long>()
-        persistEventually(wait = { waits += it; if (waits.size == 3) limit("1000000") }) { journal.finish(finished) }
+        kotlinx.coroutines.coroutineScope {
+            val recorder = PlayRecorder(this, wait = { waits += it; if (waits.size == 3) limit("1000000") })
+            recorder.record { journal.finish(finished) }
+        }
         assertEquals(listOf(1_000L, 2_000L, 4_000L), waits)
+        journal.rehearse(finished.copy(eventId = "play-2"), 1)
         assertTrue(proofs().single().getBoolean("success"))
         assertEquals(2, remaining())
         assertEquals(0, journal.recover(2))

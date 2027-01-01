@@ -91,7 +91,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     }
     var online = false; private set
     private var active: DeviceManifest? = null
-    private val scheduler = ScheduleEngine(); private val journal = PlaybackJournal(db); private val playback = PlaybackStateTracker(); private val session get() = playback.current
+    private val scheduler = ScheduleEngine(); private val journal = PlaybackJournal(db); private val recorder = com.ooro.screenplayer.data.PlayRecorder(viewModelScope); private val playback = PlaybackStateTracker(); private val session get() = playback.current
     private var playbackPositionMs: Long? = null
     private var playbackStartedElapsed = 0L
     private val location = LocationReporter(context)
@@ -844,12 +844,13 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     fun activatePresentation(item: ManifestItem) { if (_currentCreative.value?.id != item.id) _currentCreative.value = item }
     private val startingItems = mutableSetOf<String>()
     fun creativeStarted(item: ManifestItem) {
-        if (session?.itemId == item.id || !startingItems.add(item.id)) return
+        if (!recorder.available.value || session?.itemId == item.id || !startingItems.add(item.id)) return
         val quota = item.deliveryQuota
         if (quota == null) { startingItems.remove(item.id); _diagnostic.value = "Delivery authorization missing · waiting for an authorized manifest"; return }
         val authenticatedStart = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount())
         val playbackSession = PlaybackSession(java.util.UUID.randomUUID().toString(), item.id, item.campaignId, item.creativeId, item.assetId, authenticatedStart ?: Instant.now(), item.durationSeconds * 1000L, quota.id, quota.revision, timingVerified = authenticatedStart != null, manifestVersion = active?.version)
         viewModelScope.launch {
+            var attempted: ProofOfPlay? = null
             try {
                 // PR #117's explicit unlimited grant is not a local play counter.
                 // Keep bounded legacy quota accounting, but never reserve or
@@ -857,13 +858,14 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 val requiresReservation = requiresLocalQuotaReservation(quota)
                 val screenId = store.credentials()?.screenId ?: return@launch
                 val started = proofForPlayback(playbackSession, screenId, deviceId, playbackSession.startedAt, 0L, false, "STARTED", BuildConfig.VERSION_NAME)
+                attempted = started
                 if (!journal.begin(started, currentBootCount(), requiresReservation)) {
                     _diagnostic.value = "Authorized delivery quota exhausted · waiting for a new server grant"
                     _playbackOffset.value += 1
                     return@launch
                 }
                 if (requiresReservation) refreshPersistedQuotas()
-                if (PlaybackControl.isPaused(context, screenId) || !playback.start(playbackSession)) { journal.abandon(playbackSession.eventId); return@launch }
+                if (!recorder.available.value || PlaybackControl.isPaused(context, screenId) || !playback.start(playbackSession)) { journal.abandon(playbackSession.eventId); return@launch }
                 PlaybackControl.showing.value = true
                 playbackStartedElapsed = SystemClock.elapsedRealtime()
                 scheduler.recordStarted(item)
@@ -873,10 +875,10 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
-                // Storage refused the start, so this showing is not a play and is never reported as one.
+                // Storage refused the start, so this showing is not a play. Advertising stops until a play can be recorded.
                 Log.e("OoroPlayback", "play not recorded; storage refused the start reason=${error.javaClass.simpleName}")
-                delay(item.durationSeconds.coerceAtLeast(1) * 1_000L)
-                if (session == null) _playbackOffset.value += 1
+                _diagnostic.value = "Storage is full · advertising is held until plays can be recorded"
+                attempted?.let { start -> recorder.refused { journal.rehearse(start, currentBootCount()) } }
             } finally { startingItems.remove(item.id) }
         }
     }
@@ -893,29 +895,33 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         if (session?.itemId == item.id) creativeFinished(item, positionMs, false, reason) else markAssetUnavailable(item.id)
     }
     fun creativePosition(item: ManifestItem, positionMs: Long) { if (session?.itemId == item.id) playbackPositionMs = positionMs.coerceAtLeast(0) }
-    private suspend fun finishPlayback(event: ProofOfPlay) {
-        com.ooro.screenplayer.sync.recordProofThenSchedule(
-            record = { persistEventually { journal.finish(event) }; runCatching { refreshPersistedQuotas() } },
-            schedule = { ProofSyncScheduler.enqueue(context, "playback-recorded") },
-        )
+    /** False while plays cannot be recorded: no further advertising may be shown. */
+    val playsRecordable: StateFlow<Boolean> = recorder.available
+    private fun finishPlayback(event: ProofOfPlay) {
+        recorder.record {
+            com.ooro.screenplayer.sync.recordProofThenSchedule(
+                record = { journal.finish(event); runCatching { refreshPersistedQuotas() } },
+                schedule = { ProofSyncScheduler.enqueue(context, "playback-recorded") },
+            )
+        }
     }
-    fun creativeFinished(item: ManifestItem, actualMs: Long, success: Boolean, reason: String? = null) { val s = playback.finish(item.id) ?: return; PlaybackControl.showing.value = false; val accepted = success && (item.type != CreativeType.VIDEO || ProofPolicy().videoSuccess(s.expectedDurationMs, actualMs)); val authenticatedEnd = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount()); reportPlayback(item, if (reason == PLAYBACK_PAUSED_REASON) "PAUSED" else if (accepted) "IDLE" else "FAILED", actualMs); playbackPositionMs = null; if (_currentCreative.value?.id == item.id) _currentCreative.value = null; _playbackOffset.value = _playbackOffset.value + 1; viewModelScope.launch { finishPlayback(ProofOfPlay(eventId = s.eventId, manifestVersion = s.manifestVersion, screenId = store.credentials()?.screenId ?: "", deviceId = deviceId, campaignId = s.campaignId, creativeId = s.creativeId, scheduleItemId = s.itemId, startedAt = s.startedAt, endedAt = authenticatedEnd ?: Instant.now(), expectedDurationMs = s.expectedDurationMs, actualPlayedMs = actualMs, success = accepted, failureReason = reason ?: if (!accepted) "PLAYBACK_BELOW_COMPLETION_POLICY" else null, appVersion = BuildConfig.VERSION_NAME, assetId = s.assetId, deliveryGrantId = item.deliveryQuota?.id, deliveryQuotaRevision = item.deliveryQuota?.revision, timingVerified = s.timingVerified && authenticatedEnd != null)) } }
+    fun creativeFinished(item: ManifestItem, actualMs: Long, success: Boolean, reason: String? = null) { val s = playback.finish(item.id) ?: return; PlaybackControl.showing.value = false; val accepted = success && (item.type != CreativeType.VIDEO || ProofPolicy().videoSuccess(s.expectedDurationMs, actualMs)); val authenticatedEnd = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount()); reportPlayback(item, if (reason == PLAYBACK_PAUSED_REASON) "PAUSED" else if (accepted) "IDLE" else "FAILED", actualMs); playbackPositionMs = null; if (_currentCreative.value?.id == item.id) _currentCreative.value = null; _playbackOffset.value = _playbackOffset.value + 1; finishPlayback(ProofOfPlay(eventId = s.eventId, manifestVersion = s.manifestVersion, screenId = store.credentials()?.screenId ?: "", deviceId = deviceId, campaignId = s.campaignId, creativeId = s.creativeId, scheduleItemId = s.itemId, startedAt = s.startedAt, endedAt = authenticatedEnd ?: Instant.now(), expectedDurationMs = s.expectedDurationMs, actualPlayedMs = actualMs, success = accepted, failureReason = reason ?: if (!accepted) "PLAYBACK_BELOW_COMPLETION_POLICY" else null, appVersion = BuildConfig.VERSION_NAME, assetId = s.assetId, deliveryGrantId = item.deliveryQuota?.id, deliveryQuotaRevision = item.deliveryQuota?.revision, timingVerified = s.timingVerified && authenticatedEnd != null)) }
     fun sponsoredDisplayCompleted(item: ManifestItem, displayedMs: Long) {
         val credentials = store.credentials() ?: return
         if (displayedMs < 1_000L || item.type != CreativeType.IMAGE) return
         val quota = item.deliveryQuota ?: return
         val eventId = java.util.UUID.randomUUID().toString()
         val sponsorManifest = active?.version
-        viewModelScope.launch {
-            val requiresReservation = requiresLocalQuotaReservation(quota)
-            val authenticatedEnd = trustedScheduleTime(activeAuthorization, credentials.screenId, SystemClock.elapsedRealtime(), currentBootCount())
-            val endedAt = authenticatedEnd ?: Instant.now()
-            val proofShown = ProofOfPlay(eventId = eventId, manifestVersion = sponsorManifest, screenId = credentials.screenId, deviceId = deviceId, campaignId = item.campaignId, creativeId = item.creativeId, scheduleItemId = item.id, startedAt = endedAt.minusMillis(displayedMs), endedAt = endedAt, expectedDurationMs = item.durationSeconds * 1_000L, actualPlayedMs = displayedMs, success = true, appVersion = BuildConfig.VERSION_NAME, assetId = item.assetId, slot = "SPONSORED", deliveryGrantId = quota.id, deliveryQuotaRevision = quota.revision, timingVerified = authenticatedEnd != null)
-            if (!persistEventually { journal.recordShown(proofShown, currentBootCount(), requiresReservation) }) {
+        val requiresReservation = requiresLocalQuotaReservation(quota)
+        val authenticatedEnd = trustedScheduleTime(activeAuthorization, credentials.screenId, SystemClock.elapsedRealtime(), currentBootCount())
+        val endedAt = authenticatedEnd ?: Instant.now()
+        val proofShown = ProofOfPlay(eventId = eventId, manifestVersion = sponsorManifest, screenId = credentials.screenId, deviceId = deviceId, campaignId = item.campaignId, creativeId = item.creativeId, scheduleItemId = item.id, startedAt = endedAt.minusMillis(displayedMs), endedAt = endedAt, expectedDurationMs = item.durationSeconds * 1_000L, actualPlayedMs = displayedMs, success = true, appVersion = BuildConfig.VERSION_NAME, assetId = item.assetId, slot = "SPONSORED", deliveryGrantId = quota.id, deliveryQuotaRevision = quota.revision, timingVerified = authenticatedEnd != null)
+        recorder.record {
+            if (!journal.recordShown(proofShown, currentBootCount(), requiresReservation)) {
                 Log.w("OoroPlayback", "sponsored delivery withheld: authorized quota unavailable campaignId=${item.campaignId} creativeId=${item.creativeId}")
-                return@launch
+                return@record
             }
-            if (requiresReservation) refreshPersistedQuotas()
+            if (requiresReservation) runCatching { refreshPersistedQuotas() }
             ProofSyncScheduler.enqueue(context, "playback-recorded")
         }
     }
