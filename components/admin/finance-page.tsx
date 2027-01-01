@@ -54,8 +54,8 @@ export function FinancePage() {
       if (request !== latest.current) return;
       setData({ tab, ...next }); if (nextPlans) setPlans(nextPlans.items); setWaiting(nextWaiting?.items ?? []); setUnconfirmed(nextIncoming?.items ?? []); setError("");
     } catch (caught) { if (request === latest.current) setError(caught instanceof Error ? caught.message : "Finance is unavailable"); }
-  }, [tab, status, search, skip, visit]);
-  useEffect(() => { const timer = setTimeout(() => void load(), 250); return () => clearTimeout(timer); }, [load]);
+  }, [tab, status, search, skip]);
+  useEffect(() => { const timer = setTimeout(() => void load(), 250); return () => clearTimeout(timer); }, [load, visit]);
 
   // Choosing the section already shown reads it again.
   const open = (next: Tab) => { setVisit(count => count + 1); setTab(next); setStatus(""); setSearch(""); setSkip(0); setData(null); setAsk(null); setError(""); setNotice(""); };
@@ -68,7 +68,7 @@ export function FinancePage() {
     if (!ask) return;
     const values = Object.fromEntries(new FormData(event.currentTarget).entries()) as Record<string, string>;
     setBusy(true); setError("");
-    try { setNotice(await ask.run(values)); setAsk(null); await load(); }
+    try { setNotice(await ask.run(values)); setAsk(null); setVisit(count => count + 1); }
     catch (caught) { setError(caught instanceof Error ? caught.message : "The request could not be completed"); }
     finally { setBusy(false); }
   }

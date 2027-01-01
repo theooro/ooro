@@ -25,7 +25,8 @@ object LinkPeerJwe {
     private val urlDecoder = JBase64.getUrlDecoder()
 
     fun encrypt(plaintext: ByteArray, recipientSpki: String, recipientKeyId: String, type: String): String {
-        require(plaintext.size in 1..16_384 && recipientKeyId.isNotBlank() && type in setOf("ooro-link-peer+jwe"))
+        require(plaintext.size in 1..16_384 && recipientKeyId.isNotBlank() &&
+            type in setOf("ooro-link-peer+jwe", "ooro-link-sealed+jwe"))
         val recipient = parsePublicKey(recipientSpki)
         val ephemeral = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
         val agreement = KeyAgreement.getInstance("ECDH").apply { init(ephemeral.private); doPhase(recipient, true) }

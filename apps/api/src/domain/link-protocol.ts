@@ -23,6 +23,8 @@ export type LinkMessageType = (typeof LINK_MESSAGE_TYPES)[number]
 
 export const LINK_LIMITS = {
   grantSeconds: 3600,
+  /** Cached identity grants are long-lived; sensitive driver positioning is separately leased. */
+  locationAuthorizationSeconds: 20,
   clockSkewMs: 5 * 60_000,
   maxEventBytes: 32 * 1024,
   maxBatch: 20,
@@ -44,9 +46,17 @@ export const envelopeSchema = z.object({
   seq: count,
   boot: uuid,
   gid: uuid.nullable(),
+  locationExp: count.optional(),
   sealed: z.string().min(1).max(LINK_LIMITS.maxEventBytes),
   peerSealed: z.string().min(1).max(LINK_LIMITS.maxEventBytes).nullable().optional(),
-}).strict()
+}).strict().superRefine((message, context) => {
+  if (message.typ === 'DRIVER_LOCATION' && message.locationExp === undefined) {
+    context.addIssue({ code: 'custom', path: ['locationExp'], message: 'Driver location requires a purpose lease' })
+  }
+  if (message.typ !== 'DRIVER_LOCATION' && message.locationExp !== undefined) {
+    context.addIssue({ code: 'custom', path: ['locationExp'], message: 'Location lease is only valid on driver-location messages' })
+  }
+})
 export type LinkEnvelope = z.infer<typeof envelopeSchema>
 
 /** Strict raw phone fix contract; live eligibility is separately derived from accuracy and age. */

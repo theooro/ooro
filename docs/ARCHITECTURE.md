@@ -122,7 +122,7 @@ A separate product from scheduled campaigns (`apps/api/src/radius.ts`, `/radius`
 
 Players connect outbound only: heartbeat, manifest, verified downloads, atomic activation, playback, queued proof upload. Manifests refresh about every three minutes while the network is validated and carry a 15-minute authorization lease. Offline playback needs the paired identity, a previously authenticated manifest, a locally checksum-verified asset and a server delivery grant. Sponsored (V3) placement goes blank when its authorization lapses. A device cannot receive a pause or revoke while disconnected. Location is telemetry except for radius eligibility.
 
-The Driver App location-engine pilot is disabled by default (`LOCATION_ENGINE_ENABLED=false`) and can be enabled only in the isolated build with `-PooroLocationEnginePilot=true`. During an active duty session in that pilot, the fused provider requests high-accuracy fixes at a one-second interval when measured or inferred movement is at least 1 m/s, and adapts to 15 seconds when stationary. Fine location permission is required for high-accuracy mode; coarse-only sessions use balanced priority at 30 seconds. These are requested intervals, not guaranteed Android delivery rates. Native GNSS fallback, map matching, and screen positioning through authenticated Link are not yet implemented and must not be represented as available location sources.
+The Driver App location-engine pilot is disabled by default (`LOCATION_ENGINE_ENABLED=false`) and can be enabled only in the isolated build with `-PooroLocationEnginePilot=true`. During an active duty session in that pilot, the fused provider requests high-accuracy fixes at a one-second interval when measured or inferred movement is at least 1 m/s, and adapts to 15 seconds when stationary. Fine location permission is required for high-accuracy mode; coarse-only sessions use balanced priority at 30 seconds. These are requested intervals, not guaranteed Android delivery rates. Native GNSS is used when Fused is unavailable or registration fails, and provider transitions deduplicate the same monotonic observation. Driver-to-screen positioning now travels through authenticated Link as signed, assignment-bound, encrypted phone-origin telemetry with a short authorization lease. It remains distinct from screen-native GNSS, playback proof and radius eligibility. Kalman filtering, map matching and field-quality acceptance remain incomplete; no map-matched coordinate replaces raw telemetry.
 
 ## Unified Screen OS configuration
 
@@ -473,6 +473,15 @@ message ingestion, key revocation and diagnostics. `LinkProducerKey`, `LinkGrant
 are additive models: unique producer/event and producer/boot/sequence constraints, traffic quotas,
 processing leases and retained backend receipts make direct/relay retries converge on one result.
 Pulse relay calls the same consented ingestion boundary and never substitutes the relay's identity.
+Screen-native Pulse batches retain their screen producer key, device binding, duty and assignment
+through the BLE relay; the backend maps them to the assigned display and deduplicates the original
+batch across direct and relayed delivery. Both applications retain origin messages until a backend
+receipt is verified. The paired screen can refresh the backend-signed 20-second location-purpose
+lease over its authenticated HTTPS grant endpoint and relay that signed grant to the phone over the
+authenticated GATT session. The phone checks the server signature, current grant id, peer keys,
+driver, screen, assignment epoch and expiry before using it. A one-hour grant authenticates the peer
+only; it does not extend location sharing. If the screen cannot reach the backend, the lease expires
+closed.
 `link:read` is separate from Pulse and financial permissions; diagnostics expose no decrypted payload,
 coordinates or keys. The API flag defaults off, and enabling it also requires two distinct configured
 server keys. `DRIVER_LOCATION` now has a strict phone, installation, screen, shift, assignment epoch,
@@ -489,19 +498,93 @@ The Screen OS now has a feature-gated HTTPS recovery call and a separately surfa
 phone-position state. It does not feed that state into native screen telemetry, playback proofs or
 radius delivery. `LinkSigningIdentity` adds an AndroidKeyStore P-256 signing identity and ES256
 enrollment/challenge proof primitives; its private key remains in AndroidKeyStore and a missing key
-rotates the key id. Mutual proof verification binds the JWS signer in `local` and the recipient in
-`peer`, with a grant-bound round-trip test for phone and screen. Grant bootstrap, application use of
-those proofs, GATT lifecycle call sites, driver
-location capture, screen-side BLE-decrypted position application and full physical two-device failover
-are still outstanding. Shared native queue and receipt code lives in `packages/link-android`, included
-by both Android apps. BLE central and peripheral primitives are present but neither app starts radio
-transport. Keep Link disabled until those application and physical acceptance gates pass. Peer receipt
-alone never proves backend acceptance. Legacy queued ride records with unknown owners are retained in
-quarantine; they must never inherit the next signed-in driver's identity.
+rotates the key id. Mutual challenge verification binds the JWS signer in `local` and recipient in
+`peer`, and tests the phone and screen directions. A current-driver grant bootstrap resolves the phone key against the paired
+screen key on the active shift. The authenticated HTTPS config includes the backend sealing SPKI.
+`LinkDriverLocationCodec` produces one ES256 origin envelope with matching backend and assigned-screen
+ECDH-ES/A256GCM ciphertexts, checks assignment identity and coordinates, and only returns a
+phone-derived position to the screen while it is at most 15 seconds old and at most 100 meters
+accuracy. That position remains separate from screen GNSS, playback proof and radius eligibility.
+The Driver App enrolls its AndroidKeyStore identity, obtains the current grant over authenticated
+HTTPS, captures only duty fixes, queues signed dual-encrypted envelopes durably and uses the same
+outbox for direct HTTPS and BLE. Screen OS verifies server-signed grants against its AndroidKeyStore
+identity, persists the public verification key and grant lease, and uses monotonic time tied to the
+current boot for offline validity. Its GATT peripheral starts only while the Link pilot flag is on and
+a current cached grant is valid. The Driver duty foreground service starts the GATT central after
+grant bootstrap. After process death, an authenticated Driver App dashboard refresh restarts tracking
+only for the server-reported active duty; a changed duty first closes the previous transport and
+clears its in-memory assignment state. Android 12+ scan/connect and advertise/connect permissions are
+requested by the respective applications.
 
-DeviceOS includes the shared package and reports BLE capability, but does not start transport
-until the server-grant bootstrap and authenticated peer-session lifecycle are wired and reviewed.
-The DeviceOS build flag is hard-disabled in this checkpoint.
+GATT peers are provisional until the four-message HELLO, CHALLENGE, PROOF, ACK exchange verifies the
+server grant, assignment epoch, AndroidKeyStore ES256 identities and one-use nonces. Control messages
+are MTU-fragmented and reassembled under strict size and time bounds. Location frames are refused
+until the mutual handshake succeeds and the grant remains valid. A changed or revoked online grant
+closes the session; process restart restores only same-boot leases. Phone-to-screen location frames
+are verified, durably stored under the phone producer key, decrypted for the assigned screen only,
+and exposed as phone-derived positioning only while fresh and quality-qualified. The screen submits
+the retained signed envelope through its authenticated device endpoint. Only backend-signed receipts
+release origin queue records; the screen propagates those receipts back over the authenticated BLE
+session, and the phone verifies them against the exact producer, event and digest. Direct HTTPS remains
+the recovery path for either device.
+
+An offline device cannot learn that a server assignment was revoked until its signed grant lease
+expires. The one-hour grant authenticates the enrolled peer; it does not authorize sensitive location
+sharing. A separately signed location-purpose lease expires after 20 seconds and is refreshed over
+authenticated HTTPS every five seconds by the assigned driver's authenticated bootstrap. The server
+stores the active lease expiry and binds it exactly to each signed location envelope, so an older
+cached lease cannot be extended by a later screen refresh. Location capture and transfer fail closed
+when that lease expires; the 15-second observation lease independently limits displayed-fix age. An offline device can
+retain peer identity longer but cannot continue collecting or sharing phone location after the purpose
+lease expires. This still requires security/privacy acceptance before any pilot activation.
+Arbitrary screen-originated Pulse batching over BLE and physical two-device failover have not passed
+acceptance. Current local tests exercise mutual challenge direction, frame interruption/reassembly,
+duplicate deliveries, signed receipt verification and durable queues, but do not emulate Android radio
+behavior. Keep Link disabled until independent review, privacy acceptance and physical two-device
+failover gates pass. Legacy queued ride records with unknown owners remain quarantined and must never
+inherit the next signed-in driver's identity.
+
+## Link physical failover acceptance
+
+Run this checklist only with two authorized test devices and a staging backend. Record app build IDs,
+Android API levels, assignment epoch, start/end times and backend receipt IDs; redact driver and device
+identifiers in the shared report. Do not use production accounts or location data. Enable Link only in
+the acceptance builds.
+
+1. Pair the Driver App phone and MBOX Screen OS to one test vehicle and active assignment. Confirm both
+   receive the same server grant and complete the mutual GATT challenge. Verify an unassigned nearby
+   screen fails the challenge and receives no location.
+2. With both networks available, capture a phone fix. Confirm Screen OS reports phone-derived source,
+   matching assignment epoch, fresh observation time and accuracy; confirm the backend has one event
+   and an exact signed receipt. Replay the same event over direct HTTPS and BLE; verify one backend
+   delivery and one queue acknowledgement.
+3. Leave Bluetooth on and disable only MBOX Wi-Fi. Capture several fixes, verify phone durability and
+   screen inbox persistence without backend acknowledgement, then restore MBOX networking. Verify
+   authenticated upload, receipt propagation to the phone and queue recovery without duplicates.
+4. Leave Bluetooth on and disable only phone networking. Capture and relay a bounded batch to Screen OS.
+   Verify Screen OS uploads the original signed producer events and the phone accepts only exact
+   backend receipts. Restore phone networking and verify direct/relay deduplication.
+5. Disable both networks while retaining BLE. Transfer a bounded batch, interrupt Bluetooth during
+   transfer, reconnect, and confirm full-frame restart from durable queues. Restore both networks and
+   verify each accepted event has one backend result and both devices converge.
+6. Stop the staging API from the test network or use an isolated staging outage window. Verify no
+   peer-only receipt releases a queue. Restore the API and verify retries deliver once and propagate
+   the backend receipt.
+7. Change the assignment while messages are queued. Verify the old epoch cannot update the new
+   screen, old messages remain pending or quarantined with their original owner, and fresh grants bind
+   only to the new assignment. Verify an expired 20-second location lease stops sharing while the
+   one-hour peer identity grant remains usable.
+8. Force-stop both apps separately and reboot each device. Verify queues survive, expired purpose
+   leases do not resume, current grants refresh over HTTPS, and stale grants or duplicate messages
+   cannot create a second backend effect.
+
+Capture Android logs locally and backend delivery diagnostics without decrypted payloads. Record
+pass/fail and a reason per step. A missing device, unavailable radio, missing backend evidence or
+skipped step is a failed gate, not a pass. Revoke test grants and remove synthetic assignments after
+the evidence is secured.
+
+DeviceOS includes shared Link protocol code but does not start transport. Its build flag is hard-disabled
+in this checkpoint.
 
 Cancelled rides cannot support ride compensation, including historical completed records with a
 cancellation event. Verification and release recheck cancellation evidence; valid ad delivery before
@@ -556,6 +639,8 @@ Firebase telemetry is introduced by this path.
 # Pulse Screen consent lease
 
 Screen-native optional telemetry requires a backend-authenticated context with a 20 second maximum lease. The Screen OS anchors expiry to request start, checks it on every capture, and refreshes every five seconds while validated internet is available. Context responses are non-cacheable. If a screen is offline when a driver withdraws consent or is logged out, it can continue capture only until the outstanding request-start-anchored lease expires: the maximum unavoidable offline revocation window is 20 seconds. A delayed response cannot extend that bound. Failed refresh clears capture authority and retries after 30 seconds; consent denials quarantine queued raw observations. Local retention uses the server-time anchor advanced by the monotonic clock, not the device wall clock. If boot identity or monotonic continuity cannot be verified, queued raw observations are purged. The capture lease is held only in process memory and is lost on process death or reboot. Screen-local withdrawal is persisted until a technician explicitly allows collection again, and even then a fresh driver-consented context is required. Screen OS must remain disabled for production until privacy review accepts this bound and physical acceptance verifies it.
+
+Driver Pulse collection uses a separate 20 second consent freshness lease and checks again against the current driver identity before each Room transaction. The duty service refreshes consent every ten seconds while location callbacks arrive. A disconnected driver phone therefore stops optional capture when its cached consent ages past 20 seconds; captured observations do not extend that authorization. Queue upload is independently revalidated by the API, and local withdrawal immediately clears the driver's pending Pulse queue.
 
 ### Individual developer database access
 

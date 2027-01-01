@@ -142,7 +142,25 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
                 .onFailure { if (sessionStore.get()?.driverId == owner) _pulse.value = _pulse.value.copy(busy = false, message = "Pulse collection is stopped. Withdrawal will retry when connected.") }
         }
     }
-    fun refreshDashboard() { viewModelScope.launch { _dashboard.value = _dashboard.value.copy(loading = true, error = null); runCatching { api.dashboard() }.onSuccess { snapshot -> _dashboard.value = _dashboard.value.copy(snapshot = snapshot, dutySession = snapshot.duty, loading = false, error = null); if (snapshot.duty == null) context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java)) }.onFailure { _dashboard.value = _dashboard.value.copy(loading = false, error = it.message ?: "Dashboard is temporarily unavailable") } } }
+    fun refreshDashboard() {
+        viewModelScope.launch {
+            _dashboard.value = _dashboard.value.copy(loading = true, error = null)
+            runCatching { api.dashboard() }.onSuccess { snapshot ->
+                _dashboard.value = _dashboard.value.copy(snapshot = snapshot, dutySession = snapshot.duty, loading = false, error = null)
+                val duty = snapshot.duty
+                if (duty == null) {
+                    context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java))
+                } else if (com.ooro.driver.duty.DutyServiceRecoveryPolicy.shouldStart(
+                        duty.id, com.ooro.driver.duty.DriverDutyLocationService.trackingSessionId,
+                    )
+                ) {
+                    androidx.core.content.ContextCompat.startForegroundService(
+                        context, com.ooro.driver.duty.DriverDutyLocationService.intent(context, duty.id),
+                    )
+                }
+            }.onFailure { _dashboard.value = _dashboard.value.copy(loading = false, error = it.message ?: "Dashboard is temporarily unavailable") }
+        }
+    }
     fun refreshOnboardingStatus() { viewModelScope.launch { runCatching { api.onboardingStatus() }.onSuccess { _dashboard.value = _dashboard.value.copy(onboarding = it) }.onFailure { _message.value = it.message ?: "Application status is temporarily unavailable" } } }
     fun reconcileApproval() { viewModelScope.launch { runCatching { api.onboardingStatus() }.onSuccess { status -> _dashboard.value = _dashboard.value.copy(onboarding = status); if (isServerApprovedDriver(status.onboardingStatus, status.accountStatus)) { _mode.value = AppMode.DASHBOARD; refreshDashboard() } else { _message.value = "Approval is not active yet. Please refresh again later." } }.onFailure { _message.value = it.message ?: "Unable to confirm approval status" } } }
     fun setPermission(permission: String, granted: Boolean) { viewModelScope.launch { runCatching { api.setPermission(permission, granted) }.onFailure { _message.value = it.message ?: "Permission status could not be saved" } } }

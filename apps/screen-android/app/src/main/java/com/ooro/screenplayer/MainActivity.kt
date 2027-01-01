@@ -15,6 +15,7 @@ import androidx.compose.ui.input.key.type
 import com.ooro.screenplayer.player.NeutralOoro
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.graphics.Bitmap
 import android.util.LruCache
 import android.os.SystemClock
@@ -143,6 +144,10 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(state: android.os.Bundle?) {
         super.onCreate(state)
+        if (BuildConfig.LINK_ENABLED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val required = arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+            if (required.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) requestPermissions(required, LINK_BLUETOOTH_PERMISSION_REQUEST)
+        }
         val clockFilter = IntentFilter().apply {
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
@@ -169,6 +174,7 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    companion object { private const val LINK_BLUETOOTH_PERMISSION_REQUEST = 7103 }
     private val brightness by lazy { WindowBrightness(this, vm) }
     override fun onPause() {
         PlayerBrightness.detach(brightness)

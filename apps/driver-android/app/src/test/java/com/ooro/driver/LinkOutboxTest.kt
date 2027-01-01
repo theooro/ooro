@@ -8,6 +8,11 @@ import com.ooro.link.LinkSyncCoordinator
 import com.ooro.link.LinkBleFrames
 import com.ooro.link.LinkPeerBinding
 import com.ooro.link.LinkPeerJwe
+import com.ooro.link.LinkGattHandshake
+import com.ooro.link.LinkSigningIdentity
+import com.ooro.link.LinkCompactSigner
+import com.ooro.link.LinkGattControlAssembler
+import com.ooro.link.LinkGattSessionPolicy
 import com.ooro.link.LinkGattCccdPolicy
 import com.ooro.link.LinkGattConnectionPolicy
 import org.json.JSONObject
@@ -40,9 +45,11 @@ class LinkOutboxTest {
     private fun signedPeerMessage(pair: KeyPair, grantId: String, expiresAt: Long = now + 60_000, keyId: String = "peer-key",
         type: String = "PULSE_BATCH", peerSealed: String? = null): String {
         val header = b64(JSONObject().put("alg", "ES256").put("typ", "ooro-link-msg+jws").put("kid", keyId))
+        val messageExpiresAt = if (type == "DRIVER_LOCATION") minOf(expiresAt, now + 15_000) else expiresAt
         val body = b64(JSONObject().put("v", 1).put("eid", UUID.randomUUID().toString()).put("typ", type).put("obs", now)
-            .put("exp", expiresAt).put("seq", 1).put("boot", UUID.randomUUID().toString())
-            .put("gid", grantId).put("sealed", "a.b.c.d.e").apply { peerSealed?.let { put("peerSealed", it) } })
+            .put("exp", messageExpiresAt).put("seq", 1).put("boot", UUID.randomUUID().toString())
+            .put("gid", grantId).put("sealed", "a.b.c.d.e")
+            .apply { if (type == "DRIVER_LOCATION") put("locationExp", now + 20_000); peerSealed?.let { put("peerSealed", it) } })
         val input = "$header.$body"
         val der = Signature.getInstance("SHA256withECDSA").run { initSign(pair.private); update(input.toByteArray()); sign() }
         var pos = 2
@@ -87,10 +94,36 @@ class LinkOutboxTest {
     }
 
     @Test fun peripheralAcceptsOnlySuccessfulAuthorizedConnectionsWhileRunning() {
-        assertTrue(LinkGattConnectionPolicy.shouldAccept(running = true, successful = true, peerAuthorized = true))
-        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = false, successful = true, peerAuthorized = true))
-        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = true, successful = false, peerAuthorized = true))
-        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = true, successful = true, peerAuthorized = false))
+        assertTrue(LinkGattConnectionPolicy.shouldAccept(running = true, successful = true, peerAuthorized = true, noActivePeer = true))
+        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = false, successful = true, peerAuthorized = true, noActivePeer = true))
+        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = true, successful = false, peerAuthorized = true, noActivePeer = true))
+        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = true, successful = true, peerAuthorized = false, noActivePeer = true))
+        assertFalse(LinkGattConnectionPolicy.shouldAccept(running = true, successful = true, peerAuthorized = true, noActivePeer = false))
+        assertFalse(LinkGattSessionPolicy.canTransferPayload(grantValid = true, mutualHandshakeComplete = false))
+        assertFalse(LinkGattSessionPolicy.canTransferPayload(grantValid = false, mutualHandshakeComplete = true))
+        assertTrue(LinkGattSessionPolicy.canTransferPayload(grantValid = true, mutualHandshakeComplete = true))
+    }
+
+    @Test fun gattControlAssemblerRequiresOrderedCompleteUnexpiredFragments() {
+        val body = JSONObject().put("v", 1).put("typ", "screen-receipt").put("receipt", "signed-evidence-".repeat(12)).toString()
+        val fragments = LinkBleFrames.split(body, 32)
+        assertTrue(fragments.size > 1)
+        val receiver = LinkGattControlAssembler()
+        fragments.dropLast(1).forEachIndexed { index, fragment ->
+            assertNull(receiver.accept(fragment, 10_000L + index))
+        }
+        val complete = receiver.accept(fragments.last(), 10_000L + fragments.size)
+        assertNotNull(complete)
+        assertEquals(body, String(requireNotNull(complete), Charsets.UTF_8))
+
+        val outOfOrder = LinkGattControlAssembler()
+        assertNull(outOfOrder.accept(fragments[1], 20_000L))
+        assertNull(outOfOrder.accept(fragments[0], 20_001L))
+        assertNull(outOfOrder.accept(fragments[1], 20_002L))
+
+        val expired = LinkGattControlAssembler()
+        assertNull(expired.accept(fragments[0], 30_000L))
+        assertNull(expired.accept(fragments[1], 60_001L))
     }
 
     private fun receipt(entry: LinkOutbox.Entry, result: String = "ACCEPTED", key: PrivateKey = server.private,
@@ -256,6 +289,78 @@ class LinkOutboxTest {
         assertEquals(LinkBleFrames.Receiver.Result.STORED, screenResults.last())
         assertEquals(1, driverInbox.pending(now).size)
         assertEquals(1, screenInbox.pending(now).size)
+    }
+
+    @Test fun grantBoundGattHandshakeAuthenticatesBothDirectionsBeforePayload() {
+        val serverKeys = keys()
+        val phoneKeys = keys()
+        val screenKeys = keys()
+        val phoneId = UUID.randomUUID().toString()
+        val screenId = UUID.randomUUID().toString()
+        val grantId = UUID.randomUUID().toString()
+        val epoch = UUID.randomUUID().toString()
+        fun identity(id: String, key: KeyPair) = LinkSigningIdentity(id, Base64.getEncoder().encodeToString(key.public.encoded), key.private)
+        val phone = identity(phoneId, phoneKeys)
+        val screen = identity(screenId, screenKeys)
+        val grant = LinkCompactSigner.sign(JSONObject().put("v", 1).put("gid", grantId).put("epoch", epoch).put("sid", epoch)
+            .put("iat", now - 1_000).put("exp", now + 600_000).put("locationExp", now + 20_000)
+            .put("phoneKey", JSONObject().put("kid", phoneId).put("spki", phone.publicSpki))
+            .put("screenKey", JSONObject().put("kid", screenId).put("spki", screen.publicSpki))
+            .put("types", org.json.JSONArray().put("DRIVER_LOCATION")).put("maxMessages", 100).put("maxBytes", 100_000)
+            .put("driver", "driver-1").put("screen", "screen-1"), serverKeys.private, "ooro-link-grant+jws", "backend-key")
+        val phoneBinding = LinkPeerBinding(grantId, epoch, phoneId, screenId, screen.publicSpki, now + 600_000,
+            setOf("DRIVER_LOCATION"), "driver-1", "screen-1")
+        val phoneHandshake = LinkGattHandshake.phone(phone, Base64.getEncoder().encodeToString(serverKeys.public.encoded), "backend-key", grant, phoneBinding)
+        val screenHandshake = LinkGattHandshake.screen(screen, Base64.getEncoder().encodeToString(serverKeys.public.encoded), "backend-key") { key, assignment ->
+            if (key == phoneId && assignment == epoch) grant else null
+        }
+
+        val hello = phoneHandshake.begin(now, clockTrusted = true)
+        assertEquals(LinkGattHandshake.State.WAITING_FOR_CHALLENGE, phoneHandshake.state)
+        assertEquals(LinkGattHandshake.State.NEW, screenHandshake.state)
+        val challenge = screenHandshake.receive(requireNotNull(hello), now, clockTrusted = true)
+        assertEquals(LinkGattHandshake.State.WAITING_FOR_PROOF, screenHandshake.state)
+        val phoneProof = phoneHandshake.receive(requireNotNull(challenge), now + 1, clockTrusted = true)
+        assertEquals(LinkGattHandshake.State.WAITING_FOR_ACK, phoneHandshake.state)
+        val ack = screenHandshake.receive(requireNotNull(phoneProof), now + 2, clockTrusted = true)
+        assertEquals(LinkGattHandshake.State.AUTHENTICATED, screenHandshake.state)
+        assertEquals(screenId, screenHandshake.peerBinding?.localKeyId)
+        assertEquals(phoneId, screenHandshake.peerBinding?.peerKeyId)
+        assertNull(phoneHandshake.receive(requireNotNull(ack), now + 3, clockTrusted = true))
+        assertEquals(LinkGattHandshake.State.AUTHENTICATED, phoneHandshake.state)
+        assertEquals(phoneId, phoneHandshake.peerBinding?.localKeyId)
+        assertEquals(screenId, phoneHandshake.peerBinding?.peerKeyId)
+    }
+
+    @Test fun gattHandshakeRejectsUnknownGrantAndExpiredChallenge() {
+        val serverKeys = keys(); val phoneKeys = keys(); val screenKeys = keys()
+        val phoneId = UUID.randomUUID().toString(); val screenId = UUID.randomUUID().toString()
+        val phone = LinkSigningIdentity(phoneId, Base64.getEncoder().encodeToString(phoneKeys.public.encoded), phoneKeys.private)
+        val screen = LinkSigningIdentity(screenId, Base64.getEncoder().encodeToString(screenKeys.public.encoded), screenKeys.private)
+        val phoneHandshake = LinkGattHandshake.phone(phone, Base64.getEncoder().encodeToString(serverKeys.public.encoded), "backend-key",
+            "invalid", LinkPeerBinding(UUID.randomUUID().toString(), UUID.randomUUID().toString(), phoneId, screenId,
+                screen.publicSpki, now + 60_000, setOf("DRIVER_LOCATION")))
+        val hello = requireNotNull(phoneHandshake.begin(now, clockTrusted = true))
+        val screenHandshake = LinkGattHandshake.screen(screen, Base64.getEncoder().encodeToString(serverKeys.public.encoded), "backend-key") { _, _ -> null }
+        assertNull(screenHandshake.receive(hello, now, clockTrusted = true))
+        assertEquals(LinkGattHandshake.State.FAILED, screenHandshake.state)
+        assertNull(phoneHandshake.receive("{}", now + 31_000, clockTrusted = true))
+        assertEquals(LinkGattHandshake.State.FAILED, phoneHandshake.state)
+    }
+
+    @Test fun gattControlFramesReassembleBoundedUtf8HandshakePacketsAcrossReconnect() {
+        val packet = "{\"typ\":\"CHALLENGE\",\"proof\":\"${"x".repeat(700)}\"}"
+        val partial = LinkBleFrames.split(packet, 32)
+        val firstConnection = LinkGattControlAssembler()
+        assertNull(firstConnection.accept(partial.first(), now))
+        // A fresh connection starts from frame zero and may use a new transfer id.
+        val resumed = LinkBleFrames.split(packet, 64)
+        val secondConnection = LinkGattControlAssembler()
+        assertEquals(packet, resumed.mapNotNull { secondConnection.accept(it, now + 1) }.single().toString(Charsets.UTF_8))
+
+        val outOfOrder = LinkGattControlAssembler()
+        assertNull(outOfOrder.accept(partial[1], now))
+        assertEquals(packet, partial.mapNotNull { outOfOrder.accept(it, now + 1) }.single().toString(Charsets.UTF_8))
     }
 
     @Test fun deduplicationAndQuotaNeverEvictEarlierEvents() {
