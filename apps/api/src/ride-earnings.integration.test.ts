@@ -52,7 +52,7 @@ async function rideFixture() {
   const proof = (rideId: string, seconds: number, extra: Record<string, unknown> = {}) => ({ eventId: randomUUID(), rideId, campaignId: campaign.id, creativeId: creative.id, slot: 'MAIN', startedAt: new Date(Date.now() - ++slot * 90_000).toISOString(), endedAt: new Date(Date.now() - slot * 90_000 + 60_000).toISOString(), expectedDuration: 60, actualDuration: seconds, playbackCompleted: true, ...extra })
   const upload = (events: object[]) => app.inject({ method: 'POST', url: '/api/device/proof-of-play', headers: { authorization: `Bearer ${token}` }, payload: { events } })
   const earnings = () => prisma.earningEntry.findMany({ where: { driverId }, orderBy: { type: 'asc' } })
-  return { driverId, start, send, proof, upload, earnings }
+  return { driverId, displayId: display.id, campaignId: campaign.id, shiftId: () => assignmentEpoch, dutyId: duty.id, start, send, proof, upload, earnings }
 }
 
 test('a completed ride earns once, however often completion is reported', { skip: !enabled }, async () => {
@@ -159,4 +159,35 @@ test('another driver reusing an event id is told so, not that it was already rec
   assert.equal(reply.json().data[0].rejected?.code, 'EVENT_ID_CONFLICT')
   assert.equal(await prisma.ride.count({ where: { driverId: second.driverId } }), 0)
   assert.equal((await prisma.mobilityEvent.findUniqueOrThrow({ where: { eventId } })).driverId, first.driverId)
+})
+
+test('plays are attributed to the ride and duty session for reporting, and that pays nothing', { skip: !enabled }, async () => {
+  const f = await rideFixture()
+  const rideId = await f.start()
+  const long = new Date(Date.now() - 900_000)
+  await prisma.driverShift.update({ where: { id: f.shiftId() }, data: { startedAt: long } })
+  await prisma.dutySession.update({ where: { id: f.dutyId }, data: { startedAt: long } })
+  assert.equal((await f.send('RIDE_COMPLETED')).statusCode, 200)
+  const before = await f.earnings()
+  // Recorded offline and uploaded only after the ride was settled, without naming a ride.
+  const { rideId: _, ...offline } = f.proof(rideId, 60)
+  const unverified = { ...offline, eventId: randomUUID(), timingVerified: false }
+  for (const attempt of [1, 2]) assert.equal((await f.upload([offline, unverified])).statusCode, 200, `attempt ${attempt}`)
+  const report = async (role: string) => {
+    const user = await prisma.user.create({ data: { email: `attribution-${randomUUID()}@example.test`, role, accountStatus: 'ACTIVE' } })
+    const headers = { authorization: `Bearer ${(await issueTokens(user.id, role, undefined, { mfaVerifiedAt: new Date() })).accessToken}` }
+    const response = await app.inject({ url: `/api/admin/proof-of-play?campaignId=${f.campaignId}`, headers })
+    assert.equal(response.statusCode, 200, response.body)
+    return new Map((response.json().data.items as Array<{ proofId: string; rideId: string | null; attribution?: { rideId: string | null; driverId: string | null; dutySessionId: string | null; reason: string } }>).map(item => [item.proofId, item]))
+  }
+  const shown = (await report('ADMIN')).get(offline.eventId)!
+  assert.equal(shown.rideId, null, 'the proof itself is unchanged')
+  assert.deepEqual([shown.attribution!.rideId, shown.attribution!.driverId, shown.attribution!.dutySessionId, shown.attribution!.reason], [rideId, f.driverId, f.dutyId, 'RIDE'])
+  assert.equal((await report('ADMIN')).get(unverified.eventId)!.attribution!.reason, 'PLAY_NOT_VERIFIED')
+  await prisma.$transaction(tx => accrueRide(tx, rideId))
+  assert.deepEqual(await f.earnings(), before, 'no pay for attributed plays')
+  // Cancelled afterwards: the next report says so.
+  await prisma.ride.update({ where: { id: rideId }, data: { state: 'CANCELLED' } })
+  const after = (await report('ADMIN')).get(offline.eventId)!.attribution!
+  assert.deepEqual([after.rideId, after.driverId, after.reason], [null, f.driverId, 'RIDE_CANCELLED'])
 })

@@ -58,6 +58,7 @@ import { canAdmin, adminRoles, isAdminRole, requiresMfa, deviceOsDeploymentRoles
 import { asDeviceOsJson } from './domain/deviceos-http.js'
 import { assertApprovedScreenPlayerRelease, assertHttpsDownloadUrl, assertSigningCertificateContinuity, decodeApkBase64, inspectApk, inspectSigningLineage } from './domain/apk-release.js'
 import { issueDeviceRenewal } from './domain/device-credential.js'
+import { attributePlays } from './domain/playback-attribution.js'
 import { deviceOsStorage, parseDeviceOsRange, sliceDeviceOsContent, verifyLocalDownloadSignature } from './domain/deviceos-storage.js'
 import { campaignHealthGate, createDeviceOsCampaign, deploymentTargetingModes, isWithinMaintenanceWindow, pauseDeviceOsCampaign, resumeDeviceOsCampaign } from './domain/deviceos-deployment.js'
 import { hasDeviceOwnerInstallCapability, installerCapabilityFingerprint, isHealthyInstallationReportValid, isManagedDeviceReleaseCompatible, isInstallerCapabilityVerified, mergeReportedDeviceCapabilities, retryDelayMs, validateDeviceOsEventTransition } from './domain/deviceos.js'
@@ -2616,7 +2617,9 @@ app.get('/api/admin/proof-of-play', async (request, reply) => {
  const where = { campaignId:q.campaignId,creativeId:q.creativeId,displayId:q.displayId,playbackStartedAt:{gte:q.from,lte:q.to},playbackCompleted:q.success===undefined?undefined:q.success==='true',display:{vehicleId:q.vehicleId,...(q.routeId?{vehicle:{routeId:q.routeId}}:{})} }
  const [items,total] = await Promise.all([prisma.proofOfPlay.findMany({where,orderBy:{playbackStartedAt:'desc'},take:50,skip:q.skip,include:{display:{select:{name:true,vehicleId:true}}}}),prisma.proofOfPlay.count({where})])
  // Where a vehicle was, and on which ride, is only for roles that may see the fleet.
- const visible = canAdmin(auth.role,'device:read') ? items : items.map(({latitude,longitude,locationAccuracy,locationOccurredAt,rideId,campaignSessionId,...item})=>item)
+ // `attribution` is worked out for reporting; `rideId` is what the screen reported and is what pays.
+ const attributed = canAdmin(auth.role,'device:read') && canAdmin(auth.role,'ride:read') ? await attributePlays(prisma, items) : []
+ const visible = canAdmin(auth.role,'device:read') ? items.map((item,index)=>attributed[index] ? {...item,attribution:attributed[index]} : item) : items.map(({latitude,longitude,locationAccuracy,locationOccurredAt,rideId,campaignSessionId,...item})=>item)
  return ok(request,{items:visible,total,skip:q.skip,take:50},reply)
 })
 app.get('/api/admin/earnings', async (request, reply) => { await requirePermission(request, 'finance:read'); return ok(request, asJson(await prisma.earningEntry.findMany({ orderBy: { createdAt: 'desc' }, take: 500 })), reply) })
