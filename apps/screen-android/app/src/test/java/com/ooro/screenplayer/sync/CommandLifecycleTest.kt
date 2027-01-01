@@ -16,7 +16,12 @@ import com.ooro.screenplayer.model.DeviceCredentials
 import java.lang.reflect.Proxy
 import java.time.Instant
 import java.util.UUID
+import com.ooro.screenplayer.PlaybackControl
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -25,6 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 class CommandLifecycleTest {
@@ -52,7 +58,18 @@ class CommandLifecycleTest {
         }
         override suspend fun acknowledgeCommand(credentials: DeviceCredentials, result: CommandResult) { results += result }
     }
-    private fun command(type: String) = DeviceCommand(UUID.randomUUID().toString(), type, null, Instant.now().plusSeconds(600))
+    private fun command(type: String, payload: JSONObject? = null) = DeviceCommand(UUID.randomUUID().toString(), type, payload, Instant.now().plusSeconds(600))
+    private class Device(var boots: Int? = 7, var owner: Boolean = true, var updates: Int? = null) : DeviceControl {
+        var reboots = 0
+        override fun canReboot() = owner
+        override fun bootCount() = boots
+        override fun reboot() { reboots++ }
+        override fun canCheckUpdates() = updates != null
+        override suspend fun updatesAvailable() = updates
+    }
+    private fun run(command: DeviceCommand, device: Device = Device()): CommandResult? = runBlocking {
+        Api(command).also { CommandProcessor(context, it, store, device).poll() }.results.lastOrNull()
+    }
 
     /** The player is singleTask: without CLEAR_TASK the running instance is only brought forward. */
     @Test fun restartReplacesTheRunningPlayerAndClaimsNothingYet() = runBlocking {
@@ -172,6 +189,88 @@ class CommandLifecycleTest {
         next.poll()
         assertEquals(1, api.events.count { it == "health sent" })
         assertEquals("SUCCEEDED", api.results.last { it.commandId == check.id }.status)
+    }
+
+    @Test fun rebootSucceedsOnlyAfterTheDeviceHasStartedAgain() = runBlocking {
+        val device = Device(); val reboot = command("REBOOT_DEVICE"); val api = Api(reboot)
+        repeat(3) { CommandProcessor(context, api, store, device).poll() }
+        assertEquals("asked for once, however often it is offered", 1, device.reboots)
+        assertTrue("nothing claimed yet", api.results.isEmpty())
+        device.boots = 8
+        CommandProcessor(context, api, store, device).poll()
+        assertEquals(listOf("SUCCEEDED"), api.results.map { it.status })
+        assertEquals(1, device.reboots)
+    }
+
+    @Test fun aRebootThatNeverHappenedIsAFailure() {
+        assertEquals(RebootOutcome.WAIT, rebootOutcome(7, 7, 1_000, 1_000 + REBOOT_CONFIRM_MILLIS - 1))
+        assertEquals(RebootOutcome.NOT_RESTARTED, rebootOutcome(7, 7, 1_000, 1_000 + REBOOT_CONFIRM_MILLIS))
+        assertEquals(RebootOutcome.RESTARTED, rebootOutcome(7, 8, 1_000, 500))
+    }
+
+    @Test fun whatTheDeviceCannotDoIsReportedUnsupportedAndNotOffered() {
+        val plain = Device(owner = false)
+        for (type in listOf("REBOOT_DEVICE", "CHECK_UPDATES")) {
+            assertEquals(type, "UNSUPPORTED", run(command(type), plain)?.status)
+            assertTrue(type, type !in supportedCommands(plain))
+        }
+        assertEquals(0, plain.reboots)
+        assertTrue(supportedCommands(Device(updates = 0)).containsAll(listOf("REBOOT_DEVICE", "CHECK_UPDATES")))
+        assertTrue("everything offered is accepted", supportedCommands(Device(updates = 0)).all(::supportedDeviceCommand))
+        assertEquals(2, run(command("CHECK_UPDATES"), Device(updates = 2))?.result?.getInt("updatesAvailable"))
+    }
+
+    @Test fun pauseSucceedsOnlyOnceTheItemHasStoppedAndSurvivesARestart() = runBlocking {
+        PlaybackControl.showing.value = true
+        val api = Api(command("PAUSE_PLAYBACK"))
+        val pausing = launch { CommandProcessor(context, api, store).poll() }
+        PlaybackControl.pausedScreen.first { it == "screen-1" }
+        repeat(20) { yield() }
+        assertTrue("still playing", api.results.isEmpty())
+        PlaybackControl.showing.value = false
+        pausing.join()
+        assertEquals("SUCCEEDED", api.results.single().status)
+        PlaybackControl.load(context)
+        assertTrue(PlaybackControl.isPaused(context, "screen-1"))
+        assertEquals("SUCCEEDED", run(command("RESUME_PLAYBACK"))?.status)
+        assertTrue(!PlaybackControl.isPaused(context, "screen-1"))
+    }
+
+    @Test fun aPauseThatDidNotStopPlaybackFailsAndIsNotLeftBehind() {
+        PlaybackControl.showing.value = true
+        try {
+            assertEquals("FAILED", run(command("PAUSE_PLAYBACK"))?.status)
+            assertTrue(!PlaybackControl.isPaused(context, "screen-1"))
+        } finally { PlaybackControl.showing.value = false }
+    }
+
+    @Test fun aPauseEndsWithThePairing() {
+        run(command("PAUSE_PLAYBACK"))
+        store.clear()
+        assertTrue(!PlaybackControl.isPaused(context, "screen-1"))
+        assertNull(PlaybackControl.pausedScreen.value)
+    }
+
+    @Test fun sessionsFollowTheirRide() {
+        val ride = { id: String -> JSONObject().put("rideId", id) }
+        assertEquals("FAILED", run(command("START_SESSION"))?.status)
+        assertEquals("SUCCEEDED", run(command("START_SESSION", ride("a")))?.status)
+        run(command("START_SESSION", ride("b")))
+        run(command("STOP_SESSION", ride("a")))
+        assertEquals("an old ride ending leaves the new one open", "b", PlaybackControl.session(context, "screen-1")?.getString("rideId"))
+        run(command("STOP_SESSION", ride("b")))
+        assertNull(PlaybackControl.session(context, "screen-1"))
+    }
+
+    @Config(sdk = [34]) // the reads need an Android version the player supports
+    @Test fun diagnosticsReportFactsAndNoSecrets() {
+        val report = checkNotNull(run(command("RETRIEVE_DIAGNOSTICS"))?.result)
+        assertEquals(0, report.getInt("pendingProofs"))
+        assertEquals(false, report.getBoolean("playbackAuthorized"))
+        assertTrue(listOf("token", "screen-1", "device-1").none { it in report.toString() })
+        assertTrue("never measured here", !report.has("temperature"))
+        val stored = CommandReceiptStore(context).forDevice("device-1").single { it.commandType == "RETRIEVE_DIAGNOSTICS" }
+        assertEquals("kept for a retried acknowledgement", report.toString(), stored.result?.result.toString())
     }
 
     @Test fun progressIsSentToTheAcknowledgementEndpointWithOnlyItsStatus() {

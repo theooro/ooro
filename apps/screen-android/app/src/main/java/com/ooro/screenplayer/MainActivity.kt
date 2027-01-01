@@ -374,7 +374,11 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     val presentationItem by (vm?.currentCreative ?: flowOf<ManifestItem?>(null)).collectAsState(initial = null)
     val previewVerifiedIds = remember(preview?.itemId, preview?.sponsoredItemId) { setOfNotNull(preview?.itemId, preview?.sponsoredItemId) }
     val verifiedAssetFlow = vm?.verifiedAssetIds ?: remember(previewVerifiedIds) { flowOf(previewVerifiedIds) }
-    val verifiedAssetIds by verifiedAssetFlow.collectAsState(initial = previewVerifiedIds)
+    val storedAssetIds by verifiedAssetFlow.collectAsState(initial = previewVerifiedIds)
+    val pausedScreen by PlaybackControl.pausedScreen.collectAsState()
+    val paused = preview == null && pausedScreen != null && pausedScreen == manifest.screenId
+    // Nothing is playable while paused, in any region or custom layout.
+    val verifiedAssetIds = if (paused) emptySet() else storedAssetIds
     val cachedPlaybackFlow = vm?.cachedPlaybackAllowed ?: remember { flowOf(false) }
     val cachedPlaybackAllowed by cachedPlaybackFlow.collectAsState(initial = false)
     val authorizationFlow = vm?.authorizationValid ?: remember { flowOf(preview != null) }
@@ -457,7 +461,7 @@ internal fun locationPermissionStatus(granted: Boolean, fixAvailable: Boolean): 
     Box(rootModifier) {
         if (shouldShowFullScreenEmptyFallback(item != null, sponsoredItem != null) && customLayout == null && preview == null) {
             PrimaryAdRegion(vm, Modifier.fillMaxSize(), null, playbackOffset, preview, emptyPlaybackMessage)
-            if (vm != null && validatedInternet && authorizationValid && manifest.radiusPolicy != null &&
+            if (vm != null && !paused && validatedInternet && authorizationValid && manifest.radiusPolicy != null &&
                 manifest.layout == DisplayLayout.FULLSCREEN_AD && manifest.items.isEmpty() && manifest.sponsoredItem == null) {
                 RadiusFill(vm.radius, manifest)
             }

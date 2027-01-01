@@ -87,6 +87,7 @@ internal class CommandReceiptStore(context: Context, private val maxEntries: Int
         .put("completedAt", result.completedAt?.toString())
         .put("errorCode", result.errorCode)
         .put("errorMessage", result.errorMessage)
+        .put("result", result.result)
 
     private fun decodeResult(json: JSONObject) = CommandResult(
         commandId = json.getString("commandId"),
@@ -97,6 +98,7 @@ internal class CommandReceiptStore(context: Context, private val maxEntries: Int
         completedAt = json.optString("completedAt").takeIf { it.isNotBlank() && it != "null" }?.let(Instant::parse),
         errorCode = json.optString("errorCode").takeIf { it.isNotBlank() && it != "null" },
         errorMessage = json.optString("errorMessage").takeIf { it.isNotBlank() && it != "null" },
+        result = json.optJSONObject("result"),
     )
 
     companion object {

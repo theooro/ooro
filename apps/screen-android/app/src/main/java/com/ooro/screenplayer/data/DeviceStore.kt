@@ -36,7 +36,7 @@ class DeviceStore internal constructor(context: Context, preferencesName: String
         Log.i("OoroScreen", "credentials persisted displayId=${credentials.screenId} tokenPresent=${encrypted.isNotBlank()} paired=${credentials.screenId.isNotBlank()}")
     }
     /** Every way of losing the pairing also withdraws that screen's technician secret. */
-    fun clear() { com.ooro.screenplayer.technician.TechnicianStore(appContext).clear(); prefs.edit().remove("screen_id").remove("workspace_id").remove("token").remove("device_name").remove("last_successful_manifest_sync").commit() }
+    fun clear() { com.ooro.screenplayer.technician.TechnicianStore(appContext).clear(); com.ooro.screenplayer.PlaybackControl.clear(appContext); prefs.edit().remove("screen_id").remove("workspace_id").remove("token").remove("device_name").remove("last_successful_manifest_sync").commit() }
     fun credentialsSavedAt(): Long = prefs.getLong("credential_saved_at", 0L)
     fun confirmedUnpairPending(): Boolean = prefs.getBoolean("confirmed_unpair_pending", false)
     fun confirmedUnpairCommandId(): String? = prefs.getString("confirmed_unpair_command_id", null)

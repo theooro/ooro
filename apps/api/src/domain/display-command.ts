@@ -21,7 +21,37 @@ export const DISPLAY_COMMAND_TTL_MS = 24 * 60 * 60_000
 // A command whose response was lost is offered again after this. Players ignore ids they already hold.
 export const DISPLAY_COMMAND_DELIVERY_LEASE_MS = 60_000
 
-export const displayCommandTypes = ['SYNC_MANIFEST', 'REFRESH_MANIFEST', 'RESTART_PLAYER', 'HEALTH_CHECK', 'UNPAIR'] as const
+export const displayCommandTypes = ['SYNC_MANIFEST', 'REFRESH_MANIFEST', 'RESTART_PLAYER', 'HEALTH_CHECK', 'UNPAIR', 'TEMPORARY_DIM', 'WINDOW_SCHEDULE', 'PAUSE_PLAYBACK', 'RESUME_PLAYBACK', 'REBOOT_DEVICE', 'RETRIEVE_DIAGNOSTICS', 'CHECK_UPDATES', 'START_SESSION', 'STOP_SESSION'] as const
+/** Sent by an operator. Unpairing, brightness and ride sessions have their own routes and rules. */
+export const operatorCommandTypes = ['SYNC_MANIFEST', 'REFRESH_MANIFEST', 'HEALTH_CHECK', 'RESTART_PLAYER', 'PAUSE_PLAYBACK', 'RESUME_PLAYBACK', 'REBOOT_DEVICE', 'RETRIEVE_DIAGNOSTICS', 'CHECK_UPDATES'] as const
+/** What every player released before screens listed their commands can do. */
+const legacyCommandTypes: readonly string[] = ['SYNC_MANIFEST', 'REFRESH_MANIFEST', 'RESTART_PLAYER', 'HEALTH_CHECK', 'UNPAIR', 'TEMPORARY_DIM', 'WINDOW_SCHEDULE']
+
+/** Whether the screen has said it can carry this out. The server queues nothing else for it. */
+export const displaySupportsCommand = (supported: string[], type: string) => (supported.length ? supported : legacyCommandTypes).includes(type)
+export const knownCommandTypes = (reported: string[] | undefined) => [...new Set(reported ?? [])].filter(type => (displayCommandTypes as readonly string[]).includes(type))
+
+const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined
+const flag = (value: unknown) => typeof value === 'boolean' ? value : undefined
+const label = (value: unknown) => typeof value === 'string' && /^[\w .:+/()-]{1,80}$/.test(value) ? value : undefined
+const time = (value: unknown) => typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? new Date(value).toISOString() : undefined
+const diagnosticFields: Record<string, (value: unknown) => unknown> = {
+  collectedAt: time, appVersion: label, androidVersion: label, manufacturer: label, model: label, apiLevel: count,
+  deviceOwner: flag, deviceManagementEnrolled: flag, bootCount: count, uptimeMs: count,
+  networkType: label, validatedInternet: flag, storageFreeBytes: count, storageTotalBytes: count, memoryAvailableBytes: count, memoryLow: flag,
+  manifestVersion: count, lastManifestSyncAt: time, playbackAuthorized: flag, advertisementShowing: flag, playbackPaused: flag, rideSessionOpen: flag,
+  pendingProofs: count, quarantinedProofs: count, cachedAssets: count, cachedAssetBytes: count,
+  recentErrors: value => Array.isArray(value) ? value.slice(0, 5).map(safeCommandError).filter(Boolean) : undefined,
+}
+/** Only these facts are kept from a screen's answer. Anything missing was not measured, and is left missing. */
+export function commandResult(commandType: string, value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const fields = commandType === 'RETRIEVE_DIAGNOSTICS' ? diagnosticFields : commandType === 'CHECK_UPDATES' ? { updatesAvailable: count } : {}
+  const kept = Object.entries(fields).flatMap(([key, read]) => { const safe = read((value as Record<string, unknown>)[key]); return safe === undefined ? [] : [[key, safe] as const] })
+  return kept.length ? Object.fromEntries(kept) : undefined
+}
+/** Playlist syncs are queued by the system in volume; the command row is their record. Everything else is audited. */
+export const auditsCommandOutcome = (type: string) => !['SYNC_MANIFEST', 'REFRESH_MANIFEST', 'UNPAIR'].includes(type)
 export type DisplayCommandType = typeof displayCommandTypes[number]
 export type DisplayCommandState = 'QUEUED' | 'DELIVERED' | 'RECEIVED' | 'PROCESSING' | 'ACKNOWLEDGED' | 'FAILED' | 'EXPIRED' | 'CANCELLED'
 

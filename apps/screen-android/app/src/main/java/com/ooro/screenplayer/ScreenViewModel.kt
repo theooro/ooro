@@ -255,10 +255,12 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             while (true) {
                 delay(commandPollDelayMillis(failures))
                 if (repairMode || store.credentials() == null || !hasValidatedInternet()) continue
-                failures = runCatching { CommandProcessor(context, api, store, ::reportHealth).poll() }
+                failures = runCatching { CommandProcessor(context, api, store, reportHealth = ::reportHealth).poll() }
                     .fold({ 0 }, { (failures + 1).coerceAtMost(8) })
             }
         }
+        PlaybackControl.load(context)
+        viewModelScope.launch { PlaybackControl.pausedScreen.collect { if (it != null && it == store.credentials()?.screenId) stopForPause() } }
         // Device management has its own loop and error boundary; it never delays playback or commands.
         viewModelScope.launch {
             cachedStartupReady.await()
@@ -701,14 +703,14 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         runCatching {
             Log.w("OoroScreen", "heartbeat sending displayId=${c.screenId} tokenPresent=true paired=true")
             val current = session
-            api.heartbeat(c, if (current != null) PlayerStatus.PLAYING else if (manifestResult.isSuccess) PlayerStatus.READY else PlayerStatus.DEGRADED, active?.version ?: 0, withDeviceHealth(HeartbeatTelemetry(location.current(), current?.campaignId, current?.creativeId, current?.assetId, current?.let { "PLAYING" } ?: "IDLE", current?.startedAt, playbackPositionMs, current?.expectedDurationMs)))
+            api.heartbeat(c, if (current != null) PlayerStatus.PLAYING else if (manifestResult.isSuccess) PlayerStatus.READY else PlayerStatus.DEGRADED, active?.version ?: 0, withDeviceHealth(HeartbeatTelemetry(location.current(), current?.campaignId, current?.creativeId, current?.assetId, current?.let { "PLAYING" } ?: idleState(), current?.startedAt, playbackPositionMs, current?.expectedDurationMs)))
             Log.w("OoroScreen", "heartbeat accepted displayId=${c.screenId} tokenPresent=true paired=true")
             _diagnostic.value = trustedTimeFailureMessage ?: if (manifestResult.isSuccess) "Manifest accepted · heartbeat accepted" else "LKG/fallback active · heartbeat accepted"
         }.onFailure { error ->
             if (error is DeviceApiException && error.kind.requiresRepair()) showRecovery(error) else _diagnostic.value = "Heartbeat failed · cached content remains active"
             Log.w("OoroScreen", "heartbeat failed displayId=${c.screenId} tokenPresent=true paired=true", error)
         }
-        runCatching { CommandProcessor(context, api, store, ::reportHealth).poll() }
+        runCatching { CommandProcessor(context, api, store, reportHealth = ::reportHealth).poll() }
             .onFailure { error -> Log.w("OoroScreen", "command poll failed displayId=${c.screenId}", error) }
         // Optional analytics runs after manifests, heartbeat and commands and never changes ad authority.
         runCatching { pulseSyncMutex.withLock { com.ooro.screenplayer.pulse.ScreenPulse(context, db).sync(c, api) } }
@@ -849,7 +851,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                     return@launch
                 }
                 if (requiresReservation) refreshPersistedQuotas()
-                if (!playback.start(playbackSession)) { journal.abandon(playbackSession.eventId); return@launch }
+                if (PlaybackControl.isPaused(context, screenId) || !playback.start(playbackSession)) { journal.abandon(playbackSession.eventId); return@launch }
+                PlaybackControl.showing.value = true
                 playbackStartedElapsed = SystemClock.elapsedRealtime()
                 scheduler.recordStarted(item)
                 _currentCreative.value = item
@@ -857,6 +860,14 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 reportPlayback(item, "PLAYING")
             } finally { startingItems.remove(item.id) }
         }
+    }
+    private fun idleState() = if (PlaybackControl.isPaused(context, store.credentials()?.screenId)) "PAUSED" else "IDLE"
+    /** Ends the play under way with what was really shown. It is not a completed delivery. */
+    private fun stopForPause() {
+        val current = session ?: return
+        val item = _currentCreative.value?.takeIf { it.id == current.itemId } ?: active?.items?.firstOrNull { it.id == current.itemId } ?: return
+        val shown = (SystemClock.elapsedRealtime() - playbackStartedElapsed).coerceIn(0L, current.expectedDurationMs)
+        creativeFinished(item, if (item.type == CreativeType.VIDEO) playbackPositionMs ?: 0L else shown, false, PLAYBACK_PAUSED_REASON)
     }
     /** A video that never started has no session to close; skip it instead of holding the playlist. */
     fun videoFailed(item: ManifestItem, positionMs: Long, reason: String?) {
@@ -869,7 +880,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             schedule = { ProofSyncScheduler.enqueue(context, "playback-recorded") },
         )
     }
-    fun creativeFinished(item: ManifestItem, actualMs: Long, success: Boolean, reason: String? = null) { val s = playback.finish(item.id) ?: return; val accepted = success && (item.type != CreativeType.VIDEO || ProofPolicy().videoSuccess(s.expectedDurationMs, actualMs)); val authenticatedEnd = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount()); reportPlayback(item, if (accepted) "IDLE" else "FAILED", actualMs); playbackPositionMs = null; if (_currentCreative.value?.id == item.id) _currentCreative.value = null; _playbackOffset.value = _playbackOffset.value + 1; viewModelScope.launch { finishPlayback(ProofOfPlay(eventId = s.eventId, manifestVersion = s.manifestVersion, screenId = store.credentials()?.screenId ?: "", deviceId = deviceId, campaignId = s.campaignId, creativeId = s.creativeId, scheduleItemId = s.itemId, startedAt = s.startedAt, endedAt = authenticatedEnd ?: Instant.now(), expectedDurationMs = s.expectedDurationMs, actualPlayedMs = actualMs, success = accepted, failureReason = reason ?: if (!accepted) "PLAYBACK_BELOW_COMPLETION_POLICY" else null, appVersion = BuildConfig.VERSION_NAME, assetId = s.assetId, deliveryGrantId = item.deliveryQuota?.id, deliveryQuotaRevision = item.deliveryQuota?.revision, timingVerified = s.timingVerified && authenticatedEnd != null)) } }
+    fun creativeFinished(item: ManifestItem, actualMs: Long, success: Boolean, reason: String? = null) { val s = playback.finish(item.id) ?: return; PlaybackControl.showing.value = false; val accepted = success && (item.type != CreativeType.VIDEO || ProofPolicy().videoSuccess(s.expectedDurationMs, actualMs)); val authenticatedEnd = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount()); reportPlayback(item, if (reason == PLAYBACK_PAUSED_REASON) "PAUSED" else if (accepted) "IDLE" else "FAILED", actualMs); playbackPositionMs = null; if (_currentCreative.value?.id == item.id) _currentCreative.value = null; _playbackOffset.value = _playbackOffset.value + 1; viewModelScope.launch { finishPlayback(ProofOfPlay(eventId = s.eventId, manifestVersion = s.manifestVersion, screenId = store.credentials()?.screenId ?: "", deviceId = deviceId, campaignId = s.campaignId, creativeId = s.creativeId, scheduleItemId = s.itemId, startedAt = s.startedAt, endedAt = authenticatedEnd ?: Instant.now(), expectedDurationMs = s.expectedDurationMs, actualPlayedMs = actualMs, success = accepted, failureReason = reason ?: if (!accepted) "PLAYBACK_BELOW_COMPLETION_POLICY" else null, appVersion = BuildConfig.VERSION_NAME, assetId = s.assetId, deliveryGrantId = item.deliveryQuota?.id, deliveryQuotaRevision = item.deliveryQuota?.revision, timingVerified = s.timingVerified && authenticatedEnd != null)) } }
     fun sponsoredDisplayCompleted(item: ManifestItem, displayedMs: Long) {
         val credentials = store.credentials() ?: return
         if (displayedMs < 1_000L || item.type != CreativeType.IMAGE) return
@@ -1051,14 +1062,15 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         api.heartbeat(credentials, if (current != null) PlayerStatus.PLAYING else PlayerStatus.READY,
             db.manifestDao().active()?.version ?: 0,
             withDeviceHealth(HeartbeatTelemetry(fix, current?.campaignId, current?.creativeId, current?.assetId,
-                current?.let { "PLAYING" } ?: "IDLE", current?.startedAt,
+                current?.let { "PLAYING" } ?: idleState(), current?.startedAt,
                 if (current != null) playbackPositionMs else null, current?.expectedDurationMs)))
     }
     private fun withDeviceHealth(telemetry: HeartbeatTelemetry): HeartbeatTelemetry {
         val network = networkInfo(context)
         val storage = android.os.StatFs(context.filesDir.absolutePath)
         return telemetry.copy(networkType = network.type, networkConnected = network.internet,
-            storageFree = storage.availableBytes, storageTotal = storage.blockCountLong * storage.blockSizeLong)
+            storageFree = storage.availableBytes, storageTotal = storage.blockCountLong * storage.blockSizeLong,
+            supportedCommands = com.ooro.screenplayer.sync.supportedCommands(context))
     }
     private fun diagnose(probe: ApiProbe, paired: Boolean, heartbeatSucceeded: Boolean, heartbeatStatus: Int?, heartbeatError: String?, manifest: DeviceManifest?, missingAssets: Int, queued: Int): String = when {
         !paired -> "Device is not paired"
@@ -1094,7 +1106,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     }
     fun retryQueue() { ProofSyncScheduler.enqueue(context, "diagnostic-retry") }
     private fun fallback(c: DeviceCredentials) = DeviceManifest(0,c.screenId,BuildConfig.DEFAULT_TIMEZONE,emptyList(),null)
-    override fun onCleared() { runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }; manifestRefreshJob?.cancel(); authorizationExpiryJob?.cancel(); reconnectJob?.cancel(); location.stop(); super.onCleared() }
+    override fun onCleared() { PlaybackControl.showing.value = false; runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }; manifestRefreshJob?.cancel(); authorizationExpiryJob?.cancel(); reconnectJob?.cancel(); location.stop(); super.onCleared() }
     companion object { fun factory(context: Context) = object: ViewModelProvider.Factory { override fun <T:ViewModel> create(type:Class<T>):T = ScreenViewModel(context,DeviceStore(context),ApiProvider(DeviceStore(context)).api,OoroDatabase.get(context),AssetManager(context)) as T } }
 }
 

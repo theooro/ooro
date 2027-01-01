@@ -7,6 +7,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.room.withTransaction
 import com.ooro.screenplayer.ManifestRefreshBus
+import com.ooro.screenplayer.PlaybackControl
 import com.ooro.screenplayer.UnpairPendingBus
 import com.ooro.screenplayer.recordManifestSync
 import com.ooro.screenplayer.api.CommandResult
@@ -30,7 +31,16 @@ internal const val RESTART_RESUME_EXTRA = "com.ooro.screenplayer.command.RESUME_
 private const val MAX_ERROR_LENGTH = 180
 private val allowedDeviceCommands = setOf(
     "TEMPORARY_DIM", "WINDOW_SCHEDULE", "REFRESH_MANIFEST", "SYNC_MANIFEST", "HEALTH_CHECK", "RESTART_PLAYER", "RESTART_APP", "UNPAIR",
+    "PAUSE_PLAYBACK", "RESUME_PLAYBACK", "REBOOT_DEVICE", "RETRIEVE_DIAGNOSTICS", "CHECK_UPDATES", "START_SESSION", "STOP_SESSION",
 )
+/** Long enough for a slow shutdown, short enough that an operator learns the device never went down. */
+internal const val REBOOT_CONFIRM_MILLIS = 5 * 60_000L
+internal enum class RebootOutcome { RESTARTED, NOT_RESTARTED, WAIT }
+internal fun rebootOutcome(bootCountBefore: Int, bootCountNow: Int?, requestedAt: Long, now: Long): RebootOutcome = when {
+    bootCountNow != null && bootCountNow > bootCountBefore -> RebootOutcome.RESTARTED
+    now - requestedAt >= REBOOT_CONFIRM_MILLIS || now < requestedAt -> RebootOutcome.NOT_RESTARTED
+    else -> RebootOutcome.WAIT
+}
 
 internal fun commandIdIsValid(id: String): Boolean = runCatching { UUID.fromString(id); true }.getOrDefault(false)
 internal fun commandIsExpired(expiresAt: Instant?, now: Instant): Boolean = expiresAt != null && !now.isBefore(expiresAt)
@@ -66,8 +76,9 @@ internal fun sanitizedCommandError(value: String?): String = (value ?: "Command 
     .take(MAX_ERROR_LENGTH)
 
 /** Executes only the small command vocabulary authorized by the paired-screen API. */
-class CommandProcessor(
+internal class CommandProcessor(
     private val context: Context, private val api: DeviceApi, private val store: DeviceStore,
+    private val device: DeviceControl = AndroidDeviceControl(context),
     /** Sends the player's current health. HEALTH_CHECK succeeds only once the server has accepted it. */
     private val reportHealth: suspend (DeviceCredentials) -> Unit = { throw UnsupportedOperationException("Health reporting is unavailable here") },
 ) {
@@ -115,7 +126,8 @@ class CommandProcessor(
                         ReceiptRecovery.RETRY_ACK -> receipt.result?.let { acknowledge(credentials, receipt, it) }
                         ReceiptRecovery.FAIL_INTERRUPTED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_INTERRUPTED", "Previous execution was interrupted; action was not repeated"))
                         ReceiptRecovery.FAIL_EXPIRED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_EXPIRED", "Command expired before execution or player resume"))
-                        ReceiptRecovery.WAIT_FOR_RESUME, ReceiptRecovery.NONE -> Unit
+                        ReceiptRecovery.WAIT_FOR_RESUME -> settleReboot(credentials, receipt)
+                        ReceiptRecovery.NONE -> Unit
                         ReceiptRecovery.REPLAY_NOT_STARTED -> processLocked(com.ooro.screenplayer.api.DeviceCommand(receipt.commandId, receipt.commandType, receipt.payload?.let(::JSONObject), receipt.expiresAt), credentials)
                     }
                 }
@@ -190,7 +202,7 @@ class CommandProcessor(
         if (previous?.phase == CommandReceiptPhase.WAITING_RESUME) {
             if (commandIsExpired(previous.expiresAt, Instant.now())) {
                 finish(credentials, previous, failure(previous, "FAILED", "COMMAND_EXPIRED", "Command expired before the player resumed"))
-            }
+            } else settleReboot(credentials, previous)
             return
         }
         if (previous?.phase == CommandReceiptPhase.RUNNING) {
@@ -239,18 +251,47 @@ class CommandProcessor(
             return
         }
 
+        if (command.type.uppercase() == "REBOOT_DEVICE") {
+            val bootCount = device.bootCount()
+            if (bootCount == null || !device.canReboot()) {
+                finish(credentials, received, failure(received, "UNSUPPORTED", "UNSUPPORTED_COMMAND", "Android allows only a managed device to be restarted remotely"))
+                return
+            }
+            // Written first: after the restart this is how the new process knows what it is confirming.
+            val waiting = received.copy(phase = CommandReceiptPhase.WAITING_RESUME, payload = JSONObject().put("bootCount", bootCount).toString(), updatedAt = System.currentTimeMillis())
+            receipts.put(waiting)
+            try {
+                device.reboot()
+                restartLaunched = true
+            } catch (error: Exception) {
+                finish(credentials, waiting, failure(waiting, "FAILED", "REBOOT_FAILED", sanitizedCommandError(error.message)))
+            }
+            return
+        }
+
         val running = received.copy(phase = CommandReceiptPhase.RUNNING, updatedAt = System.currentTimeMillis())
         receipts.put(running)
         try {
-            if (command.type in setOf("TEMPORARY_DIM", "WINDOW_SCHEDULE")) {
+            val answer = if (command.type in setOf("TEMPORARY_DIM", "WINDOW_SCHEDULE")) {
                 com.ooro.screenplayer.PlayerBrightness.apply(credentials.screenId, command)
-            } else execute(command.type, credentials)
+                null
+            } else execute(command, credentials)
             val completedAt = Instant.now()
-            val result = CommandResult(command.id, credentials.deviceId, "SUCCEEDED", receivedAt, running.updatedAt.toInstant(), completedAt)
+            val result = CommandResult(command.id, credentials.deviceId, "SUCCEEDED", receivedAt, running.updatedAt.toInstant(), completedAt, result = answer)
             finish(credentials, running, result)
         } catch (error: Exception) {
             val unsupported = error is UnsupportedOperationException
             finish(credentials, running, failure(running, if (unsupported) "UNSUPPORTED" else "FAILED", if (unsupported) "UNSUPPORTED_COMMAND" else "COMMAND_FAILED", sanitizedCommandError(error.message)))
+        }
+    }
+
+    private suspend fun settleReboot(credentials: DeviceCredentials, receipt: CommandReceipt) {
+        if (receipt.commandType != "REBOOT_DEVICE") return
+        val before = receipt.payload?.let { runCatching { JSONObject(it).getInt("bootCount") }.getOrNull() } ?: return
+        when (rebootOutcome(before, device.bootCount(), receipt.updatedAt, System.currentTimeMillis())) {
+            RebootOutcome.RESTARTED -> finish(credentials, receipt, CommandResult(receipt.commandId, credentials.deviceId, "SUCCEEDED", receipt.updatedAt.toInstant(), receipt.updatedAt.toInstant(), Instant.now()))
+            RebootOutcome.NOT_RESTARTED -> finish(credentials, receipt, failure(receipt, "FAILED", "REBOOT_NOT_OBSERVED", "The device did not restart"))
+            RebootOutcome.WAIT -> Unit
         }
     }
 
@@ -262,7 +303,7 @@ class CommandProcessor(
         if (commandId.isNullOrBlank() || !commandIdIsValid(commandId)) return
         val credentials = store.credentials() ?: return
         val receipt = receipts.get(commandId) ?: return
-        if (receipt.deviceId != credentials.deviceId || receipt.phase != CommandReceiptPhase.WAITING_RESUME) return
+        if (receipt.deviceId != credentials.deviceId || receipt.phase != CommandReceiptPhase.WAITING_RESUME || receipt.commandType == "REBOOT_DEVICE") return
         val now = Instant.now()
         val result = if (commandIsExpired(receipt.expiresAt, now)) {
             failure(receipt, "FAILED", "COMMAND_EXPIRED", "Command expired before the player resumed")
@@ -312,8 +353,15 @@ class CommandProcessor(
         return CommandResult(receipt.commandId, receipt.deviceId, status, receivedAt, startedAt, Instant.now(), code, sanitizedCommandError(message))
     }
 
-    private suspend fun execute(type: String, credentials: DeviceCredentials) {
-        when (type.uppercase()) {
+    /** Returns what the command found out, if anything. */
+    private suspend fun execute(command: com.ooro.screenplayer.api.DeviceCommand, credentials: DeviceCredentials): JSONObject? {
+        when (command.type.uppercase()) {
+            "PAUSE_PLAYBACK" -> PlaybackControl.pause(context, credentials.screenId)
+            "RESUME_PLAYBACK" -> PlaybackControl.resume(context)
+            "START_SESSION" -> PlaybackControl.startSession(context, credentials.screenId, command.payload)
+            "STOP_SESSION" -> PlaybackControl.stopSession(context, credentials.screenId, command.payload)
+            "RETRIEVE_DIAGNOSTICS" -> return collectDeviceDiagnostics(context, credentials, device)
+            "CHECK_UPDATES" -> return JSONObject().put("updatesAvailable", device.updatesAvailable() ?: throw UnsupportedOperationException("Device management is not set up on this screen"))
             "REFRESH_MANIFEST", "SYNC_MANIFEST" -> refreshManifest(credentials)
             "HEALTH_CHECK" -> reportHealth(credentials)
             // The command acknowledgement is the server's unpair transaction;
@@ -322,6 +370,7 @@ class CommandProcessor(
             "RESTART_PLAYER", "RESTART_APP" -> error("restart must use the resume acknowledgement path")
             else -> throw UnsupportedOperationException("Unsupported command")
         }
+        return null
     }
 
     private suspend fun refreshManifest(credentials: DeviceCredentials) {

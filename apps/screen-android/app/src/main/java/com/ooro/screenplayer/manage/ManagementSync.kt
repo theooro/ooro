@@ -40,6 +40,14 @@ class ManagementSync(context: Context) {
         for (target in targets) isolated { process(credentials, target) }
     }
 
+    /** Asks the server which approved releases are not installed yet. Installing them stays with [full] and its rules. */
+    suspend fun updatesAvailable(): Int? {
+        if (!enrolled) return null
+        var count: Int? = null
+        guarded { credentials -> count = api.state(credentials).count { !deploymentWorkDeferred(it.campaignState) && !installedPackageMatches(applicationContext, it.release) } }
+        return checkNotNull(count) { "OORO did not answer the update check" }.also { if (it > 0) com.ooro.screenplayer.sync.SyncWorker.enqueueNow(applicationContext) }
+    }
+
     private suspend fun isolated(block: suspend () -> Unit) {
         try { block() } catch (error: kotlinx.coroutines.CancellationException) { throw error }
         catch (error: Exception) {
