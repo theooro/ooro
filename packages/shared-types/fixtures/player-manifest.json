@@ -1,0 +1,75 @@
+{
+  "version": 110615910,
+  "manifestId": "manifest-697dd66b066c701ec7e6ccb9",
+  "screenId": "3680913f-41e2-476d-b0dc-b045699792ea",
+  "generatedAt": "2027-01-01T20:34:46.199Z",
+  "authenticatedServerTime": "2027-01-01T20:34:46.199Z",
+  "serverInstanceId": "25bf8e1a2393f110",
+  "validUntil": "2027-01-01T20:49:46.199Z",
+  "deliveryReasons": [],
+  "layoutVersion": 1,
+  "sponsorSlot": {
+    "contractVersion": 1,
+    "slotId": "V3_SPONSOR",
+    "creative": null
+  },
+  "timezone": "Asia/Kolkata",
+  "layout": {
+    "type": "FOUR_ZONE",
+    "contractVersion": 2,
+    "primaryWidthPercent": 80,
+    "adHeightPercent": 88,
+    "qrHeightPercent": 50,
+    "newsScrollSpeed": 42
+  },
+  "news": {
+    "scrollSpeed": 42,
+    "announcements": []
+  },
+  "items": [
+    {
+      "id": "078abb6a-3ce3-4cb2-beac-007853016769",
+      "campaignId": "08855878-2811-4427-ad25-985e0b9e0b14",
+      "creativeId": "078abb6a-3ce3-4cb2-beac-007853016769",
+      "assetId": "1f60af70-c9d2-4894-ae0b-615227fab01d",
+      "type": "IMAGE",
+      "url": "https://assets.example.invalid/main.png",
+      "checksum": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "durationSeconds": 10,
+      "deliverySlot": "MAIN",
+      "priority": 0,
+      "sequence": 0,
+      "startAt": "2027-01-01T20:33:46.024Z",
+      "endAt": "2027-01-01T21:34:46.024Z",
+      "deliveryQuota": {
+        "id": "08855878-2811-4427-ad25-985e0b9e0b14:3680913f-41e2-476d-b0dc-b045699792ea",
+        "revision": 1,
+        "remainingPlays": null,
+        "unlimited": true
+      },
+      "fitMode": "FIT",
+      "qrEnabled": true,
+      "qrTargetUrl": "https://theooro.com/go/R-0Ec9qGNUQsG5YZmY8DgHcMfMfRl0W3",
+      "qrLabel": null,
+      "qrVersion": 1,
+      "offer": {
+        "ctaUrl": "https://merchant.example/offers/42",
+        "offerTitle": "WEB PUSH TEST — 20% OFF",
+        "promotionalText": null,
+        "qrUrl": "https://theooro.com/go/R-0Ec9qGNUQsG5YZmY8DgHcMfMfRl0W3",
+        "authorizedDestinationId": "ad74e054-c462-4b10-b31f-b03daaa3a77a",
+        "scanCount": 0,
+        "scanCountDisplayEnabled": false
+      }
+    }
+  ],
+  "sponsoredSlotDiagnostic": {
+    "code": "SCREEN_LAYOUT_V2",
+    "message": "This screen is using the V2 layout. An Admin must select and save OORO Standard V3 after the player confirms sponsored-slot support."
+  },
+  "widgets": [],
+  "technicianAccess": {
+    "secret": "",
+    "recovery": []
+  }
+}
