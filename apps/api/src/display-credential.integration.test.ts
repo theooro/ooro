@@ -84,3 +84,24 @@ test('a screen being removed or blocked cannot renew', { skip: !enabled }, async
   assert.equal((await app.inject({ method: 'POST', url: '/api/device/rotate-credential' })).statusCode, 401)
 })
 test.after(async () => { await app.close(); await prisma.$disconnect() })
+
+test('a renewal keeps the driver, the shift and the ride; a new pairing or vehicle still ends them', { skip: !enabled }, async () => {
+  for (const change of ['renewal', 'pairing', 'vehicle'] as const) {
+    const f = await screen()
+    const user = await prisma.user.create({ data: { role: 'DRIVER', accountStatus: 'ACTIVE', driver: { create: {} } }, include: { driver: true } })
+    const driverId = user.driver!.id
+    const vehicle = await prisma.vehicle.create({ data: { driverId, type: 'AUTO', registrationNumber: randomUUID(), manufacturer: 'Synthetic', model: 'Synthetic' } })
+    await prisma.display.update({ where: { id: f.display.id }, data: { vehicleId: vehicle.id } })
+    const where = { driverId, vehicleId: vehicle.id, displayId: f.display.id }
+    const access = await prisma.driverAccess.create({ data: where })
+    const shift = await prisma.driverShift.create({ data: { ...where, accessId: access.id } })
+    const ride = await prisma.ride.create({ data: { ...where, shiftId: shift.id, provider: 'OORO_NATIVE', source: 'TEST', state: 'ACTIVE_VERIFIED', startedAt: new Date() } })
+    const next = (await f.renew(f.token)).token
+    if (change === 'renewal') assert.equal(await f.check(next), 'OK')
+    else await prisma.display.update({ where: { id: f.display.id }, data: change === 'pairing' ? { deviceTokenHash: hashSecret(randomUUID()) } : { vehicleId: null } })
+    const kept = change === 'renewal'
+    assert.equal((await prisma.driverAccess.findUniqueOrThrow({ where: { id: access.id } })).revokedAt === null, kept, `${change}: access`)
+    assert.equal((await prisma.driverShift.findUniqueOrThrow({ where: { id: shift.id } })).endedAt === null, kept, `${change}: shift`)
+    assert.equal((await prisma.ride.findUniqueOrThrow({ where: { id: ride.id } })).state, kept ? 'ACTIVE_VERIFIED' : 'CANCELLED', `${change}: ride`)
+  }
+})
