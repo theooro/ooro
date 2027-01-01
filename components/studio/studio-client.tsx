@@ -81,9 +81,9 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
     try {
       const blob = await capture.current(transparent);
       setNotice("PNG export ready. This is a configuration concept, not a confirmed vehicle assignment.");
-      // Commit the completion state before handing the Blob to the browser's
-      // download manager, which can stall the UI thread on constrained runners.
-      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+      // Yield so React can paint the completion state, but do not depend on
+      // requestAnimationFrame: browsers may suspend it in a background tab.
+      await new Promise<void>(resolve => window.setTimeout(resolve, 0));
       download(blob, `ooro-${vehicle}-concept.png`);
     }
     catch { setError("Snapshot failed. Your selections are preserved; download the brief instead."); }

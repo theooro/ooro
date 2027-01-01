@@ -146,6 +146,25 @@ test("PNG export recovers after an encoder failure without losing the vehicle se
   await expect(page.getByRole("status").filter({ hasText: "PNG export ready." })).toBeVisible();
 });
 
+test("PNG export completes when animation frames are suspended", async ({ page }) => {
+  test.setTimeout(90000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/studio");
+  await page.getByRole("button", { name: "Open interactive 3D" }).click();
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-state", "ready", { timeout: 30000 });
+  await page.getByRole("button", { name: "City cab", exact: true }).click();
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-model-state", "ready", { timeout: 30000 });
+  await page.evaluate(() => { window.requestAnimationFrame = (() => 1) as typeof window.requestAnimationFrame; });
+
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save PNG", exact: true }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("ooro-cab-concept.png");
+  await expect(page.getByRole("status").filter({ hasText: "PNG export ready." })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
+});
+
 test("wheel and mobile vertical touch remain native over an active canvas", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/studio");
