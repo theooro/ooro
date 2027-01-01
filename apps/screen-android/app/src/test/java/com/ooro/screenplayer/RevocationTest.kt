@@ -89,4 +89,34 @@ class RevocationTest {
         revokeThenStage(db, readEarlier, null, manifest(item("keep"), item("added"), version = 3), {}) {}
         assertEquals(listOf("keep", "added"), storedIds())
     }
+
+    private val fresh = OfflineAuthorization("screen", receivedElapsedMillis = 50, bootCount = 3, durationMillis = 800_000, serverTimeUtcMillis = 70)
+
+    /** A slow, dead or unstorable new file must not blank a screen the server still authorizes. */
+    @Test fun contentTheServerListsAgainStaysAuthorizedWhileNewContentCannotBeDownloaded() = runBlocking {
+        val before = stored(manifest(item("keep")))
+        assertEquals(true, renewAcceptedLease(db, manifest(item("keep"), item("dead"), version = 2), fresh))
+        val after = db.manifestDao().active()!!
+        assertEquals(before.copy(authorizationReceivedElapsedMillis = 50, authorizationBootCount = 3, authorizationDurationMillis = 800_000, authorizationServerTimeUtcMillis = 70), after)
+        assertEquals("the new item is not accepted yet", listOf("keep"), storedIds())
+    }
+
+    @Test fun contentTheServerDidNotListAgainIsNotRenewed() = runBlocking {
+        val before = stored(manifest(item("keep")))
+        val emergency = item("alert").copy(priority = 1000)
+        for ((why, incoming) in listOf(
+            "withdrawn" to manifest(item("other")),
+            "replaced creative" to manifest(item("keep").copy(creativeId = "new")),
+            "new file" to manifest(item("keep").copy(checksum = "ab")),
+            "later start" to manifest(item("keep").copy(startAt = end)),
+            "metered" to manifest(item("keep", remaining = 5)),
+            "emergency waiting" to manifest(item("keep"), emergency),
+            "another screen" to manifest(item("keep")).copy(screenId = "other"),
+        )) {
+            assertEquals(why, false, renewAcceptedLease(db, incoming, fresh))
+            assertEquals(why, before, db.manifestDao().active())
+        }
+        assertEquals("an older answer", false, renewAcceptedLease(db, manifest(item("keep")), fresh.copy(serverTimeUtcMillis = 6)))
+        assertEquals("lease of another pairing", false, renewAcceptedLease(db, manifest(item("keep")), fresh.copy(screenId = "other")))
+    }
 }

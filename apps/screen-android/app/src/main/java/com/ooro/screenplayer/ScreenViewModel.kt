@@ -623,7 +623,17 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 active = reduced
                 _state.value = stateAfterSync(_state.value, repairMode, reduced)
             }) {
-                required.mapNotNull { item -> assets.ensure(item)?.let { item.id } }.toSet() to
+                if (active?.let { reauthorizes(it, incoming) } == true && renewAcceptedLease(db, incoming, authorization)) {
+                    activeAuthorization = authorization
+                    trustedTimeFailureMessage = null
+                    _scheduleClock.value = trustedScheduleTime(authorization, c.screenId, SystemClock.elapsedRealtime(), currentBootCount()) ?: Instant.EPOCH
+                    _authorizationValid.value = true
+                    scheduleAuthorizationExpiry()
+                }
+                required.mapNotNull { item ->
+                    if (SystemClock.elapsedRealtime() - receivedElapsed < STAGING_BUDGET_MILLIS) assets.ensure(item)?.let { item.id }
+                    else assets.verifiedItemIds(listOf(item)).firstOrNull()
+                }.toSet() to
                     (incoming.sponsoredItem?.let { item -> runCatching { assets.ensure(item) }.getOrNull() != null } == true)
             }
             val cachedIds = cachedMainIds + if (sponsorCached) setOfNotNull(incoming.sponsoredItem?.id) else emptySet()

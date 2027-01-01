@@ -56,6 +56,39 @@ internal suspend fun <T> revokeThenStage(
     return stage()
 }
 
+/** Time spent starting downloads in one sync. The rest continue in the next, so one sync never outlasts a lease. */
+internal const val STAGING_BUDGET_MILLIS = 5 * 60_000L
+
+/**
+ * True when [incoming] lists everything still in [accepted], unchanged and unmetered: the server has just
+ * authorized that content again. Not while an emergency item is waiting, which must not be played around.
+ */
+internal fun reauthorizes(accepted: DeviceManifest, incoming: DeviceManifest): Boolean {
+    val held = accepted.items + listOfNotNull(accepted.sponsoredItem)
+    val next = (incoming.items + listOfNotNull(incoming.sponsoredItem)).associateBy { it.id }
+    if (held.isEmpty() || accepted.screenId != incoming.screenId) return false
+    if (incoming.items.any { it.priority >= 1000 && accepted.items.none { old -> old.id == it.id } }) return false
+    fun content(item: ManifestItem) = listOf(item.campaignId, item.creativeId, item.assetId, item.checksum, item.priority, item.startAt)
+    return held.all { old ->
+        val new = next[old.id]
+        new != null && content(new) == content(old) && old.deliveryQuota?.unlimited == true && new.deliveryQuota?.unlimited == true
+    }
+}
+
+/**
+ * Renews the lease of the accepted playlist from a response that lists it again, before new content is
+ * downloaded. Without this, one file that cannot be fetched blanks a connected screen when its lease ends.
+ */
+internal suspend fun renewAcceptedLease(db: OoroDatabase, incoming: DeviceManifest, authorization: OfflineAuthorization): Boolean = db.withTransaction {
+    val current = db.manifestDao().active()?.takeIf { it.authorizationScreenId == authorization.screenId } ?: return@withTransaction false
+    if ((current.authorizationServerTimeUtcMillis ?: 0) > authorization.serverTimeUtcMillis) return@withTransaction false
+    val accepted = runCatching { ManifestCodec.parse(current.json) }.getOrNull() ?: return@withTransaction false
+    if (!reauthorizes(accepted, incoming)) return@withTransaction false
+    db.manifestDao().put(current.copy(authorizationReceivedElapsedMillis = authorization.receivedElapsedMillis, authorizationBootCount = authorization.bootCount,
+        authorizationDurationMillis = authorization.durationMillis, authorizationServerTimeUtcMillis = authorization.serverTimeUtcMillis))
+    true
+}
+
 /**
  * Stores [entity] unless a playlist fetched later is already stored. The player sync and the command
  * refresh fetch independently, so the one that finishes last is not necessarily the newest.
