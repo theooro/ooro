@@ -190,10 +190,10 @@ function World(props: SceneProps) {
         if (floor.current) floor.current.visible = !transparent;
         if (transparent) scene.background = null;
         gl.setClearAlpha(transparent ? 0 : 1);
-        // Keep export readback bounded on software WebGL runners and low-memory devices.
-        // 1280px is sufficient for a concept brief and limits both the GPU target and
-        // the ImageData/PNG encoder working set.
-        gl.setPixelRatio(Math.min(1280 / Math.max(width, height), 1.5));
+        // Bound readback and PNG encoding cost on software WebGL runners and low-memory devices.
+        // A 1024px longest edge keeps concept exports legible while limiting the GPU target,
+        // ImageData copy and asynchronous encoder working set.
+        gl.setPixelRatio(Math.min(1024 / Math.max(width, height), 1.5));
         gl.setSize(width, height, false);
         const captureWidth = gl.domElement.width;
         const captureHeight = gl.domElement.height;
