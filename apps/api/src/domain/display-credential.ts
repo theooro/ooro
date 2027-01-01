@@ -1,5 +1,6 @@
 import type { Display, Prisma, PrismaClient } from '@prisma/client'
 import { ApiError, unauthorized } from '../errors.js'
+import { DEVICEOS_OPEN_STATES } from './deviceos-command.js'
 
 /** How long a renewed credential lasts. Players renew after 30 days, so one that connects at all never reaches it. */
 export const DISPLAY_TOKEN_TTL_MS = 180 * 86_400_000
@@ -20,7 +21,11 @@ export async function displayForTokenHash(prisma: PrismaClient, hash: string, no
     return display
   }
   const renewal = await prisma.displayTokenRenewal.findFirst({ where: { OR: [{ tokenHash: hash }, { replacesHash: hash }] }, include: { display: true } })
-  if (renewal?.tokenHash === hash && !renewal.promotedAt) {
+  if (renewal?.tokenHash === hash && renewal.promotedAt) {
+    // Promoted by another request between the two reads above.
+    const promoted = await current()
+    if (promoted) return promoted
+  } else if (renewal?.tokenHash === hash) {
     if (renewal.expiresAt <= now) throw expired()
     await prisma.$transaction(async tx => {
       const { count } = await tx.display.updateMany({ where: { id: renewal.displayId, deviceTokenHash: renewal.replacesHash }, data: { deviceTokenHash: hash, deviceTokenExpiresAt: renewal.expiresAt } })
@@ -48,4 +53,18 @@ export async function issueDisplayRenewal(tx: Prisma.TransactionClient, display:
   const renewal = { tokenHash, replacesHash: presentedHash, expiresAt: new Date(now.getTime() + DISPLAY_TOKEN_TTL_MS), createdAt: now, promotedAt: null }
   await tx.displayTokenRenewal.upsert({ where: { displayId: display.id }, create: { displayId: display.id, ...renewal }, update: renewal })
   return renewal.expiresAt
+}
+
+/**
+ * Everything that was given to the device this screen was paired with ends with the pairing: commands not yet carried
+ * out, and its device management. A replacement must not run them, and the old device must not go on being managed.
+ */
+export async function endPairing(tx: Prisma.TransactionClient, displayId: string, requestId: string, exceptCommandId?: string, now = new Date()) {
+  await tx.displayCommand.updateMany({ where: { displayId, id: exceptCommandId ? { not: exceptCommandId } : undefined, status: { in: ['QUEUED', 'DELIVERED', 'RECEIVED', 'PROCESSING'] } }, data: { status: 'CANCELLED', cancelledAt: now, error: 'SCREEN_UNPAIRED' } })
+  const device = await tx.managedDevice.findUnique({ where: { displayId }, select: { id: true, revokedAt: true } })
+  if (!device || device.revokedAt) return
+  await tx.managedDevice.update({ where: { id: device.id }, data: { enrollmentStatus: 'REVOKED', revokedAt: now, rowVersion: { increment: 1 } } })
+  await tx.deviceCredential.updateMany({ where: { managedDeviceId: device.id, revokedAt: null }, data: { revokedAt: now } })
+  await tx.deviceOsCommand.updateMany({ where: { managedDeviceId: device.id, status: { in: [...DEVICEOS_OPEN_STATES, 'PENDING_USER_ACTION'] } }, data: { status: 'CANCELLED', errorCode: 'SCREEN_UNPAIRED', errorMessage: 'The screen was unpaired' } })
+  await tx.deviceOsAuditEvent.create({ data: { managedDeviceId: device.id, action: 'DEVICE_REVOKED', entityType: 'ManagedDevice', entityId: device.id, after: { enrollmentStatus: 'REVOKED', reason: 'SCREEN_UNPAIRED' }, requestId } })
 }

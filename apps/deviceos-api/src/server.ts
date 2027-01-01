@@ -12,6 +12,7 @@ import { authenticateDeviceOs, hashSecret, randomSecret, requireRoles, response 
 import { adminRoles, deviceOsDeploymentRoles, deviceOsReleaseRoles, deviceOsWriteRoles } from './domain/admin-auth.js'
 import { asDeviceOsJson } from './domain/deviceos-http.js'
 import { assertSigningCertificateContinuity, decodeApkBase64, inspectApk } from './domain/apk-release.js'
+import { issueDeviceRenewal } from './domain/device-credential.js'
 import { deviceOsStorage, parseDeviceOsRange, sliceDeviceOsContent, verifyLocalDownloadSignature } from './domain/deviceos-storage.js'
 import { campaignHealthGate, createDeviceOsCampaign, deploymentTargetingModes, isWithinMaintenanceWindow, pauseDeviceOsCampaign, resumeDeviceOsCampaign } from './domain/deviceos-deployment.js'
 import { isHealthyInstallationReportValid, retryDelayMs, validateDeviceOsEventTransition } from './domain/deviceos.js'
@@ -165,16 +166,15 @@ app.post('/api/deviceos/rotate-credential', async (request, reply) => {
   const device = await authenticateDeviceOs(request)
   const input = bodyOf(request, z.object({ requestId: deviceRequestId }))
   const token = randomSecret()
-  const credentialId = randomUUID()
   const now = new Date()
-  await prisma.$transaction(async (tx) => {
+  const { credentialId, expiresAt } = await prisma.$transaction(async (tx) => {
     const isNewRequest = await consumeDeviceRequest(tx, device.id, input.requestId, '/api/deviceos/rotate-credential')
     if (!isNewRequest) throw new ApiError('DEVICE_REQUEST_REPLAYED', 'Credential rotation request was already processed', 409)
-    await tx.deviceCredential.updateMany({ where: { managedDeviceId: device.id, revokedAt: null }, data: { revokedAt: now } })
-    await tx.deviceCredential.create({ data: { managedDeviceId: device.id, credentialId, tokenHash: hashSecret(token) } })
-    await tx.deviceOsAuditEvent.create({ data: { managedDeviceId: device.id, action: 'DEVICE_CREDENTIAL_ROTATED', entityType: 'DeviceCredential', entityId: credentialId, after: { credentialId, initiatedBy: 'DEVICE' } as any, requestId: request.id } })
+    const issued = await issueDeviceRenewal(tx, device.id, hashSecret(request.headers.authorization!.replace(/^Bearer\s+/i, '')), hashSecret(token), now)
+    await tx.deviceOsAuditEvent.create({ data: { managedDeviceId: device.id, action: 'DEVICE_CREDENTIAL_ROTATED', entityType: 'DeviceCredential', entityId: issued.credentialId, after: { credentialId: issued.credentialId, initiatedBy: 'DEVICE', expiresAt: issued.expiresAt } as any, requestId: request.id } })
+    return issued
   })
-  return ok(request, { managedDeviceId: device.id, credentialId, deviceToken: token, rotatedAt: now }, reply)
+  return ok(request, { managedDeviceId: device.id, displayId: device.displayId, credentialId, deviceToken: token, rotatedAt: now, expiresAt }, reply.header('cache-control', 'no-store'))
 })
 
 app.get('/api/deviceos/storage', async (request, reply) => {

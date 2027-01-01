@@ -161,3 +161,18 @@ test('a command closed before the screen was allowed to start it stays closed', 
   assert.equal((await unpair.ack('SUCCEEDED')).statusCode, 409, 'a superseded unpair must not end the new pairing')
   assert.ok((await prisma.display.findUniqueOrThrow({ where: { id: unpair.display.id } })).deviceTokenHash)
 })
+
+test('unpairing leaves no command for the next device and ends device management at once', { skip: !enabled }, async () => {
+  const f = await fixture('UNPAIR', null)
+  const reboot = await prisma.displayCommand.create({ data: { displayId: f.display.id, commandType: 'REBOOT_DEVICE' } })
+  const enrolled = await app.inject({ method: 'POST', url: '/api/deviceos/enroll', headers: f.headers, payload: {} })
+  assert.equal(enrolled.statusCode, 200, enrolled.body)
+  const management = { authorization: `Bearer ${enrolled.json().data.deviceToken}` }
+  assert.equal((await app.inject({ url: '/api/deviceos/commands', headers: management })).statusCode, 200)
+  await f.poll(); await f.ack('PROCESSING')
+  assert.equal((await f.ack('SUCCEEDED')).statusCode, 200)
+  assert.equal((await f.row()).status, 'ACKNOWLEDGED')
+  assert.equal((await prisma.displayCommand.findUniqueOrThrow({ where: { id: reboot.id } })).status, 'CANCELLED')
+  assert.equal((await app.inject({ url: '/api/deviceos/commands', headers: management })).statusCode, 401)
+  assert.equal((await prisma.managedDevice.findUniqueOrThrow({ where: { displayId: f.display.id } })).enrollmentStatus, 'REVOKED')
+})

@@ -1,3 +1,4 @@
+import { deviceForTokenHash } from './domain/device-credential.js'
 import type { Prisma } from "@prisma/client"
 import type { FastifyRequest } from 'fastify'
 import { jwtVerify, SignJWT } from 'jose'
@@ -98,18 +99,7 @@ export async function authenticateDisplay(request: FastifyRequest) {
 export async function authenticateDeviceOs(request: FastifyRequest) {
   const token = request.headers.authorization?.replace(/^Bearer\s+/i, '')
   if (!token) throw unauthorized('DeviceOS authentication required')
-  const credential = await prisma.deviceCredential.findFirst({
-    where: {
-      tokenHash: hashSecret(token),
-      revokedAt: null,
-      OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      managedDevice: { revokedAt: null, enrollmentStatus: { not: 'REVOKED' } },
-    },
-    include: { managedDevice: { include: { display: true } } },
-  })
-  if (!credential) throw unauthorized('Invalid, expired, or revoked DeviceOS credentials')
-  await prisma.deviceCredential.update({ where: { id: credential.id }, data: { lastUsedAt: new Date() } })
-  return credential.managedDevice
+  return deviceForTokenHash(prisma, hashSecret(token))
 }
 
 export const response = (request: FastifyRequest, data: unknown) => ({ data, error: null, requestId: request.id })

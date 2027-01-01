@@ -45,7 +45,7 @@ import { receiptPdf } from './domain/receipt.js'
 import { boundedLocationLimit, shouldRecordDisplayLocation, validDisplayLocation } from './domain/display-location.js'
 import { getDisplayConnectivity, isVerifiedCurrentPlayback } from './domain/display-health.js'
 import { pairingStateAfterAdminRecoveryRequest, pairingStateAfterAuthenticatedHeartbeat } from './domain/display-pairing-state.js'
-import { issueDisplayRenewal } from './domain/display-credential.js'
+import { issueDisplayRenewal, endPairing } from './domain/display-credential.js'
 import { accrueDuty, accrueRide } from './domain/compensation.js'
 import { proofKey } from './domain/proof-retention.js'
 import { sealPayoutValue, validPayoutValue } from './domain/payout-data.js'
@@ -57,6 +57,7 @@ import { completeMfaChallenge, mfaFreshMillis, resetAdminMfa, startMfaChallenge,
 import { canAdmin, adminRoles, isAdminRole, requiresMfa, deviceOsDeploymentRoles, deviceOsReleaseRoles, deviceOsWriteRoles } from './domain/admin-auth.js'
 import { asDeviceOsJson } from './domain/deviceos-http.js'
 import { assertApprovedScreenPlayerRelease, assertHttpsDownloadUrl, assertSigningCertificateContinuity, decodeApkBase64, inspectApk, inspectSigningLineage } from './domain/apk-release.js'
+import { issueDeviceRenewal } from './domain/device-credential.js'
 import { deviceOsStorage, parseDeviceOsRange, sliceDeviceOsContent, verifyLocalDownloadSignature } from './domain/deviceos-storage.js'
 import { campaignHealthGate, createDeviceOsCampaign, deploymentTargetingModes, isWithinMaintenanceWindow, pauseDeviceOsCampaign, resumeDeviceOsCampaign } from './domain/deviceos-deployment.js'
 import { hasDeviceOwnerInstallCapability, installerCapabilityFingerprint, isHealthyInstallationReportValid, isManagedDeviceReleaseCompatible, isInstallerCapabilityVerified, mergeReportedDeviceCapabilities, retryDelayMs, validateDeviceOsEventTransition } from './domain/deviceos.js'
@@ -1151,6 +1152,7 @@ app.post('/api/device/pair', async (request, reply) => {
       if (!safelyReleased && !adminRemovalPending) throw new ApiError('DEVICE_ALREADY_PAIRED', 'This device is already registered to another screen', 409)
       await tx.display.update({ where: { id: owner.id }, data: { deviceId: 'deleted:' + owner.id + ':' + randomUUID(), deviceTokenHash: null, state: 'DELETED', pairingStatus: 'UNPAIRED', pairedAt: null } })
       await tx.displayCommand.updateMany({ where: { displayId: owner.id, commandType: 'UNPAIR', status: { in: DISPLAY_COMMAND_OPEN_STATES } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_SCREEN_RECOVERY' } })
+      await endPairing(tx, owner.id, request.id)
       await tx.auditLog.create({ data: { actorRole: 'SCREEN_PLAYER', action: safelyReleased ? 'SCREEN_DEVICE_ID_RECLAIMED_FROM_DELETED_RECORD' : 'SCREEN_DEVICE_ID_RECLAIMED_AFTER_ADMIN_REMOVAL', entityType: 'Display', entityId: owner.id, before: { state: owner.state, pairingStatus: owner.pairingStatus, hadDeviceCredential: owner.deviceTokenHash !== null }, after: { state: 'DELETED', pairingStatus: 'UNPAIRED', credentialRevoked: owner.deviceTokenHash !== null, reassignedToDisplayId: displayId }, requestId: request.id } })
     }
     if (legacy) { const consumed = await tx.displayPairingCode.updateMany({ where: { id: legacy.id, consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, data: { consumedAt: new Date() } }); if (consumed.count !== 1) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or revoked', 400) }
@@ -1285,9 +1287,9 @@ app.post('/api/deviceos/commands/:commandId/ack', async (request, reply) => {
   if (!command) throw notFound('DeviceOS command not found')
   // A repeated or stale acknowledgement answers with the current command: refusing it would leave
   // the agent retrying it ahead of every later command.
-  if (!deviceOsAckApplies(command, input.status)) return ok(request, asDeviceOsJson(command), reply)
   // PROCESSING asks to start the command, again if the first answer was lost. An expired one may not.
   if (input.status === 'PROCESSING' && DEVICEOS_OPEN_STATES.includes(command.status) && isCommandExpired(command.expiresAt)) throw new ApiError('COMMAND_EXPIRED', 'Command expired before it was started', 409)
+  if (!deviceOsAckApplies(command, input.status)) return ok(request, asDeviceOsJson(command), reply)
   const updated = await prisma.$transaction(async (tx) => {
     const [row] = await tx.deviceOsCommand.updateManyAndReturn({ where: { id: command.id, status: command.status, ...(input.status === 'PROCESSING' ? { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] } : {}) }, data: { status: input.status, acknowledgedAt: new Date(), failedAt: input.status === 'FAILED' ? new Date() : null, errorCode: input.errorCode ?? null, errorMessage: input.errorMessage ?? null, payload: input.metadata ? { ...(command.payload as Record<string, unknown> | null ?? {}), result: input.metadata } as any : undefined } })
     if (!row) throw new ApiError('COMMAND_STATE_CONFLICT', 'Command changed while it was being acknowledged; retry', 409)
@@ -1346,16 +1348,15 @@ app.post('/api/deviceos/rotate-credential', async (request, reply) => {
   const device = await authenticateDeviceOs(request)
   const input = bodyOf(request, z.object({ requestId: deviceRequestId }))
   const token = randomSecret()
-  const credentialId = randomUUID()
   const now = new Date()
-  await prisma.$transaction(async (tx) => {
+  const { credentialId, expiresAt } = await prisma.$transaction(async (tx) => {
     const isNewRequest = await consumeDeviceRequest(tx, device.id, input.requestId, '/api/deviceos/rotate-credential')
     if (!isNewRequest) throw new ApiError('DEVICE_REQUEST_REPLAYED', 'Credential rotation request was already processed', 409)
-    await tx.deviceCredential.updateMany({ where: { managedDeviceId: device.id, revokedAt: null }, data: { revokedAt: now } })
-    await tx.deviceCredential.create({ data: { managedDeviceId: device.id, credentialId, tokenHash: hashSecret(token) } })
-    await tx.deviceOsAuditEvent.create({ data: { managedDeviceId: device.id, action: 'DEVICE_CREDENTIAL_ROTATED', entityType: 'DeviceCredential', entityId: credentialId, after: { credentialId, initiatedBy: 'DEVICE' } as any, requestId: request.id } })
+    const issued = await issueDeviceRenewal(tx, device.id, hashSecret(request.headers.authorization!.replace(/^Bearer\s+/i, '')), hashSecret(token), now)
+    await tx.deviceOsAuditEvent.create({ data: { managedDeviceId: device.id, action: 'DEVICE_CREDENTIAL_ROTATED', entityType: 'DeviceCredential', entityId: issued.credentialId, after: { credentialId: issued.credentialId, initiatedBy: 'DEVICE', expiresAt: issued.expiresAt } as any, requestId: request.id } })
+    return issued
   })
-  return ok(request, { managedDeviceId: device.id, credentialId, deviceToken: token, rotatedAt: now }, reply)
+  return ok(request, { managedDeviceId: device.id, displayId: device.displayId, credentialId, deviceToken: token, rotatedAt: now, expiresAt }, reply.header('cache-control', 'no-store'))
 })
 
 app.get('/api/deviceos/storage', async (request, reply) => {
@@ -1845,13 +1846,14 @@ app.post('/api/device/commands/:commandId/ack', async (request, reply) => {
     if (command.commandType === 'UNPAIR' && input.status === 'SUCCEEDED') {
       const deleteAfterUnpair = Boolean(command.payload && typeof command.payload === 'object' && 'deleteAfterUnpair' in command.payload && command.payload.deleteAfterUnpair === true)
       await tx.display.update({ where: { id: display.id }, data: { deviceTokenHash: null, state: deleteAfterUnpair ? 'DELETED' : 'UNPAIRED', pairingStatus: 'UNPAIRED', pairedAt: null } })
+      await endPairing(tx, display.id, request.id, commandId)
       await tx.auditLog.create({ data: { actorId: null, actorRole: 'DEVICE', action: deleteAfterUnpair ? 'DISPLAY_DELETED_AFTER_UNPAIR' : 'DISPLAY_UNPAIRED', entityType: 'Display', entityId: display.id, after: { commandId }, requestId: request.id } })
     }
     return acknowledged
   })
   return ok(request, updated, reply)
 })
-app.post('/api/device/unpair', async (request, reply) => { const display = await authenticateDisplay(request); await prisma.display.update({ where: { id: display.id }, data: { deviceTokenHash: null, state: 'UNPAIRED', pairingStatus: 'UNPAIRED', pairedAt: null } }); return ok(request, { unpaired: true }, reply) })
+app.post('/api/device/unpair', async (request, reply) => { const display = await authenticateDisplay(request); await prisma.$transaction(async tx => { await tx.display.update({ where: { id: display.id }, data: { deviceTokenHash: null, state: 'UNPAIRED', pairingStatus: 'UNPAIRED', pairedAt: null } }); await endPairing(tx, display.id, request.id) }); return ok(request, { unpaired: true }, reply) })
 
 const eventSchema = z.object({ eventId: z.string().min(4).max(160), provider: z.enum(MOBILITY_PROVIDERS), eventType: z.enum(MOBILITY_EVENT_TYPES), timestamp: z.coerce.date().optional(), occurredAt: z.coerce.date().optional(), confidence: z.number().min(0).max(1).default(1), source: z.string().max(80).optional(), sourcePackage: z.string().max(200).optional(), parserVersion: z.number().int().positive().optional(), dutySessionId: z.string().uuid().optional(), assignmentEpoch: z.string().uuid().optional() })
 function processMobilityEvent(driver: any, event: z.infer<typeof eventSchema>, requestId: string, phoneNow: unknown) {
@@ -2215,6 +2217,7 @@ app.patch('/api/admin/displays/:displayId/assignment', async (request, reply) =>
     await tx.displayPairingCode.updateMany({ where: { displayId, consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } })
     if (input.vehicleId !== display.vehicleId) await revokeDriverAccess(tx, { displayId }, auth, request.id)
     const updated = await tx.display.update({ where: { id: displayId }, data: { vehicleId: input.vehicleId, deviceTokenHash: null, state: 'UNPAIRED', pairingStatus: 'UNPAIRED', pairedAt: null } })
+    await endPairing(tx, displayId, request.id)
     await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: input.vehicleId ? 'DISPLAY_ASSIGNED' : 'DISPLAY_UNASSIGNED', entityType: 'Display', entityId: displayId, before: { vehicleId: display.vehicleId, state: display.state }, after: { vehicleId: input.vehicleId, state: updated.state }, requestId: request.id } })
     return updated
   })
@@ -2244,6 +2247,7 @@ app.delete('/api/admin/displays/:displayId', async (request, reply) => {
       await tx.display.update({ where: { id: displayId }, data: { state: 'DISABLED', pairingStatus: 'REMOVAL_PENDING', pairedAt: null } })
     } else {
       await tx.display.update({ where: { id: displayId }, data: { state: 'DELETED', deviceTokenHash: null, pairingStatus: 'UNPAIRED', pairedAt: null } })
+      await endPairing(tx, displayId, request.id)
     }
     await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DISPLAY_DELETE_REQUESTED', entityType: 'Display', entityId: displayId, before: { state: display.state }, after: { state: paired ? 'DISABLED_PENDING_UNPAIR' : 'DELETED', commandId, activeCampaignsRemoved: assignments.length }, requestId: request.id } })
     return { state: paired ? 'DISABLED_PENDING_UNPAIR' : 'DELETED', commandId, pendingUnpair: paired }
