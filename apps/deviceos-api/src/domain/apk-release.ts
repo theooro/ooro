@@ -1,13 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { config } from '../config.js'
 import { ApiError } from '../errors.js'
-
-const execFileAsync = promisify(execFile)
+import { runAndroidTool } from './android-tools.js'
 
 export type ApkMetadata = {
   packageName: string
@@ -60,10 +57,10 @@ export async function inspectApk(content: Buffer): Promise<ApkMetadata> {
   const file = path.join(tempDir, `${randomUUID()}.apk`)
   await writeFile(file, content, { flag: 'wx', mode: 0o600 })
   try {
-    const [{ stdout: badging }, { stdout: certs }] = await Promise.all([
-      execFileAsync(config.deviceOsAapt2Path, ['dump', 'badging', file], { maxBuffer: 2 * 1024 * 1024 }),
-      execFileAsync(config.deviceOsApksignerPath, ['verify', '--print-certs', file], { maxBuffer: 2 * 1024 * 1024 }),
-    ]).catch(() => { throw new ApiError('APK_METADATA_UNAVAILABLE', 'APK metadata or signing certificate could not be verified', 422) })
+    const [badging, certs] = await Promise.all([
+      runAndroidTool(config.deviceOsAapt2Path, ['dump', 'badging', file]),
+      runAndroidTool(config.deviceOsApksignerPath, ['verify', '--print-certs', file]),
+    ]).catch(error => { throw error instanceof ApiError ? error : new ApiError('APK_METADATA_UNAVAILABLE', 'APK metadata or signing certificate could not be verified', 422) })
     const packageName = outputValue(badging, /package: name='([^']+)'/, 'package name')
     const versionCode = BigInt(outputValue(badging, /versionCode='(\d+)'/, 'version code'))
     const versionName = outputValue(badging, /versionName='([^']*)'/, 'version name')
