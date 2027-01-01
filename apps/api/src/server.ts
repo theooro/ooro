@@ -50,7 +50,7 @@ import { accrueDuty, accrueRide } from './domain/compensation.js'
 import { proofKey } from './domain/proof-retention.js'
 import { sealPayoutValue, validPayoutValue } from './domain/payout-data.js'
 import { cutoffBefore, maxPlaybackAgeDays, playbackRefusal } from './domain/playback-authorization.js'
-import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand, DISPLAY_COMMAND_OPEN_STATES, isLateCommandProgress, auditsCommandOutcome, commandResult, displaySupportsCommand, knownCommandTypes, operatorCommandTypes } from './domain/display-command.js'
+import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand, DISPLAY_COMMAND_OPEN_STATES, isLateCommandProgress, outcomeAfterClose, auditsCommandOutcome, commandResult, displaySupportsCommand, knownCommandTypes, operatorCommandTypes } from './domain/display-command.js'
 import { DEVICEOS_COMMAND_TTL_MS, DEVICEOS_OPEN_STATES, deviceOsAckApplies } from './domain/deviceos-command.js'
 import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay, proofPlaybackCompleted, proofDurationFitsElapsed } from './domain/proof-policy.js'
 import { completeMfaChallenge, mfaFreshMillis, resetAdminMfa, startMfaChallenge, stepUpMfa, unlockEnrollment } from './domain/admin-mfa.js'
@@ -1286,10 +1286,10 @@ app.post('/api/deviceos/commands/:commandId/ack', async (request, reply) => {
   // A repeated or stale acknowledgement answers with the current command: refusing it would leave
   // the agent retrying it ahead of every later command.
   if (!deviceOsAckApplies(command, input.status)) return ok(request, asDeviceOsJson(command), reply)
-  // PROCESSING asks to start the command, which an expired one may not.
-  if (input.status === 'PROCESSING' && isCommandExpired(command.expiresAt)) throw new ApiError('COMMAND_EXPIRED', 'Command expired before it was started', 409)
+  // PROCESSING asks to start the command, again if the first answer was lost. An expired one may not.
+  if (input.status === 'PROCESSING' && DEVICEOS_OPEN_STATES.includes(command.status) && isCommandExpired(command.expiresAt)) throw new ApiError('COMMAND_EXPIRED', 'Command expired before it was started', 409)
   const updated = await prisma.$transaction(async (tx) => {
-    const [row] = await tx.deviceOsCommand.updateManyAndReturn({ where: { id: command.id, status: command.status }, data: { status: input.status, acknowledgedAt: new Date(), failedAt: input.status === 'FAILED' ? new Date() : null, errorCode: input.errorCode ?? null, errorMessage: input.errorMessage ?? null, payload: input.metadata ? { ...(command.payload as Record<string, unknown> | null ?? {}), result: input.metadata } as any : undefined } })
+    const [row] = await tx.deviceOsCommand.updateManyAndReturn({ where: { id: command.id, status: command.status, ...(input.status === 'PROCESSING' ? { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] } : {}) }, data: { status: input.status, acknowledgedAt: new Date(), failedAt: input.status === 'FAILED' ? new Date() : null, errorCode: input.errorCode ?? null, errorMessage: input.errorMessage ?? null, payload: input.metadata ? { ...(command.payload as Record<string, unknown> | null ?? {}), result: input.metadata } as any : undefined } })
     if (!row) throw new ApiError('COMMAND_STATE_CONFLICT', 'Command changed while it was being acknowledged; retry', 409)
     await tx.deviceOsAuditEvent.create({ data: { managedDeviceId: device.id, action: 'DEVICE_COMMAND_ACKNOWLEDGED', entityType: 'DeviceOsCommand', entityId: command.id, after: { commandType: command.commandType, packageName: command.packageName, status: input.status } as any, requestId: request.id } })
     return row
@@ -1826,19 +1826,21 @@ app.post('/api/device/commands/:commandId/ack', async (request, reply) => {
   const command = await prisma.displayCommand.findFirst({ where: { id: commandId, displayId: display.id } })
   if (!command || !commandBelongsToDevice(command.displayId, display.id)) throw notFound('Command not found')
   const nextStatus = commandStatusFromDeviceAck(input.status)
-  if (isCommandExpired(command.expiresAt, new Date()) && command.status !== 'ACKNOWLEDGED' && command.status !== 'FAILED') throw new ApiError('COMMAND_EXPIRED', 'Command expired before acknowledgement', 409)
-  if (['CANCELLED', 'EXPIRED'].includes(command.status) && command.status !== nextStatus) throw new ApiError('COMMAND_CLOSED', 'Command is closed', 409)
+  const late = outcomeAfterClose(command, nextStatus)
+  if (!late && isCommandExpired(command.expiresAt, new Date()) && command.status !== 'ACKNOWLEDGED' && command.status !== 'FAILED') throw new ApiError('COMMAND_EXPIRED', 'Command expired before acknowledgement', 409)
+  const closed = ['CANCELLED', 'EXPIRED'].includes(command.status)
+  if (closed && !late) throw new ApiError('COMMAND_CLOSED', 'Command is closed', 409)
   if (isLateCommandProgress(command.status, nextStatus)) return ok(request, command, reply)
-  assertCommandCanBeAcknowledged(command.status, nextStatus)
+  if (!closed) assertCommandCanBeAcknowledged(command.status, nextStatus)
 
   if (command.status === nextStatus && ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus)) return ok(request, command, reply)
   const updated = await prisma.$transaction(async (tx) => {
     const [acknowledged] = await tx.displayCommand.updateManyAndReturn({ where: { id: commandId, displayId: display.id, status: command.status,
-      OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, data: ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus) ? { status: nextStatus, acknowledgedAt: new Date(), failedAt: nextStatus === 'FAILED' ? new Date() : undefined, error: safeCommandError(input.errorMessage), errorCode: nextStatus === 'FAILED' ? input.errorCode ?? (input.status === 'UNSUPPORTED' ? 'UNSUPPORTED_COMMAND' : undefined) : undefined, result: nextStatus === 'ACKNOWLEDGED' ? commandResult(command.commandType, input.result) as Prisma.InputJsonObject | undefined : undefined } : { status: nextStatus, ...(nextStatus === 'PROCESSING' ? { startedAt: new Date() } : {}) } })
+      ...(late ? {} : { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }) }, data: ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus) ? { status: nextStatus, acknowledgedAt: new Date(), failedAt: nextStatus === 'FAILED' ? new Date() : null, error: safeCommandError(input.errorMessage) ?? null, errorCode: nextStatus === 'FAILED' ? input.errorCode ?? (input.status === 'UNSUPPORTED' ? 'UNSUPPORTED_COMMAND' : undefined) : undefined, result: nextStatus === 'ACKNOWLEDGED' ? commandResult(command.commandType, input.result) as Prisma.InputJsonObject | undefined : undefined } : { status: nextStatus, ...(nextStatus === 'PROCESSING' ? { startedAt: new Date() } : {}) } })
     if (!acknowledged) throw new ApiError('COMMAND_STATE_CONFLICT', 'Command changed before acknowledgement', 409)
     if (auditsCommandOutcome(command.commandType) && ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus)) {
       const action = ['TEMPORARY_DIM', 'WINDOW_SCHEDULE'].includes(command.commandType) ? 'BRIGHTNESS' : 'DISPLAY_COMMAND'
-      await tx.auditLog.create({ data: { actorId: null, actorRole: 'DEVICE', action: `${action}_${nextStatus}`, entityType: 'Display', entityId: display.id, after: { commandId, commandType: command.commandType, ...(acknowledged.errorCode ? { errorCode: acknowledged.errorCode } : {}) }, requestId: request.id } })
+      await tx.auditLog.create({ data: { actorId: null, actorRole: 'DEVICE', action: `${action}_${nextStatus}`, entityType: 'Display', entityId: display.id, after: { commandId, commandType: command.commandType, ...(closed ? { closedAs: command.status } : {}), ...(acknowledged.errorCode ? { errorCode: acknowledged.errorCode } : {}) }, requestId: request.id } })
     }
     if (command.commandType === 'UNPAIR' && input.status === 'SUCCEEDED') {
       const deleteAfterUnpair = Boolean(command.payload && typeof command.payload === 'object' && 'deleteAfterUnpair' in command.payload && command.payload.deleteAfterUnpair === true)

@@ -65,6 +65,14 @@ export function isLateCommandProgress(current: string, next: DisplayCommandState
   return ['ACKNOWLEDGED', 'FAILED'].includes(current) || openOrder(current) >= openOrder(next)
 }
 
+/**
+ * A screen that was allowed to start a command before it was cancelled or timed out may already have carried it out.
+ * Its outcome is then recorded as it happened. Asking to start is still refused, and a closed unpair stays closed.
+ */
+export function outcomeAfterClose(command: { commandType: string; startedAt: Date | null }, next: DisplayCommandState): boolean {
+  return command.startedAt !== null && command.commandType !== 'UNPAIR' && ['ACKNOWLEDGED', 'FAILED'].includes(next)
+}
+
 export function commandExpiresAt(now = new Date()): Date {
   return new Date(now.getTime() + DISPLAY_COMMAND_TTL_MS)
 }

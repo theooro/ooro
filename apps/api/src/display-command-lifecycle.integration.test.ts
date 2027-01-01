@@ -130,3 +130,34 @@ test('the outcome is recorded truthfully: reason, bounded result and audit', { s
   }
 })
 test.after(async () => { await app.close(); await prisma.$disconnect() })
+
+test('a command closed after the screen was allowed to start it still records what happened', { skip: !enabled }, async () => {
+  for (const [close, outcome, recorded] of [['CANCELLED', 'SUCCEEDED', 'ACKNOWLEDGED'], ['EXPIRED', 'FAILED', 'FAILED']] as const) {
+    const f = await fixture('PAUSE_PLAYBACK')
+    await f.poll(); await f.ack('PROCESSING')
+    const past = new Date(Date.now() - 1000)
+    await prisma.displayCommand.update({ where: { id: f.command.id }, data: close === 'EXPIRED' ? { expiresAt: past, status: close } : { status: close } })
+    assert.equal((await f.ack('PROCESSING')).statusCode, 409, 'it may not be started now')
+    assert.equal((await f.ack('RECEIVED')).statusCode, 409)
+    assert.equal((await f.ack(outcome)).statusCode, 200)
+    assert.equal((await f.row()).status, recorded)
+    assert.equal((await f.ack(outcome)).statusCode, 200, 'a repeated report is answered')
+    const audit = await prisma.auditLog.findMany({ where: { entityId: f.display.id, action: `DISPLAY_COMMAND_${recorded}` } })
+    assert.deepEqual(audit.map(entry => (entry.after as { closedAs?: string }).closedAs), [close])
+  }
+})
+
+test('a command closed before the screen was allowed to start it stays closed', { skip: !enabled }, async () => {
+  for (const status of ['CANCELLED', 'EXPIRED']) {
+    const f = await fixture('PAUSE_PLAYBACK')
+    await f.poll(); await f.ack('RECEIVED')
+    await prisma.displayCommand.update({ where: { id: f.command.id }, data: { status } })
+    assert.equal((await f.ack('SUCCEEDED')).json().error.code, 'COMMAND_CLOSED')
+    assert.equal((await f.row()).status, status)
+  }
+  const unpair = await fixture('UNPAIR', null)
+  await unpair.poll(); await unpair.ack('PROCESSING')
+  await prisma.displayCommand.update({ where: { id: unpair.command.id }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_SCREEN_REPAIR' } })
+  assert.equal((await unpair.ack('SUCCEEDED')).statusCode, 409, 'a superseded unpair must not end the new pairing')
+  assert.ok((await prisma.display.findUniqueOrThrow({ where: { id: unpair.display.id } })).deviceTokenHash)
+})
