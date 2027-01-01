@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
 import { studioModelFixture } from "./fixtures/studio-model";
 
@@ -66,6 +67,7 @@ test("unsupported WebGL and reduced-motion policy preserve the complete planner"
 
 test("3D switches vehicles, inspects cabin, maps artwork and exports transparent PNG", async ({ page }) => {
   test.setTimeout(90000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1440, height: 1000 });
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -74,7 +76,7 @@ test("3D switches vehicles, inspects cabin, maps artwork and exports transparent
   await page.getByRole("button", { name: "Open interactive 3D" }).click();
   await expect(page.locator(".studio-viewport")).toHaveAttribute("data-state", "ready", { timeout: 30000 });
   await expect(page.locator(".studio-viewport canvas")).toBeVisible();
-  await page.screenshot({ path: "tmp/studio-checks/auto-3d.png", fullPage: true });
+  await page.locator(".studio-viewport").screenshot({ path: "tmp/studio-checks/auto-3d.png" });
   await page.getByRole("button", { name: "Passenger screen", exact: true }).click();
   await expect(page.getByLabel("Ad surface", { exact: true })).toHaveValue("screen");
   await page.waitForTimeout(1000);
@@ -84,21 +86,64 @@ test("3D switches vehicles, inspects cabin, maps artwork and exports transparent
   await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-filename")).toHaveText("brand.png");
   await page.getByLabel("Rotation", { exact: true }).fill("30");
   await page.getByRole("button", { name: "City cab", exact: true }).click();
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-model-state", "ready", { timeout: 30000 });
   await page.getByLabel("Lighting", { exact: true }).selectOption("day");
   await page.waitForTimeout(1000);
-  await page.screenshot({ path: "tmp/studio-checks/cab-3d.png", fullPage: true });
+  await page.locator(".studio-viewport").screenshot({ path: "tmp/studio-checks/cab-3d.png" });
   await page.getByLabel("Transparent PNG").check();
   const downloaded = page.waitForEvent("download");
   await page.getByRole("button", { name: "Save PNG", exact: true }).click();
   const file = await downloaded;
+  await expect(page.getByRole("status").filter({ hasText: "PNG export ready." })).toBeVisible();
   expect(file.suggestedFilename()).toBe("ooro-cab-concept.png");
-  await file.saveAs("tmp/studio-checks/cab-transparent.png");
+  const exportedPath = "tmp/studio-checks/cab-transparent.png";
+  await file.saveAs(exportedPath);
+  const exportedPng = await readFile(exportedPath);
+  expect(exportedPng.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  expect(exportedPng.readUInt32BE(16)).toBeGreaterThan(0);
+  expect(exportedPng.readUInt32BE(20)).toBeGreaterThan(0);
   await page.getByRole("button", { name: "Exit 3D" }).click();
   await expect(page.locator(".studio-viewport canvas")).toHaveCount(0);
   await expect(page.locator(".studio-viewport .studio-poster img")).toBeVisible();
   await expect(page.getByRole("button", { name: "Open interactive 3D" })).toBeVisible();
   await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-filename")).toHaveText("brand.png");
   expect(errors).toEqual([]);
+});
+
+test("PNG export recovers after an encoder failure without losing the vehicle selection", async ({ page }) => {
+  test.setTimeout(90000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/studio");
+  await page.getByRole("button", { name: "Open interactive 3D" }).click();
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-state", "ready", { timeout: 30000 });
+  await page.getByRole("button", { name: "City cab", exact: true }).click();
+  await expect(page.locator(".studio-viewport")).toHaveAttribute("data-model-state", "ready", { timeout: 30000 });
+  await page.getByLabel("Transparent PNG").check();
+  await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
+  await page.evaluate(() => {
+    const nativeToBlob = HTMLCanvasElement.prototype.toBlob;
+    let failOnce = true;
+    HTMLCanvasElement.prototype.toBlob = function(callback, type, quality) {
+      if (failOnce) {
+        failOnce = false;
+        queueMicrotask(() => callback.call(this, null));
+        return;
+      }
+      nativeToBlob.call(this, callback, type, quality);
+    };
+  });
+
+  await page.getByRole("button", { name: "Save PNG", exact: true }).click();
+  await expect(page.locator(".studio-error")).toContainText("Snapshot failed. Your selections are preserved");
+  await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "City cab", exact: true })).toHaveAttribute("aria-pressed", "true");
+
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save PNG", exact: true }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("ooro-cab-concept.png");
+  await expect(page.getByRole("status").filter({ hasText: "PNG export ready." })).toBeVisible();
 });
 
 test("wheel and mobile vertical touch remain native over an active canvas", async ({ page }) => {

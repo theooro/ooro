@@ -3,7 +3,7 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { Box3, Spherical, Vector3, type Mesh, type Object3D } from "three";
+import { Box3, RGBAFormat, SRGBColorSpace, Spherical, UnsignedByteType, Vector3, WebGLRenderTarget, type Mesh, type Object3D } from "three";
 import gsap from "gsap";
 import { VehicleModel } from "./vehicle-models";
 import { ProductionVehicle } from "./production-vehicle";
@@ -15,6 +15,15 @@ import { useArtworkTexture } from "./use-artwork-texture";
 import type { Finish, Lighting, Placement, Placements, VehicleKind, View } from "./studio-config";
 
 export type Capture = (transparent: boolean) => Promise<Blob>;
+function withCaptureDeadline<T>(promise: Promise<T>, message: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timeout = window.setTimeout(() => reject(new Error(message)), 15_000);
+    promise.then(
+      value => { window.clearTimeout(timeout); resolve(value); },
+      error => { window.clearTimeout(timeout); reject(error); },
+    );
+  });
+}
 export interface SceneProps {
   vehicle: VehicleKind; color: string; finish: Finish; zones: Placements; lighting: Lighting;
   view: View; active: boolean; playing: boolean; reduced: boolean;
@@ -173,20 +182,60 @@ function World(props: SceneProps) {
       const previousAlpha = gl.getClearAlpha();
       const previousFloor = floor.current?.visible ?? true;
       const previousBackground = scene.background;
+      const previousTarget = gl.getRenderTarget();
+      let target: WebGLRenderTarget | undefined;
+      let readback: Promise<unknown> | undefined;
+      let readbackFinished = true;
       try {
         if (floor.current) floor.current.visible = !transparent;
         if (transparent) scene.background = null;
         gl.setClearAlpha(transparent ? 0 : 1);
-        gl.setPixelRatio(Math.min(2048 / Math.max(width, height), 3));
-        gl.setSize(width, height, false); gl.render(scene, camera);
-        return await new Promise<Blob>((resolve, reject) => {
-          const timeout = window.setTimeout(() => reject(new Error("Snapshot capture timed out.")), 15_000);
-          gl.domElement.toBlob(blob => {
-            window.clearTimeout(timeout);
-            if (blob) resolve(blob); else reject(new Error("Snapshot could not be captured."));
+        // Keep export readback bounded on software WebGL runners and low-memory devices.
+        // 1280px is sufficient for a concept brief and limits both the GPU target and
+        // the ImageData/PNG encoder working set.
+        gl.setPixelRatio(Math.min(1280 / Math.max(width, height), 1.5));
+        gl.setSize(width, height, false);
+        const captureWidth = gl.domElement.width;
+        const captureHeight = gl.domElement.height;
+        target = new WebGLRenderTarget(captureWidth, captureHeight, { format: RGBAFormat, type: UnsignedByteType });
+        target.texture.colorSpace = SRGBColorSpace;
+        gl.setRenderTarget(target);
+        gl.render(scene, camera);
+        const pixels = new Uint8Array(captureWidth * captureHeight * 4);
+        readbackFinished = false;
+        readback = gl.readRenderTargetPixelsAsync(target, 0, 0, captureWidth, captureHeight, pixels);
+        readback.then(() => { readbackFinished = true; }, () => { readbackFinished = true; });
+        await withCaptureDeadline(readback, "Snapshot rendering took too long. You can retry the export.");
+        if (gl.getContext().isContextLost()) throw new Error("The graphics context was lost during snapshot capture.");
+        const canvas = document.createElement("canvas");
+        canvas.width = captureWidth;
+        canvas.height = captureHeight;
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("Snapshot image conversion is unavailable.");
+        const image = context.createImageData(captureWidth, captureHeight);
+        const rowBytes = captureWidth * 4;
+        for (let row = 0; row < captureHeight; row += 1) {
+          const source = (captureHeight - row - 1) * rowBytes;
+          image.data.set(pixels.subarray(source, source + rowBytes), row * rowBytes);
+        }
+        context.putImageData(image, 0, 0);
+        const encoded = new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob(blob => {
+            if (blob) resolve(blob); else reject(new Error("Snapshot could not be captured. You can retry the export."));
           }, "image/png");
         });
+        return await withCaptureDeadline(encoded, "PNG encoding took too long. You can retry the export.");
       } finally {
+        gl.setRenderTarget(previousTarget);
+        if (target && readback && !readbackFinished) {
+          // Keep the framebuffer alive until the GPU's asynchronous readback
+          // settles. The UI can recover immediately without freeing a buffer
+          // still in use by the driver.
+          const pendingTarget = target;
+          void readback.then(() => pendingTarget.dispose(), () => pendingTarget.dispose());
+          target = undefined;
+        }
+        target?.dispose();
         if (floor.current) floor.current.visible = previousFloor;
         scene.background = previousBackground;
         gl.setClearAlpha(previousAlpha); gl.setPixelRatio(ratio); gl.setSize(width, height, false); invalidate();

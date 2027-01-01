@@ -78,7 +78,14 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
   async function snapshot() {
     if (!capture.current) return;
     setCapturing(true); setError("");
-    try { download(await capture.current(transparent), `ooro-${vehicle}-concept.png`); setNotice("PNG saved. This is a configuration concept, not a confirmed vehicle assignment."); }
+    try {
+      const blob = await capture.current(transparent);
+      setNotice("PNG export ready. This is a configuration concept, not a confirmed vehicle assignment.");
+      // Commit the completion state before handing the Blob to the browser's
+      // download manager, which can stall the UI thread on constrained runners.
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+      download(blob, `ooro-${vehicle}-concept.png`);
+    }
     catch { setError("Snapshot failed. Your selections are preserved; download the brief instead."); }
     finally { setCapturing(false); }
   }

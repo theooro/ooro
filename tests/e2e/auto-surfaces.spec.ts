@@ -18,9 +18,17 @@ test("auto creative controls accept a grid on each placement", async ({ page }) 
     await page.getByLabel("Ad surface", { exact: true }).selectOption(value);
     await page.getByLabel("Upload placement creative").setInputFiles({ name: `${value}-grid.png`, mimeType: "image/png", buffer: grid });
     await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-filename")).toHaveText(`${value}-grid.png`);
-    await page.getByLabel("Scale", { exact: true }).fill("1.2");
+    // Exercise the native keyboard contract once per surface. PageUp on a
+    // range advances ten percent of its span, so this lands on .75 from .5.
+    const scale = page.getByLabel("Scale", { exact: true });
+    await scale.scrollIntoViewIfNeeded();
+    await scale.focus();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("PageUp");
+    await expect(scale).toHaveValue("0.75");
     await page.getByLabel("Horizontal offset", { exact: true }).fill("0.1");
     await page.getByLabel("Vertical offset", { exact: true }).fill("0.1");
+    await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-slider output").nth(0)).toHaveText("0.75");
     await page.waitForTimeout(1200);
     await page.locator(".studio-viewport").screenshot({ path: `tmp/bajaj-${value}.png` });
     await expect(page.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-pressed", "true");
