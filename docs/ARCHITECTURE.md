@@ -487,14 +487,17 @@ to the local screen key; `LinkPeerJwe` implements the Android peer encryption/de
 
 The Screen OS now has a feature-gated HTTPS recovery call and a separately surfaced, freshness-checked
 phone-position state. It does not feed that state into native screen telemetry, playback proofs or
-radius delivery. The application key store, grant bootstrap, challenge-response handshake, GATT
-lifecycle call sites, driver location capture, screen-side BLE-decrypted position application and full
-physical two-device failover are still outstanding. Shared native queue and receipt code lives in
-`packages/link-android`, included by both Android apps. BLE central and peripheral primitives are
-present but neither app starts radio transport. Keep Link disabled until those application and physical
-acceptance gates pass. Peer receipt alone never proves backend acceptance. Legacy queued ride records
-with unknown owners are retained in quarantine; they must never inherit the next signed-in driver's
-identity.
+radius delivery. `LinkSigningIdentity` adds an AndroidKeyStore P-256 signing identity and ES256
+enrollment/challenge proof primitives; its private key remains in AndroidKeyStore and a missing key
+rotates the key id. Mutual proof verification binds the JWS signer in `local` and the recipient in
+`peer`, with a grant-bound round-trip test for phone and screen. Grant bootstrap, application use of
+those proofs, GATT lifecycle call sites, driver
+location capture, screen-side BLE-decrypted position application and full physical two-device failover
+are still outstanding. Shared native queue and receipt code lives in `packages/link-android`, included
+by both Android apps. BLE central and peripheral primitives are present but neither app starts radio
+transport. Keep Link disabled until those application and physical acceptance gates pass. Peer receipt
+alone never proves backend acceptance. Legacy queued ride records with unknown owners are retained in
+quarantine; they must never inherit the next signed-in driver's identity.
 
 DeviceOS includes the shared package and reports BLE capability, but does not start transport
 until the server-grant bootstrap and authenticated peer-session lifecycle are wired and reviewed.

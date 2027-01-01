@@ -53,7 +53,9 @@ class LinkPeerAuthorization(signingSpki: String, signingKid: String, private val
         val proof = verifier.verify(peerProof, "ooro-link-peer+jws") ?: return null
         require(proof.getInt("v") == 1 && proof.getString("gid") == grantId)
         require(proof.getString("epoch") == epoch && proof.getString("nonce") == challenge.nonce)
-        require(proof.getString("local") == localKeyId && proof.getString("peer") == expectedPeerKeyId)
+        // The proof is signed by the remote peer: its local id is the expected peer,
+        // and the opposite id must be this verifier's local key.
+        require(proof.getString("local") == expectedPeerKeyId && proof.getString("peer") == localKeyId)
         require(proof.getLong("exp") in (now + 1)..challenge.expiresAt)
         outstanding = null
         LinkPeerBinding(grantId, epoch, localKeyId, expectedPeerKeyId, peer.getString("spki"), expires, allowed)
