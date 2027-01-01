@@ -19,6 +19,8 @@ test("a location is live only when both the GPS fix and the heartbeat are fresh"
   assert.equal(locationFreshness(screen({ lastLocationAt: ago(3600) }), now), "STALE");
   assert.equal(locationFreshness(screen({ lastHeartbeatAt: ago(3600) }), now), "STALE");
   assert.equal(locationFreshness(screen({ lastLocationAt: null }), now), "STALE");
+  assert.equal(locationFreshness(screen({ lastLocationAt: ago(-1) }), now), "STALE", "future clock tolerance must not extend the live-location window");
+  assert.equal(locationFreshness(screen({ lastLocationAt: "not-a-timestamp" }), now), "STALE");
   assert.equal(locationFreshness(screen({ lastLocationAt: ago(-3600) }), now), "STALE");
   assert.equal(locationFreshness(screen({ lastLatitude: null }), now), "NONE");
 });
