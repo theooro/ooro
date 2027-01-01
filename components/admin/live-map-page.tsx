@@ -10,6 +10,7 @@ import { clusterPoints, filterMapScreens, locationFreshness, mapFilterOptions, s
 import type { PublicAdminMapProvider } from "@/lib/admin-map-provider";
 import { ConnectivityStatus, HealthBanner, RelativeTime } from "./admin-ui";
 import { GoogleAdminMap } from "./google-admin-map";
+import { MapLibreAdminMap } from "./maplibre-admin-map";
 
 const escapeAttribution = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
 const connectivityLabels = { ONLINE: "Online", STALE: "Delayed", OFFLINE: "Offline", NEVER_CONNECTED: "Never connected" } as const;
@@ -93,7 +94,7 @@ export function LiveMapPage() {
   const same = (values: string[]) => values.map(value => [value, value] as const);
 
   return <div className="space-y-7">
-    <PageHeader eyebrow="Admin / Network" title="Live map" description="Screen locations reported by authenticated devices. A location is live only while the screen is online and its GPS fix is under 5 minutes old." action={<SecondaryButton onClick={() => { void load(); void loadProvider(); }}>Refresh</SecondaryButton>} />
+    <PageHeader eyebrow="Admin / Network" title="Live map" description="Screen locations reported by authenticated devices. A location is live only while the screen is online and its GPS fix is no more than 15 seconds old." action={<SecondaryButton onClick={() => { void load(); void loadProvider(); }}>Refresh</SecondaryButton>} />
     <HealthBanner mock={isMockDeviceData} />
 
     {providerError ? <div role="alert" className="border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{providerError} Screen records remain available below. <button type="button" onClick={() => void loadProvider()} className="underline">Retry</button></div>
@@ -133,7 +134,14 @@ export function LiveMapPage() {
           <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
             <SectionCard title="Screen locations" description={`${visible.length} of ${all.length} screens shown.`}>
               <button type="button" aria-pressed={mapShown} onClick={() => setShowMap(!mapShown)} className="mb-3 min-h-11 border border-neutral-300 px-4 text-sm">{mapShown ? "Hide map" : "Show map"}</button>
-              {mapShown && (configured?.providerType === "google-maps-js" && configured.googleBrowserKey ? <>
+              {mapShown && (configured?.providerType === "maplibre-gl-js" && configured.mapLibreStyleUrl && configured.attribution && configured.license ? <>
+                <div className={mapFrame}>
+                  <MapLibreAdminMap styleUrl={configured.mapLibreStyleUrl} attribution={configured.attribution} screens={located} selectedId={selectedId} now={now} onSelect={selectScreen} onTileError={setTileError} />
+                  {tileError && <p role="status" aria-live="polite" className="pointer-events-none absolute left-3 right-3 top-3 z-10 border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 shadow">MapLibre style or tiles are unavailable. Stored screen records remain available.</p>}
+                  {!located.length && <NoPoints />}
+                </div>
+                <p className="mt-2 break-words text-xs leading-5 text-neutral-600">Attribution: {configured.attribution}<br />Provider license: {configured.license}</p>
+              </> : configured?.providerType === "google-maps-js" && configured.googleBrowserKey ? <>
                 <div className={mapFrame}>
                   <GoogleAdminMap browserKey={configured.googleBrowserKey} mapId={configured.googleMapId} screens={googleScreens} selectedId={selectedId} onSelect={selectScreen} onUnavailable={setGoogleError} />
                   {googleError && <p role="status" aria-live="polite" className="absolute left-3 right-3 top-3 z-10 border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 shadow">{googleError}</p>}

@@ -210,9 +210,11 @@ Names are in `.env.example` and `apps/api/.env.example`. Secrets go in Coolify's
 | DeviceOS | `DEVICEOS_STORAGE_MODE=s3`, `DEVICEOS_S3_*`, `DEVICEOS_DOWNLOAD_BASE_URL`, `DEVICEOS_AAPT2_PATH`, `DEVICEOS_APKSIGNER_PATH`, `DEVICEOS_ROTATION_APPROVED_CERT_SHA256` (only once a new signer is approved) |
 | Payments | `RAZORPAY_MODE`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` |
 | Live layout assignment (API) | `OORO_LIVE_LAYOUTS_ENABLED=true` |
-| Admin live map (web) | `OORO_ADMIN_MAP_PROVIDER_APPROVED=true`, `OORO_ADMIN_MAP_PROVIDER_TYPE=google-maps-js`, `OORO_ADMIN_MAP_GOOGLE_BROWSER_KEY`, optional `OORO_ADMIN_MAP_GOOGLE_MAP_ID`; or type `raster` with `OORO_ADMIN_MAP_TILE_*` |
+| Admin live map (web) | `OORO_ADMIN_MAP_PROVIDER_APPROVED=true`; provider `google-maps-js` with its restricted browser key, provider `raster` with `OORO_ADMIN_MAP_TILE_*`, or provider `maplibre-gl-js` with public HTTPS `OORO_ADMIN_MAP_MAPLIBRE_STYLE_URL`, attribution and license |
 
 Live Standard V3 assignment needs a Super Admin, a published revision and a screen that is paired, on player 0.3.5 or newer and reporting live-layout, sponsored-slot and quota support. It has not been verified on hardware, and custom layouts cannot be published. The Google map key should be restricted to the Maps JavaScript API and the admin origin; without a provider the live map still lists screens.
+
+The MapLibre GL JS renderer reads a public style JSON URL and sends no screen coordinates to the tile host. Admin map locations are shown as live only while the fix is at most 15 seconds old and the device heartbeat is online; fixes up to five seconds in the future are tolerated for clock skew, and older or more future-dated fixes remain visible as stale. The referenced style, vector tiles, glyphs and sprites must use a licensed OSM-derived dataset, include required attribution, and be served from approved infrastructure such as Cloudflare R2. A configured style URL is not evidence that the style or data has been licensed or that R2 is serving it. MapLibre is disabled unless the provider approval flag and complete public style configuration are present; current hosted map data and tile delivery remain unverified.
 
 `DEV_MOCK_OTP_ENABLED` must be `false` in production. A staging-only OTP test path exists (`OORO_DEPLOYMENT_ENV=staging`, `OORO_STAGING_OTP_TEST_MODE`, `_PHONE`, `_CODE`); never enable it in production.
 
