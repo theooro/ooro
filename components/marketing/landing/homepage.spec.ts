@@ -279,16 +279,7 @@ test("PageDown, End and Home retain native document navigation", async ({ page }
     document.body.tabIndex = -1;
     document.body.focus({ preventScroll: true });
   });
-  await page.keyboard.press("PageDown");
-  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(400);
-  // A locator press scrolls the full-page body into view before dispatching End,
-  // which can move the page and make the native navigation assertion lie.
-  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
-  await page.keyboard.press("End");
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY)).toBeLessThan(10);
-  // Chromium can reach the end threshold before its native key-scroll animation
-  // has finished. Wait for stable frames before issuing the opposite command.
-  await page.evaluate(() => new Promise<void>(resolve => {
+  const waitForStableScroll = () => page.evaluate(() => new Promise<void>(resolve => {
     let previous = scrollY, stable = 0;
     const settle = () => {
       stable = scrollY === previous ? stable + 1 : 0; previous = scrollY;
@@ -296,6 +287,17 @@ test("PageDown, End and Home retain native document navigation", async ({ page }
     };
     requestAnimationFrame(settle);
   }));
+  await page.keyboard.press("PageDown");
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(400);
+  // Let PageDown finish before sending the opposite native scroll command;
+  // Chromium can ignore a new key while its previous compositor scroll is active.
+  await waitForStableScroll();
+  // A locator press scrolls the full-page body into view before dispatching End,
+  // which can move the page and make the native navigation assertion lie.
+  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await page.keyboard.press("End");
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY)).toBeLessThan(10);
+  await waitForStableScroll();
   await page.keyboard.press("Home");
   await expect.poll(() => page.evaluate(() => scrollY)).toBeLessThan(10);
 });
