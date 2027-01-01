@@ -35,6 +35,7 @@ internal class ScreenLinkGattRuntime(
     private val onPhoneLocation: (LinkDriverLocation) -> Unit = {},
     private val onState: (String) -> Unit = {},
     private val pulseEnabled: () -> Boolean = { com.ooro.screenplayer.BuildConfig.PULSE_ENABLED },
+    private val peerMessageSender: ((String) -> Boolean)? = null,
 ) : AutoCloseable {
     private val app = context.applicationContext
     private var handshake: LinkGattHandshake? = null
@@ -92,11 +93,7 @@ internal class ScreenLinkGattRuntime(
             val trustedNow = grants.trustedServerNow() ?: return null
             // Receipts use the same bounded BLE fragmentation as events, but have a distinct
             // backend signature. Only that signature can release a screen-origin batch.
-            val receiptText = runCatching { controlReceiptAssembler.accept(frame, SystemClock.elapsedRealtime()) }.getOrNull()
-            if (receiptText != null) {
-                acceptBackendReceipt(String(receiptText, Charsets.UTF_8))
-                return null
-            }
+            if (receivePeerReceiptFrame(frame, SystemClock.elapsedRealtime())) return null
             val attempt = runCatching { receiver?.accept(frame, trustedNow, clockTrusted = true) }
             if (attempt.isFailure) onState("Link frame was rejected; phone queue remains durable")
             val result = attempt.getOrNull()
@@ -156,9 +153,7 @@ internal class ScreenLinkGattRuntime(
         stageScreenPulse(credentials, trustedNow)
         acknowledgePulseRows(credentials.screenId)
         sendLocationLeaseRenewals(trustedNow)
-        connectedDevice?.let { device ->
-            screenOutbox.pending(trustedNow, 20).forEach { entry -> peripheral?.sendMessage(device, entry.message) }
-        }
+        sendPendingScreenPulseToPeer(trustedNow)
         val sent = mutableSetOf<String>()
         for (phoneKeyId in grants.currentPhoneKeyIds()) {
             val queue = LinkOutbox(app, phoneKeyId)
@@ -235,6 +230,22 @@ internal class ScreenLinkGattRuntime(
     }
 
     internal fun acceptBackendReceipt(receipt: String): Boolean = screenOutbox.acknowledge(receipt, receipts)
+
+    internal fun receivePeerReceiptFrame(frame: ByteArray, now: Long): Boolean {
+        val receipt = runCatching { controlReceiptAssembler.accept(frame, now) }.getOrNull() ?: return false
+        return acceptBackendReceipt(String(receipt, Charsets.UTF_8))
+    }
+
+    private fun sendPendingScreenPulseToPeer(trustedNow: Long) {
+        val pending = screenOutbox.pending(trustedNow, 20)
+        val sender = peerMessageSender
+        if (sender != null) {
+            pending.forEach { sender(it.message) }
+            return
+        }
+        val device = connectedDevice ?: return
+        pending.forEach { entry -> peripheral?.sendMessage(device, entry.message) }
+    }
 
     private fun sendReceiptToPhone(receipt: String) {
         val device = connectedDevice ?: return

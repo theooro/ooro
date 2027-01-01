@@ -4,15 +4,17 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.ooro.link.LinkCompactSigner
+import com.ooro.link.LinkBleFrames
 import com.ooro.link.LinkDriverLocationCodec
 import com.ooro.link.LinkGattControlAssembler
-import com.ooro.link.LinkBleFrames
 import com.ooro.link.LinkOutbox
 import com.ooro.link.LinkPeerAuthorization
 import com.ooro.link.LinkReceiptVerifier
 import com.ooro.link.LinkSigningIdentity
 import com.ooro.screenplayer.data.OoroDatabase
 import com.ooro.screenplayer.data.ScreenPulseEntity
+import com.ooro.screenplayer.api.DeviceApi
+import com.ooro.screenplayer.api.MockDeviceApi
 import com.ooro.screenplayer.model.DeviceCredentials
 import com.ooro.screenplayer.pulse.ScreenPulseAuthorization
 import java.security.KeyPairGenerator
@@ -75,6 +77,8 @@ class ScreenLinkPulseRelayTest {
             .put("iat", now - 1_000).put("exp", now + 3_599_000).put("locationExp", now + 15_000)
             .put("maxMessages", 100).put("maxBytes", 100_000), server.privateKey, "ooro-link-grant+jws", server.keyId)
         val authorization = LinkPeerAuthorization(server.publicSpki, server.keyId, screen.keyId, screen.publicSpki)
+        val phoneAuthorization = LinkPeerAuthorization(server.publicSpki, server.keyId, phone.keyId, phone.publicSpki)
+        val phoneBinding = phoneAuthorization.bootstrapForOrigin(grantToken, epoch, now, clockTrusted = true)!!
         val grants = LinkGrantStore(context)
         assertEquals(1, grants.accept(JSONObject().put("serverTime", java.time.Instant.ofEpochMilli(now).toString())
             .put("grants", JSONArray().put(JSONObject().put("phoneKeyId", phone.keyId).put("assignmentEpoch", epoch).put("grant", grantToken))), authorization, now))
@@ -92,14 +96,24 @@ class ScreenLinkPulseRelayTest {
                 .put("latitude", 12.9).put("longitude", 77.5).put("accuracyM", 8.0)))
         db.screenPulseDao().add(ScreenPulseEntity(batchId, sampleId, displayId, epoch, payload.toString(), now))
         val sealingPair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val peerMessages = mutableListOf<String>()
         val runtime = ScreenLinkGattRuntime(context, grants, screen, server.publicSpki, server.keyId,
             LinkReceiptVerifier(server.publicSpki, server.keyId), db,
             LinkDriverLocationCodec.BackendSealingKey("backend-seal-key", Base64.getEncoder().encodeToString(sealingPair.public.encoded)),
-            deviceId, enabled = { true }, pulseEnabled = { true })
+            deviceId, enabled = { true }, pulseEnabled = { true }, peerMessageSender = { peerMessages += it; true })
         val credentials = DeviceCredentials(deviceId, displayId, "workspace", "token", "Screen")
         val outbox = LinkOutbox(context, screen.keyId)
         try {
-            runtime.stageScreenPulse(credentials, grants.trustedServerNow()!!)
+            val offlineApi = object : DeviceApi by MockDeviceApi() {
+                override suspend fun deliverLinkMessages(credentials: DeviceCredentials, messages: List<String>): List<String?> = error("HTTPS unavailable")
+            }
+            runtime.flush(credentials, offlineApi)
+            assertEquals(1, peerMessages.size)
+            val peerInbox = LinkBleFrames.Receiver(phoneBinding, outbox)
+            val peerResults = LinkBleFrames.split(peerMessages.single(), 23).mapIndexed { index, frame ->
+                peerInbox.accept(frame, now + index, clockTrusted = true)
+            }
+            assertTrue(peerResults.last() in setOf(LinkBleFrames.Receiver.Result.STORED, LinkBleFrames.Receiver.Result.DUPLICATE))
             val pending = outbox.pending(now).single()
             assertEquals(batchId, pending.eventId)
             assertEquals(1, db.screenPulseDao().count())
@@ -108,7 +122,12 @@ class ScreenLinkPulseRelayTest {
             assertEquals(1, db.screenPulseDao().count())
 
             // A Screen origin record survives until a valid backend signature binds its digest and producer.
-            assertTrue(runtime.acceptBackendReceipt(receipt(pending, server)))
+            val receiptFrames = LinkBleFrames.split(receipt(pending, server), 23)
+            var acceptedReceipt = false
+            receiptFrames.forEachIndexed { index, frame ->
+                if (runtime.receivePeerReceiptFrame(frame, now + 2_000 + index)) acceptedReceipt = true
+            }
+            assertTrue(acceptedReceipt)
             runtime.acknowledgePulseRows(displayId)
             assertEquals(0, db.screenPulseDao().count())
             assertEquals(LinkOutbox.State.ACCEPTED, outbox.history().single().state)
