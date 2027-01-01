@@ -462,6 +462,7 @@ model Display {
   lastNetworkType           String?
   supportsSponsoredSlot     Boolean                     @default(false)
   supportsDeliveryQuota     Boolean                     @default(false)
+  supportedCommands         String[]                    @default([])
   createdAt                 DateTime                    @default(now())
   updatedAt                 DateTime                    @updatedAt
   pairingCodes              DisplayPairingCode[]
@@ -1025,6 +1026,9 @@ model DisplayCommand {
   cancelledAt    DateTime?
   expiresAt      DateTime?
   error          String?
+  errorCode      String?
+  startedAt      DateTime?
+  result         Json?
   display        Display   @relation(fields: [displayId], references: [id], onDelete: Cascade)
 
   @@unique([displayId, idempotencyKey])

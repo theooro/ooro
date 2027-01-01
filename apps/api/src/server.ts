@@ -1819,7 +1819,7 @@ app.post('/api/device/commands/:commandId/ack', async (request, reply) => {
   if (command.status === nextStatus && ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus)) return ok(request, command, reply)
   const updated = await prisma.$transaction(async (tx) => {
     const [acknowledged] = await tx.displayCommand.updateManyAndReturn({ where: { id: commandId, displayId: display.id, status: command.status,
-      OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, data: ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus) ? { status: nextStatus, acknowledgedAt: new Date(), failedAt: nextStatus === 'FAILED' ? new Date() : undefined, error: safeCommandError(input.errorMessage) } : { status: nextStatus } })
+      OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, data: ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus) ? { status: nextStatus, acknowledgedAt: new Date(), failedAt: nextStatus === 'FAILED' ? new Date() : undefined, error: safeCommandError(input.errorMessage) } : { status: nextStatus, ...(nextStatus === 'PROCESSING' ? { startedAt: new Date() } : {}) } })
     if (!acknowledged) throw new ApiError('COMMAND_STATE_CONFLICT', 'Command changed before acknowledgement', 409)
     if (['TEMPORARY_DIM', 'WINDOW_SCHEDULE'].includes(command.commandType) && ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus)) {
       await tx.auditLog.create({ data: { actorId: null, actorRole: 'DEVICE', action: `BRIGHTNESS_${nextStatus}`, entityType: 'Display', entityId: display.id, after: { commandId, commandType: command.commandType }, requestId: request.id } })
@@ -2060,10 +2060,11 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
       if (assetId && !(await once(`asset:${assetId}:${e.creativeId}`, () => prisma.asset.findFirst({ where: { id: assetId, creativeId: e.creativeId }, select: { id: true } })))) throw new ApiError('PROOF_ASSET_CREATIVE_MISMATCH', 'Asset does not belong to creative', 422)
     }
     let refusal = e.campaignId ? playbackRefusal(await windows(e.campaignId), started, new Date(), MANIFEST_AUTHORIZATION_LEASE_MS, maxPlaybackAgeDays()) : null
-    // A screen that acknowledged a sync after the cutoff had heard: that play is not from a cached authorization.
+    // A sync that began after the cutoff and succeeded before the play told the screen: that play is not from a
+    // cached authorization. A failed or interrupted sync, or one that ran earlier and was only acknowledged late, did not.
     if (refusal === 'AUTHORIZATION_ENDED') {
       const cutoff = cutoffBefore(await windows(e.campaignId!), started.getTime())!
-      if (await prisma.displayCommand.findFirst({ where: { displayId: display.id, commandType: 'SYNC_MANIFEST', acknowledgedAt: { gt: new Date(cutoff), lte: started } }, select: { id: true } })) refusal = 'AUTHORIZATION_EXPIRED'
+      if (await prisma.displayCommand.findFirst({ where: { displayId: display.id, commandType: 'SYNC_MANIFEST', status: 'ACKNOWLEDGED', acknowledgedAt: { gt: new Date(cutoff), lte: started }, OR: [{ startedAt: { gt: new Date(cutoff) } }, { startedAt: null, deliveredAt: { gt: new Date(cutoff) } }] }, select: { id: true } })) refusal = 'AUTHORIZATION_EXPIRED'
     }
     const location = await locationAt(started)
     const proofData = { proofId, rideId: e.rideId, displayId: display.id, campaignSessionId: e.campaignSessionId, campaignId: e.campaignId, creativeId: e.creativeId, scheduleItemId: e.scheduleItemId, assetId, playbackStartedAt: started, playbackEndedAt: ended, expectedDuration: expected, actualDuration: actual, manifestVersion: e.manifestVersion, playerVersion: e.playerVersion ?? e.appVersion, playbackCompleted: succeeded, timingVerified: e.timingVerified, status: misplaced || refusal ? 'REJECTED' : canonicalProofStatus(succeeded, actual, expected, e.timingVerified), invalidReason: misplaced ? 'PROOF_SLOT_MISMATCH' : refusal ?? (e.timingVerified ? e.failureReason : 'OFFLINE_TIME_UNVERIFIED'), slot, latitude: location?.latitude, longitude: location?.longitude, locationAccuracy: location?.accuracyMeters, locationOccurredAt: location?.occurredAt } as any

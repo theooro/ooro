@@ -23,7 +23,7 @@ async function screenFixture(status = 'ACTIVE') {
   const judged = async (event: ReturnType<typeof proof>) => { const [row] = await upload(event); return row!.invalidReason ?? row!.status }
   const setStatus = (next: string) => prisma.campaign.update({ where: { id: campaign.id }, data: { status: next } })
   const assign = (active: boolean) => prisma.displayCampaignAssignment.updateMany({ where: { displayId: display.id, campaignId: campaign.id }, data: { active } })
-  return { display, campaign, proof, upload, judged, setStatus, assign }
+  return { token, display, campaign, proof, upload, judged, setStatus, assign }
 }
 
 test('playback counts only for the time the screen was authorized, however late it is uploaded', { skip: !enabled }, async () => {
@@ -89,10 +89,30 @@ test('a screen that had already heard of the removal is not playing from cache',
   await screen.assign(false); await tick()
   const unaware = screen.proof()
   await tick()
-  await prisma.displayCommand.create({ data: { displayId: screen.display.id, commandType: 'SYNC_MANIFEST', status: 'ACKNOWLEDGED', acknowledgedAt: new Date() } })
+  await prisma.displayCommand.create({ data: { displayId: screen.display.id, commandType: 'SYNC_MANIFEST', status: 'ACKNOWLEDGED', deliveredAt: new Date(), acknowledgedAt: new Date() } })
   await tick()
   assert.equal(await screen.judged(unaware), 'AUTHORIZATION_ENDED', 'played before the screen heard')
   assert.equal(await screen.judged(screen.proof()), 'AUTHORIZATION_EXPIRED', 'played after it acknowledged the change')
+})
+
+test('only a sync that began after the cutoff and succeeded shows the screen had heard', { skip: !enabled }, async () => {
+  const sync = async (report: (command: string, post: (status: string) => Promise<unknown>, cutOff: () => Promise<void>) => Promise<void>) => {
+    const screen = await screenFixture()
+    await tick()
+    const command = await prisma.displayCommand.create({ data: { displayId: screen.display.id, commandType: 'SYNC_MANIFEST' } })
+    const headers = { authorization: `Bearer ${screen.token}` }
+    const post = async (status: string) => assert.equal((await app.inject({ method: 'POST', url: `/api/device/commands/${command.id}/ack`, headers, payload: { status } })).statusCode, 200)
+    const cutOff = async () => { await tick(); await screen.assign(false); await tick() }
+    const poll = () => app.inject({ url: '/api/device/commands', headers })
+    await report(command.id, async status => { if (status === 'POLL') await poll(); else await post(status) }, cutOff)
+    await tick()
+    return screen.judged(screen.proof())
+  }
+  assert.equal(await sync(async (_, post, cut) => { await cut(); await post('POLL'); await post('PROCESSING'); await post('SUCCEEDED') }), 'AUTHORIZATION_EXPIRED', 'successful')
+  assert.equal(await sync(async (_, post, cut) => { await cut(); await post('POLL'); await post('SUCCEEDED') }), 'AUTHORIZATION_EXPIRED', 'successful on a player that reports no progress')
+  assert.equal(await sync(async (_, post, cut) => { await cut(); await post('POLL'); await post('PROCESSING'); await post('FAILED') }), 'AUTHORIZATION_ENDED', 'failed')
+  assert.equal(await sync(async (_, post, cut) => { await cut(); await post('POLL'); await post('PROCESSING') }), 'AUTHORIZATION_ENDED', 'interrupted')
+  assert.equal(await sync(async (_, post, cut) => { await post('POLL'); await post('PROCESSING'); await cut(); await post('SUCCEEDED') }), 'AUTHORIZATION_ENDED', 'ran before the cutoff, acknowledged after it')
 })
 
 test('the campaign end date cuts delivery off, and changing it later reaches back to nothing', { skip: !enabled }, async () => {
