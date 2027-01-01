@@ -97,6 +97,11 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     private val location = LocationReporter(context)
     private val _location = MutableStateFlow<LocationSnapshot?>(null)
     val latestLocation: StateFlow<LocationSnapshot?> = _location
+    /** Phone-derived position is a separate source and never feeds native screen telemetry or playback proofs. */
+    private val _linkedPhoneLocation = MutableStateFlow<com.ooro.screenplayer.api.LinkedPhoneLocation?>(null)
+    val linkedPhoneLocation: StateFlow<com.ooro.screenplayer.api.LinkedPhoneLocation?> = _linkedPhoneLocation.asStateFlow()
+    private val _linkedPhoneLocationReason = MutableStateFlow("NOT_CHECKED")
+    val linkedPhoneLocationReason: StateFlow<String> = _linkedPhoneLocationReason.asStateFlow()
     private val _navigation = MutableStateFlow(NavigationState())
     val navigation: StateFlow<NavigationState> = _navigation
     private val _mapTilesRendered = MutableStateFlow(false)
@@ -208,6 +213,29 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                     }
                 }
                 delay(5_000L)
+            }
+        }
+        // Direct HTTPS is Link's online recovery path; poll below its 15-second server lease
+        // so the screen can distinguish fresh shared phone fixes from an unavailable source.
+        viewModelScope.launch {
+            cachedStartupReady.await()
+            while (true) {
+                val credentials = store.credentials()
+                if (!BuildConfig.LINK_ENABLED || credentials == null || !hasValidatedInternet()) {
+                    _linkedPhoneLocation.value = null
+                    _linkedPhoneLocationReason.value = if (BuildConfig.LINK_ENABLED) "NETWORK_OR_PAIRING_UNAVAILABLE" else "FEATURE_DISABLED"
+                    delay(5_000L)
+                    continue
+                }
+                val result = runCatching { api.linkedPhoneLocation(credentials) }
+                result.onSuccess { value ->
+                    _linkedPhoneLocation.value = value.location
+                    _linkedPhoneLocationReason.value = value.unavailableReason ?: "AVAILABLE"
+                }.onFailure {
+                    _linkedPhoneLocation.value = null
+                    _linkedPhoneLocationReason.value = "HTTPS_RECOVERY_FAILED"
+                }
+                delay(if (result.isSuccess) 5_000L else 15_000L)
             }
         }
         viewModelScope.launch {

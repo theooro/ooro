@@ -475,12 +475,26 @@ processing leases and retained backend receipts make direct/relay retries conver
 Pulse relay calls the same consented ingestion boundary and never substitutes the relay's identity.
 `link:read` is separate from Pulse and financial permissions; diagnostics expose no decrypted payload,
 coordinates or keys. The API flag defaults off, and enabling it also requires two distinct configured
-server keys. Shared native queue and receipt code lives in `packages/link-android`, included by both
-Android apps. BLE central and peripheral primitives are present but neither app starts radio
-transport. Keep Link disabled until native enrollment,
-peer authentication and the physical connectivity matrix pass. Peer receipt alone never proves
-backend acceptance. Legacy queued ride records with unknown owners are retained in quarantine;
-they must never inherit the next signed-in driver's identity.
+server keys. `DRIVER_LOCATION` now has a strict phone, installation, screen, shift, assignment epoch,
+timestamp, coordinate, accuracy, speed, bearing and source contract. Its origin JWS binds a separate
+ECDH-ES/A256GCM peer ciphertext addressed to the assigned screen key. The API checks active assignment
+and producer ownership, accepts raw observations independently from the 15-second/100-meter live
+position gate, and stores only one current `LinkLocationLease` per screen. Leases expire 15 seconds
+after observation, are purged every 15 seconds, disappear on key revocation and never enter
+`DisplayLocationEvent` or radius/ad eligibility. The authenticated screen HTTPS endpoint returns a
+lease only for the current shift and paired screen. Shared BLE frame checks bind the peer ciphertext
+to the local screen key; `LinkPeerJwe` implements the Android peer encryption/decryption primitive.
+
+The Screen OS now has a feature-gated HTTPS recovery call and a separately surfaced, freshness-checked
+phone-position state. It does not feed that state into native screen telemetry, playback proofs or
+radius delivery. The application key store, grant bootstrap, challenge-response handshake, GATT
+lifecycle call sites, driver location capture, screen-side BLE-decrypted position application and full
+physical two-device failover are still outstanding. Shared native queue and receipt code lives in
+`packages/link-android`, included by both Android apps. BLE central and peripheral primitives are
+present but neither app starts radio transport. Keep Link disabled until those application and physical
+acceptance gates pass. Peer receipt alone never proves backend acceptance. Legacy queued ride records
+with unknown owners are retained in quarantine; they must never inherit the next signed-in driver's
+identity.
 
 DeviceOS includes the shared package and reports BLE capability, but does not start transport
 until the server-grant bootstrap and authenticated peer-session lifecycle are wired and reviewed.

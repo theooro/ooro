@@ -9,6 +9,7 @@ import { CONSENT_DOCUMENTS, CONSENT_PURPOSES } from './domain/consent-documents.
 import { consentHash } from './domain/driver-consent.js'
 import { pulseConfig } from './domain/pulse.js'
 import { pulseConsentHash } from './domain/pulse-consent.js'
+import { purgeExpiredLinkLocations } from './link-runtime.js'
 
 const enabled = process.env.OORO_LINK_TESTS === 'true' && /^postgresql:\/\/[^@]+@127\.0\.0\.1:56512\/ooro_test_link(?:\?|$)/.test(process.env.DATABASE_URL ?? '')
 const pair = () => generateKeyPairSync('ec', { namedCurve: 'P-256' })
@@ -67,7 +68,7 @@ test('Link authorized direct/relay vertical slice and bounded diagnostics', { sk
     const adminHeaders = { authorization: `Bearer ${(await issueTokens(admin.id, admin.role, undefined, { mfaVerifiedAt: new Date() })).accessToken}` }
     delete process.env.OORO_LINK_ENABLED
     try {
-      for (const url of ['/api/driver/link/config', '/api/device/link/config', '/api/admin/link']) assert.equal((await call('GET', url, url.startsWith('/api/admin/') ? adminHeaders : {})).statusCode, 404)
+      for (const url of ['/api/driver/link/config', '/api/device/link/config', '/api/device/link/location', '/api/admin/link']) assert.equal((await call('GET', url, url.startsWith('/api/admin/') ? adminHeaders : {})).statusCode, 404)
       assert.equal((await call('POST', '/api/driver/link/keys', {}, {})).statusCode, 404)
     } finally { process.env.OORO_LINK_ENABLED = 'true' }
   })
@@ -84,6 +85,72 @@ test('Link authorized direct/relay vertical slice and bounded diagnostics', { sk
     const terminal = [direct, relayed].filter(value => value.receipt === final.receipt)
     assert.ok(terminal.length >= 1)
     assert.equal((await verifyJws(f.grant.grant, signing.publicKey, LINK_TYP.grant) as { epoch: string }).epoch, f.shift.id)
+  })
+  await t.test('driver location is assignment-bound, encrypted for its screen and independently quality-gated', async () => {
+    const f = await fixture()
+    const observedAt = Date.now()
+    const body = {
+      schemaVersion: 1, producer: { id: f.device.installationId, type: 'DRIVER_PHONE' }, driverId: f.driver.id,
+      installationId: f.device.installationId, displayId: f.display.id, shiftId: f.shift.id, assignmentEpoch: f.shift.id,
+      observedAt: new Date(observedAt).toISOString(), latitude: 12.9716, longitude: 77.5946, accuracyM: 14,
+      speedMps: 7.5, bearingDegrees: 92, source: 'FUSED_HIGH_ACCURACY', sourceSequence: 41,
+    }
+    const peerSealed = await seal({ purpose: 'SCREEN_POSITIONING', body }, f.screenKey.publicKey, f.screenKeyId, LINK_TYP.peerSealed)
+    const event = await f.message(body, { typ: 'DRIVER_LOCATION', obs: observedAt, peerSealed })
+    const direct = await deliver(f, event.token)
+    assert.equal((await receipt(direct.receipt)).res, 'ACCEPTED')
+    const stored = await prisma.linkDelivery.findUniqueOrThrow({ where: { producerKeyId_eventId: { producerKeyId: f.phoneKeyId, eventId: event.envelope.eid } } })
+    assert.deepEqual(stored.result, {
+      type: 'DRIVER_LOCATION', schemaVersion: 1, eventId: event.envelope.eid,
+      driverId: f.driver.id, installationId: f.device.installationId, displayId: f.display.id,
+      shiftId: f.shift.id, assignmentEpoch: f.shift.id, observedAt: body.observedAt,
+      source: body.source, sourceSequence: body.sourceSequence, liveEligible: true,
+    })
+    const lease = await prisma.linkLocationLease.findUniqueOrThrow({ where: { displayId: f.display.id } })
+    assert.equal(lease.eventId, event.envelope.eid)
+    assert.equal(lease.latitude, body.latitude)
+    assert.ok(+lease.expiresAt <= observedAt + 15_000)
+    assert.equal(await prisma.displayLocationEvent.count({ where: { displayId: f.display.id } }), 0)
+    assert.equal((await deliver(f, event.token, 'device')).receipt, direct.receipt)
+    const live = await call('GET', '/api/device/link/location', f.screenHeaders)
+    assert.equal(live.statusCode, 200, live.body)
+    assert.equal(live.json().data.location.eventId, event.envelope.eid)
+    assert.equal(live.json().data.location.source, 'FUSED_HIGH_ACCURACY')
+    assert.equal((await call('GET', '/api/device/link/location', f.headers)).statusCode, 401)
+
+    const inaccurateAt = Date.now()
+    const inaccurateBody = { ...body, observedAt: new Date(inaccurateAt).toISOString(), accuracyM: 250, sourceSequence: 42 }
+    const inaccuratePeer = await seal({ purpose: 'SCREEN_POSITIONING', body: inaccurateBody }, f.screenKey.publicKey, f.screenKeyId, LINK_TYP.peerSealed)
+    const inaccurate = await f.message(inaccurateBody, { typ: 'DRIVER_LOCATION', obs: inaccurateAt, peerSealed: inaccuratePeer })
+    assert.equal((await receipt((await deliver(f, inaccurate.token)).receipt)).res, 'ACCEPTED')
+    const retained = await prisma.linkDelivery.findUniqueOrThrow({ where: { producerKeyId_eventId: { producerKeyId: f.phoneKeyId, eventId: inaccurate.envelope.eid } } })
+    assert.equal((retained.result as { liveEligible: boolean }).liveEligible, false)
+    assert.equal((await prisma.linkLocationLease.findUniqueOrThrow({ where: { displayId: f.display.id } })).eventId, event.envelope.eid,
+      'an inaccurate raw observation cannot replace a live screen position')
+    assert.equal(await prisma.displayLocationEvent.count({ where: { displayId: f.display.id } }), 0)
+
+    const futureAt = Date.now() + 60_000
+    const futureBody = { ...body, observedAt: new Date(futureAt).toISOString(), sourceSequence: 43 }
+    const futurePeer = await seal({ purpose: 'SCREEN_POSITIONING', body: futureBody }, f.screenKey.publicKey, f.screenKeyId, LINK_TYP.peerSealed)
+    const future = await f.message(futureBody, { typ: 'DRIVER_LOCATION', obs: futureAt, peerSealed: futurePeer })
+    assert.equal((await receipt((await deliver(f, future.token)).receipt)).res, 'ACCEPTED')
+    const futureDelivery = await prisma.linkDelivery.findUniqueOrThrow({ where: { producerKeyId_eventId: { producerKeyId: f.phoneKeyId, eventId: future.envelope.eid } } })
+    assert.equal((futureDelivery.result as { liveEligible: boolean }).liveEligible, false, 'future device time is not reliable live positioning')
+
+    const wrongEpochBody = { ...body, observedAt: new Date(Date.now()).toISOString(), assignmentEpoch: randomUUID(), sourceSequence: 43 }
+    const wrongEpochAt = Date.parse(wrongEpochBody.observedAt)
+    const wrongEpochPeer = await seal({ purpose: 'SCREEN_POSITIONING', body: wrongEpochBody }, f.screenKey.publicKey, f.screenKeyId, LINK_TYP.peerSealed)
+    const wrongEpoch = await f.message(wrongEpochBody, { typ: 'DRIVER_LOCATION', obs: wrongEpochAt, peerSealed: wrongEpochPeer })
+    const rejected = await receipt((await deliver(f, wrongEpoch.token)).receipt)
+    assert.equal(rejected.res, 'REJECTED')
+    assert.equal(rejected.code, 'LINK_LOCATION_ASSIGNMENT_MISMATCH')
+
+    await prisma.linkLocationLease.update({ where: { displayId: f.display.id }, data: { expiresAt: new Date(Date.now() - 1) } })
+    assert.deepEqual((await call('GET', '/api/device/link/location', f.screenHeaders)).json().data, {
+      state: 'UNAVAILABLE', reason: 'NO_FRESH_AUTHORIZED_LOCATION',
+    })
+    await purgeExpiredLinkLocations()
+    assert.equal(await prisma.linkLocationLease.count({ where: { displayId: f.display.id } }), 0)
   })
   await t.test('foreign installation, foreign relay and ended assignment receive no deletion receipt', async () => {
     const f = await fixture(), other = await fixture(), event = await f.message()

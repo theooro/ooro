@@ -14,10 +14,11 @@ export const LINK_TYP = {
   receipt: 'ooro-link-receipt+jws',
   key: 'ooro-link-key+jws',
   sealed: 'ooro-link-sealed+jwe',
+  peerSealed: 'ooro-link-peer+jwe',
 } as const
 
 /** The closed list of message types. Anything else, including documents, media and money, is refused. */
-export const LINK_MESSAGE_TYPES = ['HEARTBEAT', 'PULSE_BATCH'] as const
+export const LINK_MESSAGE_TYPES = ['HEARTBEAT', 'PULSE_BATCH', 'DRIVER_LOCATION'] as const
 export type LinkMessageType = (typeof LINK_MESSAGE_TYPES)[number]
 
 export const LINK_LIMITS = {
@@ -44,14 +45,37 @@ export const envelopeSchema = z.object({
   boot: uuid,
   gid: uuid.nullable(),
   sealed: z.string().min(1).max(LINK_LIMITS.maxEventBytes),
+  peerSealed: z.string().min(1).max(LINK_LIMITS.maxEventBytes).nullable().optional(),
 }).strict()
 export type LinkEnvelope = z.infer<typeof envelopeSchema>
+
+/** Strict raw phone fix contract; live eligibility is separately derived from accuracy and age. */
+export const driverLocationBodySchema = z.object({
+  schemaVersion: z.literal(1),
+  producer: z.object({ id: z.string().min(8).max(160), type: z.literal('DRIVER_PHONE') }).strict(),
+  driverId: uuid,
+  installationId: z.string().min(8).max(160),
+  displayId: uuid,
+  shiftId: uuid,
+  assignmentEpoch: uuid,
+  observedAt: z.string().datetime({ offset: true }),
+  latitude: z.number().finite().min(-90).max(90),
+  longitude: z.number().finite().min(-180).max(180),
+  accuracyM: z.number().finite().min(0).max(5_000),
+  speedMps: z.number().finite().min(0).max(100).optional(),
+  bearingDegrees: z.number().finite().min(0).lt(360).optional(),
+  source: z.enum(['FUSED_HIGH_ACCURACY', 'ANDROID_GNSS']),
+  sourceSequence: count,
+}).strict().superRefine((body, context) => {
+  if (body.producer.id !== body.installationId) context.addIssue({ code: 'custom', path: ['producer', 'id'], message: 'Producer and installation identities must match' })
+})
+export type DriverLocationBody = z.infer<typeof driverLocationBodySchema>
 
 /** What the origin seals: repeating eid, key and type stops a relay re-signing the blob as its own. */
 export const sealedSchema = z.object({ eid: uuid, kid: uuid, typ: z.string(), body: z.unknown() }).strict()
 
 export const contentDigest = (m: LinkEnvelope) =>
-  createHash('sha256').update([m.eid, m.typ, m.obs, m.seq, m.boot, m.sealed].join('\n')).digest('base64url')
+  createHash('sha256').update([m.eid, m.typ, m.obs, m.seq, m.boot, m.sealed, m.peerSealed ?? ''].join('\n')).digest('base64url')
 
 /** A device's registered key: base64 X.509 SubjectPublicKeyInfo, as Android's `PublicKey.encoded`. */
 export function parseDeviceKey(spki: string): KeyObject | null {
@@ -70,9 +94,9 @@ export async function verifyJws(token: string, key: KeyObject, typ: string): Pro
   return JSON.parse(Buffer.from(payload).toString('utf8'))
 }
 
-export const seal = (payload: object, sealingPublicKey: KeyObject, kid: string) =>
+export const seal = (payload: object, sealingPublicKey: KeyObject, kid: string, typ: string = LINK_TYP.sealed) =>
   new CompactEncrypt(Buffer.from(JSON.stringify(payload)))
-    .setProtectedHeader({ alg: 'ECDH-ES', enc: 'A256GCM', typ: LINK_TYP.sealed, kid })
+    .setProtectedHeader({ alg: 'ECDH-ES', enc: 'A256GCM', typ, kid })
     .encrypt(sealingPublicKey)
 
 export async function unseal(sealed: string, sealingPrivateKey: KeyObject): Promise<unknown> {

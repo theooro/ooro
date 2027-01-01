@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
-import { contentDigest, envelopeSchema, linkServerKeys, parseDeviceKey, seal, signJws, unseal, verifyJws } from './link-protocol.js'
+import { contentDigest, driverLocationBodySchema, envelopeSchema, linkServerKeys, parseDeviceKey, seal, signJws, unseal, verifyJws } from './link-protocol.js'
 
 const pair = () => generateKeyPairSync('ec', { namedCurve: 'P-256' })
 const spki = (key: ReturnType<typeof pair>['publicKey']) => key.export({ type: 'spki', format: 'der' }).toString('base64')
@@ -51,4 +51,21 @@ test('the content digest ignores the grant and signature but covers what was obs
   for (const change of [{ obs: 2 }, { seq: 4 }, { sealed: 'a.b.c.d.f' }, { typ: 'PULSE_BATCH' }, { eid: randomUUID() }, { boot: randomUUID() }])
     assert.notEqual(contentDigest(base), contentDigest({ ...base, ...change }))
   assert.equal(envelopeSchema.safeParse({ ...base, extra: 1 }).success, false, 'unknown fields are refused')
+  assert.notEqual(contentDigest(base), contentDigest({ ...base, peerSealed: 'a.b.c.d.e' }), 'peer ciphertext is covered by idempotency')
+})
+
+test('driver location payloads validate coordinate and provenance boundaries', () => {
+  const valid = {
+    schemaVersion: 1, producer: { id: 'installation-1234', type: 'DRIVER_PHONE' },
+    driverId: randomUUID(), installationId: 'installation-1234', displayId: randomUUID(),
+    shiftId: randomUUID(), assignmentEpoch: randomUUID(), observedAt: '2026-12-31T10:00:00.000Z',
+    latitude: 12.9716, longitude: 77.5946, accuracyM: 18, speedMps: 3.5, bearingDegrees: 182,
+    source: 'FUSED_HIGH_ACCURACY', sourceSequence: 0,
+  }
+  assert.equal(driverLocationBodySchema.safeParse(valid).success, true)
+  for (const invalid of [
+    { ...valid, latitude: 91 }, { ...valid, longitude: 181 }, { ...valid, accuracyM: 5_001 },
+    { ...valid, speedMps: -1 }, { ...valid, bearingDegrees: 360 }, { ...valid, source: 'SCREEN_GNSS' },
+    { ...valid, installationId: 'other-installation' }, { ...valid, unexpected: 'field' },
+  ]) assert.equal(driverLocationBodySchema.safeParse(invalid).success, false)
 })

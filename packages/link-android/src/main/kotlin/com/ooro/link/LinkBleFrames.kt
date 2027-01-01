@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.security.SecureRandom
+import java.util.Base64
 import java.util.UUID
 
 /** Opaque bounded GATT frames. No device name, MAC, identity or GPS is placed in discovery adverts. */
@@ -63,7 +64,9 @@ object LinkBleFrames {
             reset()
             val envelope = verifier.verify(message, "ooro-link-msg+jws") ?: return Result.REFUSED
             val valid = runCatching {
-                require(envelope.keys().asSequence().toSet() == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "sealed"))
+                val fields = envelope.keys().asSequence().toSet()
+                require(fields == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "sealed") ||
+                    fields == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "sealed", "peerSealed"))
                 require(envelope.getInt("v") == 1 && envelope.getString("gid") == binding.grantId)
                 UUID.fromString(envelope.getString("eid")); UUID.fromString(envelope.getString("boot"))
                 require(envelope.getLong("seq") >= 0)
@@ -72,6 +75,15 @@ object LinkBleFrames {
                 require(observed >= 0 && observed <= now + 300_000 && expiry > now && expiry <= binding.expiresAt && expiry > observed && expiry - observed <= 3_600_000)
                 require(envelope.getString("typ") in binding.allowedTypes)
                 require(envelope.getString("sealed").split('.').size == 5)
+                if (envelope.getString("typ") == "DRIVER_LOCATION") {
+                    val peerSealed = envelope.getString("peerSealed")
+                    val protected = peerSealed.substringBefore('.').let { part ->
+                        org.json.JSONObject(String(Base64.getUrlDecoder().decode(part), Charsets.UTF_8))
+                    }
+                    require(peerSealed.split('.').size == 5)
+                    require(protected.getString("alg") == "ECDH-ES" && protected.getString("enc") == "A256GCM")
+                    require(protected.getString("typ") == "ooro-link-peer+jwe" && protected.getString("kid") == binding.localKeyId)
+                }
             }.isSuccess
             if (!valid) return Result.REFUSED
             return when (peerOutbox.enqueue(message)) {

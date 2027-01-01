@@ -7,6 +7,7 @@ import com.ooro.link.LinkReceiptVerifier
 import com.ooro.link.LinkSyncCoordinator
 import com.ooro.link.LinkBleFrames
 import com.ooro.link.LinkPeerBinding
+import com.ooro.link.LinkPeerJwe
 import com.ooro.link.LinkGattCccdPolicy
 import com.ooro.link.LinkGattConnectionPolicy
 import org.json.JSONObject
@@ -36,11 +37,12 @@ class LinkOutboxTest {
     @Before fun reset() { context.getSharedPreferences("ooro_link_outbox_v1", Context.MODE_PRIVATE).edit().clear().commit() }
     private fun b64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
     private fun b64(value: JSONObject) = b64(value.toString().toByteArray())
-    private fun signedPeerMessage(pair: KeyPair, grantId: String, expiresAt: Long = now + 60_000, keyId: String = "peer-key"): String {
+    private fun signedPeerMessage(pair: KeyPair, grantId: String, expiresAt: Long = now + 60_000, keyId: String = "peer-key",
+        type: String = "PULSE_BATCH", peerSealed: String? = null): String {
         val header = b64(JSONObject().put("alg", "ES256").put("typ", "ooro-link-msg+jws").put("kid", keyId))
-        val body = b64(JSONObject().put("v", 1).put("eid", UUID.randomUUID().toString()).put("typ", "PULSE_BATCH").put("obs", now)
+        val body = b64(JSONObject().put("v", 1).put("eid", UUID.randomUUID().toString()).put("typ", type).put("obs", now)
             .put("exp", expiresAt).put("seq", 1).put("boot", UUID.randomUUID().toString())
-            .put("gid", grantId).put("sealed", "a.b.c.d.e"))
+            .put("gid", grantId).put("sealed", "a.b.c.d.e").apply { peerSealed?.let { put("peerSealed", it) } })
         val input = "$header.$body"
         val der = Signature.getInstance("SHA256withECDSA").run { initSign(pair.private); update(input.toByteArray()); sign() }
         var pos = 2
@@ -200,6 +202,29 @@ class LinkOutboxTest {
 
         val expiredFrames = LinkBleFrames.split(signedPeerMessage(pair, grantId, expiresAt = now), 512)
         assertEquals(LinkBleFrames.Receiver.Result.REFUSED, receiver.accept(expiredFrames.single(), now, clockTrusted = true))
+    }
+
+    @Test fun driverLocationRelayRequiresPeerCiphertextForThisScreenKey() {
+        val pair = keys(); val screenKey = keys(); val grantId = UUID.randomUUID().toString(); val epoch = UUID.randomUUID().toString()
+        val binding = LinkPeerBinding(grantId, epoch, "screen-key", "driver-key", Base64.getEncoder().encodeToString(pair.public.encoded), now + 120_000, setOf("DRIVER_LOCATION"))
+        val receiver = LinkBleFrames.Receiver(binding, queue("driver-key"))
+        val location = JSONObject().put("purpose", "SCREEN_POSITIONING").put("schemaVersion", 1).put("latitude", 12.9716).put("longitude", 77.5946).toString()
+        val encrypted = LinkPeerJwe.encrypt(location.toByteArray(), Base64.getEncoder().encodeToString(screenKey.public.encoded), "screen-key", "ooro-link-peer+jwe")
+        val correct = signedPeerMessage(pair, grantId, keyId = "driver-key", type = "DRIVER_LOCATION", peerSealed = encrypted)
+        val correctResult = LinkBleFrames.split(correct, 512).map { receiver.accept(it, now, true) }.last()
+        assertEquals(LinkBleFrames.Receiver.Result.STORED, correctResult)
+        assertEquals(location, String(LinkPeerJwe.decrypt(encrypted, screenKey.private, "screen-key", "ooro-link-peer+jwe")))
+
+        val wrongScreen = keys()
+        val wrongHeader = b64(JSONObject().put("alg", "ECDH-ES").put("enc", "A256GCM").put("typ", "ooro-link-peer+jwe").put("kid", "another-screen"))
+        val wrong = signedPeerMessage(pair, grantId, keyId = "driver-key", type = "DRIVER_LOCATION",
+            peerSealed = "$wrongHeader..${b64(ByteArray(12))}.${b64(byteArrayOf(1))}.${b64(ByteArray(16))}")
+        val wrongFrames = LinkBleFrames.split(wrong, 512)
+        assertEquals(LinkBleFrames.Receiver.Result.REFUSED, wrongFrames.map { receiver.accept(it, now, true) }.last())
+        val missing = signedPeerMessage(pair, grantId, keyId = "driver-key", type = "DRIVER_LOCATION")
+        val missingFrames = LinkBleFrames.split(missing, 512)
+        assertEquals(LinkBleFrames.Receiver.Result.REFUSED, missingFrames.map { receiver.accept(it, now, true) }.last())
+        assertThrows(java.security.GeneralSecurityException::class.java) { LinkPeerJwe.decrypt(encrypted, wrongScreen.private, "screen-key", "ooro-link-peer+jwe") }
     }
 
     @Test fun twoPeerHarnessTransfersBothDirectionsAcrossInterruptedAndDuplicateFrames() {

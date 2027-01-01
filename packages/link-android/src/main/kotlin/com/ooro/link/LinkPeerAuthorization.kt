@@ -47,7 +47,7 @@ class LinkPeerAuthorization(signingSpki: String, signingKid: String, private val
         val peer = listOf(phone, screen).single { it.getString("kid") != own.getString("kid") }
         require(peer.getString("kid") == expectedPeerKeyId)
         val allowed = grant.getJSONArray("types").let { array -> (0 until array.length()).map { array.getString(it) }.toSet() }
-        require(allowed.isNotEmpty() && allowed.all { it in setOf("HEARTBEAT", "PULSE_BATCH") })
+        require(allowed.isNotEmpty() && allowed.all { it in setOf("HEARTBEAT", "PULSE_BATCH", "DRIVER_LOCATION") })
         require(grant.getInt("maxMessages") in 1..1000 && grant.getInt("maxBytes") in 1..4 * 1024 * 1024)
         val verifier = LinkJwsVerifier(peer.getString("spki"), expectedPeerKeyId)
         val proof = verifier.verify(peerProof, "ooro-link-peer+jws") ?: return null
