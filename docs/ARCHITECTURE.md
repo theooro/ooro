@@ -323,6 +323,43 @@ WHERE "subtotalAmount" % 1 <> 0 OR "taxAmount" % 1 <> 0 OR "totalAmount" % 1 <> 
 
 **Rollback.** Redeploy the last known-good image; do not rebuild a moving branch. Leave additive migrations in place. For an incompatible change, restore the backup to a separate database, verify it, then plan the data move. Do not edit `_prisma_migrations`. For Android, pause the rollout and ship a higher version code with the same signer; never uninstall or clear data.
 
+### Screen OS integration release
+
+The seven migrations after `main` at `7d172e13`, applied in name order by one `prisma migrate deploy` before the new API starts:
+
+| Migration | Change | While it runs |
+|---|---|---|
+| `20261231113300_link_location_lease` | New table | Nothing existing is touched |
+| `20261231194100_duty_location_assignment_epoch` | Two nullable columns, an index and a foreign key on `DutyLocationEvent` | Blocks duty location writes while the index builds; check the table's size first and use a quiet hour if it is large |
+| `20261231210000_link_location_purpose_lease` | Nullable column on `LinkGrant` | Instant |
+| `20270101190000_pulse_location_engine` | Marks retained Pulse sessions for recalculation | Rewrites those rows; Pulse is off, so normally none |
+| `20270102090000_display_command_evidence` | Nullable or defaulted columns on `DisplayCommand` and `Display` | Instant, but waits for a short lock on both |
+| `20270102100000_display_credential_renewal` | Nullable column on `Display`, new table `DisplayTokenRenewal` | Same |
+| `20270102110000_credential_renewal_keeps_assignment` | Replaces the function behind the trigger `invalidate_display_assignment` | Instant |
+
+The last one matters for every renewal. The trigger ends the driver's access and shift and cancels the open ride when a screen's token or vehicle changes, because that used to mean a new pairing. It now lets one change through: the token in `DisplayTokenRenewal` that the server issued to replace exactly the present one, with the vehicle unchanged. Apply it together with `20270102100000`; with only the earlier one, a renewal during a ride would cancel the ride. Renewal keeps the driver's access, shift, duty session, ride, pairing, campaign assignments and recorded proofs; `display-credential.integration.test.ts` checks each. No migration rewrites existing screens, shifts, rides or proofs.
+
+Compatibility, oldest supported combinations:
+
+| Player | API | Result |
+|---|---|---|
+| Released (0.3.5-rc.10 and earlier) | New | Works. Never renews, so its tokens have no end date. It reports no command list and is offered only the original command types |
+| New | Previous | Plays and reports proofs. Screen renewal answers 404: the token is kept and asked for again after six hours. Management renewal is the old immediate one, so a lost response means enrolling the device again |
+| New | New | Everything; renewal after 30 days |
+| Either | New API, previous schema | Not possible: migrate first |
+| Either | Previous API, new schema | Works; this is the rollback state |
+| Link, Pulse, live positions | New | Off unless their flags are set on both sides |
+
+Deploy order: migrations, `apps/api` and `apps/deviceos-api` together, web, then players through OTA, one canary first. `versionCode` is still 21, as on `main`: a release build needs a higher one before OTA will offer it.
+
+Going back:
+
+1. Pause the OTA campaign. Players already updated keep working with either API. Android refuses a lower version code, so a faulty player is replaced by a fixed build with a higher one and the same signer; never uninstall or clear data.
+2. Redeploy the previous API, DeviceOS API and web images. Leave all seven migrations in place, above all the replaced function: nothing in the previous release depends on the old one.
+3. A screen whose renewal was issued but not yet used when the API went back cannot sign in. The player uses a new token at once, so this is a matter of seconds; such a screen shows its pairing page and needs a recovery code.
+4. While the previous API runs, tokens that were renewed still work and their end date is not enforced.
+5. To stop renewals without a rollback there is no switch; a screen that cannot renew simply keeps its present token.
+
 ### First admin and password setup
 
 ```sh
@@ -344,7 +381,7 @@ Release builds of Screen Player and the DeviceOS agent require `OORO_ANDROID_SIG
 
 The one exception is a planned rotation from the fleet's signer: sign with an APK Signature Scheme v3 lineage (Android 9 and later), list the new certificate in `DEVICEOS_ROTATION_APPROVED_CERT_SHA256`, and register the fleet's current APK as a release before the rotated one. The API refuses any other certificate change. Rotation is one way. An updated player that no longer matches its installer verification can still confirm the version it runs, but is offered nothing new until re-verified.
 
-Never run `connectedDebugAndroidTest` with physical boards attached; use `apps/screen-android/scripts/connected-test-safe.py` against one disposable emulator. For DeviceOS-managed kiosk and silent APK updates, a separately authorized factory-fresh test board must have the DeviceOS agent as its single Device Owner (`com.ooro.deviceagent/.kiosk.DeviceOsAdminReceiver`), with Screen Player allowlisted by that controller. Player-only Device Owner provisioning (`com.ooro.screenplayer/.kiosk.OoroDeviceAdminReceiver`) is an alternative kiosk mode but does not grant the separate agent silent-install eligibility. Never reset an enrolled board or change ownership without separate authorization.
+Never run `connectedDebugAndroidTest` with physical boards attached; use `apps/screen-android/scripts/connected-test-safe.py` against one disposable emulator. For kiosk mode, reboot and silent updates, a separately authorized factory-fresh test board must have Screen Player itself as its single Device Owner (`com.ooro.screenplayer/.kiosk.OoroDeviceAdminReceiver`). Without it an update needs confirmation on the screen and `REBOOT_DEVICE` is refused. A board still owned by the earlier agent (`com.ooro.deviceagent`) gets neither from the player; moving it means a factory reset. Never reset an enrolled board or change ownership without separate authorization.
 
 ## H616 acceptance checklist
 
@@ -353,18 +390,32 @@ Run on the actual H616 hardware against staging, with release-signed builds, bef
 | Area | Steps | Pass when | Automated | Physical result |
 |---|---|---|---|---|
 | Screen pairing | Pair a factory-fresh player with a screen recovery code; re-pair the same box after clearing app data | One screen record, `PAIRED`, heartbeat within 1 minute | API | Not run |
+| Boot and automatic launch | Cold boot ten times, with and without a network | The player is in front every time without a touch; note the seconds from power to first advertisement | None on hardware | Not run |
+| Kiosk recovery | As Device Owner: press Home, Back and Recents, open the notification shade, plug in a keyboard | The passenger cannot leave the player; the technician code still opens the technician panel | Player unit tests | Not run |
+| Application restart | Send `RESTART_PLAYER`; separately force-stop the player from `adb` | Plays again by itself after the command; the command succeeds only after the restart; note what a force-stop needs | Player unit tests | Not run |
+| Device reboot | Send `REBOOT_DEVICE` as Device Owner, then on a board that is not | Succeeds only after the board has come back; refused on the other board | Player unit tests and API | Not run |
 | Device authorization | Unpair from admin while online, then while offline; try a revoked code | Removal pending until the player confirms; playback stops; revoked code refused | API | Not run |
+| Unpair and pair again | Unpair, pair the same board, then enrol it for management again | Old token refused at once; the open shift ends; earlier history is kept; management works only after the new enrolment | API | Not run |
+| Credential renewal | On a staging copy, set the saved renewal date back 31 days on a board mid-ride; repeat cutting the network during the request, and by rebooting right after it | The token changes once; shift, duty, ride and playback go on without a gap; a lost answer is repaired by the next attempt | API and player unit tests | Not run |
 | Media playback | Run image and video creatives in every assigned preset for 8 hours | No black frames, crashes or thermal throttling | Player unit tests only | Not run |
+| Remote pause and resume | `PAUSE_PLAYBACK` during an image and during a video, reboot, then `RESUME_PLAYBACK` | Acknowledged only once nothing is playing; still paused after the reboot; no proof for the paused time | Player unit tests and API | Not run |
+| Widgets and resolutions | Every preset at the panel's native resolution, and on each other panel bought | Nothing cut off, overlapping or unreadable from the passenger seat; agreed with the design owner | Browser and player unit tests | Not run |
 | Offline playback | Disconnect the network during playback; separately, reboot while offline | Plays only within the server grant (15-minute lease), then stops; no playback after an offline reboot until reauthorized | Player unit tests | Not run |
 | Network recovery | Drop and restore Wi-Fi and mobile data, including a captive portal | Manifest and heartbeat resume without touching the box | Partial | Not run |
+| Slow connection | Limit the link to 256 kbit/s with 500 ms delay and 5% loss while a new video is assigned | The accepted playlist keeps playing; the download continues where it stopped; nothing plays before its checksum matches | Player unit tests | Not run |
 | GPS | Drive a known route; deny, then restore, location permission | Fresh fixes with stated accuracy; missing location shown as missing | API | Not run |
 | Radius campaigns | With `OORO_RADIUS_POLICY` set on staging, enter and leave a test radius | Delivery and charge only inside, once per completed play | API | Not run |
 | Remote layouts | Assign, publish and roll back a layout while playing | Applied without restart; rollback restores the previous revision | API and browser | Not run |
 | Brightness control | Calibrate `dim-floor-N`; run an admin window and a driver dim; measure the panel with a light meter | Visible change on the physical panel, never below the floor, schedule restored | API only; panel effect untested | Not run |
 | Restart recovery | Cut power during playback and during a download | Boots into the player, cache passes checksum, no partial file plays | Player unit tests | Not run |
+| Power cut and proofs | Cut power 20 times at different moments of a play, and once while the disk is full | No play counted twice; a main play cut short is reported as unknown. A sponsored display that was waiting in memory is lost: expected, record it | Player unit tests | Not run |
+| Storage exhaustion | Fill the storage during playback, leave it for an hour, then free it | The current advertisement finishes, no new one starts, no crash or busy processor; waiting plays are saved and advertising resumes by itself | Player unit tests | Not run |
+| Diagnostics accuracy | `RETRIEVE_DIAGNOSTICS`; compare each value with `adb`, and disconnect the GPS | Values match the board; anything not measurable is missing, never invented | Player unit tests and API | Not run |
 | Proof of play | Compare a video recording of the screen with reported proof, including offline queueing | Every counted play happened, once | API | Not run |
-| OTA updates | Canary one box through DeviceOS with a higher version code; then a wrong-certificate APK | Update installs (may need on-device confirmation); bad APK refused | API and agent unit tests | Not run |
+| OTA updates | Canary one board with a higher version code; then a wrong-certificate APK, a damaged download and a power cut during the install | The update installs, silently only as Device Owner, and pairing, token and waiting proofs survive; each bad APK refused; the board still starts after the power cut | API and player unit tests | Not run |
 | Driver switching | Pair by driver code, start a shift, hand over to a relief driver, end duty | Only the current shift holder can dim; old shift refused | API and app unit tests | Not run |
+
+**Stop and report** on a burning smell, a battery or enclosure too hot to hold, repeated reboots, or a throttling warning. No unattended or thermal stress run, including the 8-hour playback row, until the cooling concerns are resolved and someone is present. For each row keep: date, tester, board serial, Android version, APK version and SHA-256, API commit, pass or fail, and a photo, video or log.
 
 Start with one box, then ten for at least 72 hours, before scaling.
 
