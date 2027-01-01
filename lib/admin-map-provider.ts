@@ -3,6 +3,7 @@ export const adminMapProviderEnvironment = {
   providerType: "OORO_ADMIN_MAP_PROVIDER_TYPE",
   googleBrowserKey: "OORO_ADMIN_MAP_GOOGLE_BROWSER_KEY",
   googleMapId: "OORO_ADMIN_MAP_GOOGLE_MAP_ID",
+  mapLibreStyleUrl: "OORO_ADMIN_MAP_MAPLIBRE_STYLE_URL",
   urlTemplate: "OORO_ADMIN_MAP_TILE_URL_TEMPLATE",
   apiKey: "OORO_ADMIN_MAP_TILE_API_KEY",
   authHeaderName: "OORO_ADMIN_MAP_TILE_AUTH_HEADER_NAME",
@@ -30,16 +31,26 @@ export type RasterAdminMapProvider = {
   license: string;
 };
 
-export type AdminMapProvider = GoogleMapsJsAdminProvider | RasterAdminMapProvider;
+export type MapLibreAdminMapProvider = {
+  approved: true;
+  providerType: "maplibre-gl-js";
+  delivery: "MAPLIBRE_STYLE_URL";
+  styleUrl: string;
+  attribution: string;
+  license: string;
+};
+
+export type AdminMapProvider = GoogleMapsJsAdminProvider | RasterAdminMapProvider | MapLibreAdminMapProvider;
 
 export type PublicAdminMapProvider = {
   configured: boolean;
-  providerType?: "google-maps-js" | "raster";
+  providerType?: "google-maps-js" | "raster" | "maplibre-gl-js";
   googleBrowserKey?: string;
   googleMapId?: string;
   tileUrlTemplate?: string;
   attribution?: string;
   license?: string;
+  mapLibreStyleUrl?: string;
   message?: string;
   /** Environment variable names only. Values never leave the server. */
   missing?: string[];
@@ -58,6 +69,15 @@ export function readAdminMapProvider(env: Record<string, string | undefined> = p
     if (!browserKey || browserKey.length > 256 || /[\r\n\s]/.test(browserKey)) return null;
     if (mapId && (!/^[A-Za-z0-9_-]{1,256}$/.test(mapId))) return null;
     return { approved: true, providerType, delivery: "GOOGLE_MAPS_JS", browserKey, ...(mapId ? { mapId } : {}) };
+  }
+  if (providerType === "maplibre-gl-js") {
+    const styleUrl = env[adminMapProviderEnvironment.mapLibreStyleUrl]?.trim() ?? "";
+    const attribution = env[adminMapProviderEnvironment.attribution]?.trim() ?? "";
+    const license = env[adminMapProviderEnvironment.license]?.trim() ?? "";
+    let parsed: URL | null = null;
+    try { parsed = new URL(styleUrl); } catch { /* rejected below */ }
+    if (!parsed || parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash || !parsed.pathname.toLowerCase().endsWith(".json") || !attribution || !license) return null;
+    return { approved: true, providerType, delivery: "MAPLIBRE_STYLE_URL", styleUrl, attribution, license };
   }
   if (providerType !== "raster") return null;
   const urlTemplate = env[adminMapProviderEnvironment.urlTemplate]?.trim() ?? "";
@@ -108,6 +128,9 @@ export function adminMapProviderProblems(env: Record<string, string | undefined>
     if (!value(names.googleBrowserKey)) missing.push(names.googleBrowserKey);
     else if (value(names.googleBrowserKey).length > 256 || /\s/.test(value(names.googleBrowserKey))) invalid.push(names.googleBrowserKey);
     if (value(names.googleMapId) && !/^[A-Za-z0-9_-]{1,256}$/.test(value(names.googleMapId))) invalid.push(names.googleMapId);
+  } else if (type === "maplibre-gl-js") {
+    for (const name of [names.mapLibreStyleUrl, names.attribution, names.license]) if (!value(name)) missing.push(name);
+    if (!missing.length && !readAdminMapProvider(env)) invalid.push(names.mapLibreStyleUrl);
   } else if (type && type !== "raster") {
     invalid.push(names.providerType);
   } else {
@@ -129,6 +152,9 @@ export function publicAdminMapProvider(provider: AdminMapProvider | null, env: R
       googleBrowserKey: provider.browserKey,
       ...(provider.mapId ? { googleMapId: provider.mapId } : {}),
     };
+  }
+  if (provider.delivery === "MAPLIBRE_STYLE_URL") {
+    return { configured: true, providerType: "maplibre-gl-js", mapLibreStyleUrl: provider.styleUrl, attribution: provider.attribution, license: provider.license };
   }
   return {
     configured: true,
