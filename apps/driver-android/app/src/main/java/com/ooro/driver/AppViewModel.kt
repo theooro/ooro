@@ -90,7 +90,7 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
     fun advance(next: OnboardingStep) { _step.value = next; viewModelScope.launch { database.driverState().save(DriverStateEntity(driverId = sessionStore.get()?.driverId, phone = phone, onboardingStep = next.name, driverType = "INDIVIDUAL")) } }
     suspend fun pairableVehicles() = api.pairableVehicles()
     private val _shifts = MutableStateFlow<List<ShiftOption>>(emptyList()); val shifts: StateFlow<List<ShiftOption>> = _shifts
-    fun refreshShifts() { viewModelScope.launch { runCatching { api.shiftOptions() }.onSuccess { _shifts.value = it } } }
+    fun refreshShifts() { viewModelScope.launch { runCatching { api.shiftOptions() }.onSuccess { options -> _shifts.value = options; _dashboard.value.dutySession?.let { duty -> DutySessionManager.forContext(context).syncAssignment(duty.id, options.singleOrNull { it.mine }?.activeShiftId) } } } }
     fun startShift(option: ShiftOption) { viewModelScope.launch { runCatching { api.startShift(option) }.onFailure { _message.value = it.message ?: "Unable to start the screen shift" }; refreshShifts() } }
     fun endShift(option: ShiftOption) { viewModelScope.launch { runCatching { api.endShift(option) }.onFailure { _message.value = it.message ?: "Unable to end the screen shift" }; refreshShifts() } }
     private suspend fun endOwnShifts() { api.shiftOptions().filter { it.mine }.forEach { api.endShift(it) } }

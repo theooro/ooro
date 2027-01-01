@@ -20,7 +20,7 @@ suspend fun uploadDutyLocations(queue: DutyLocationDao, send: suspend (String, L
             while (true) {
                 val points = queue.pendingFor(session, BATCH)
                 if (points.isEmpty()) break
-                val receipt = send(session, points.map { DutyLocationSample(it.id, it.dutySessionId, Instant.parse(it.timestamp), it.latitude, it.longitude, it.accuracyMeters, it.speedMps, it.bearing) })
+                val receipt = send(session, points.map { DutyLocationSample(it.id, it.dutySessionId, Instant.parse(it.timestamp), it.latitude, it.longitude, it.accuracyMeters, it.speedMps, it.bearing, it.assignmentEpoch, it.source) })
                 val ids = points.map { it.id }.toSet()
                 val accepted = ids.intersect(receipt.accepted)
                 val rejected = receipt.rejected.filterKeys { it in ids }

@@ -6,11 +6,11 @@ import { prisma } from './prisma.js'
 import { issueTokens } from './http.js'
 import { ingestPulseBatch } from './pulse-ingest.js'
 import { purgePulse, recomputePulse, sweepPulse } from './domain/pulse-store.js'
+import { PULSE_ALGORITHM } from './domain/pulse.js'
 import { CONSENT_DOCUMENTS, CONSENT_PURPOSES } from './domain/consent-documents.js'
 import { consentHash, missingConsents } from './domain/driver-consent.js'
 
 const enabled = process.env.OORO_PULSE_TESTS === 'true' && /@127\.0\.0\.1:\d+\/(ooro_test|pulse_)/.test(process.env.DATABASE_URL ?? '')
-const STEP = 111.1950802
 const MINUTE = 60_000, DAY = 86_400_000
 
 test('Pulse ingestion, consent, summaries, staff access and retention', { skip: !enabled }, async t => {
@@ -209,7 +209,8 @@ test('Pulse ingestion, consent, summaries, staff access and retention', { skip: 
     await sweepPulse(prisma)
     const read = () => prisma.pulseTripSummary.findFirstOrThrow({ where: { session: { driverId: who.id } } })
     const full = await read()
-    assert.ok(Math.abs(full.distanceMeters! - 10 * STEP) < 0.001)
+    assert.ok(Math.abs(full.distanceMeters! - 1111.9769974805074) < 0.001)
+    assert.equal(full.algorithmVersion, PULSE_ALGORITHM)
     assert.equal(full.coveredSeconds, 100)
     assert.equal(full.final, true)
     const currentSession = await prisma.pulseSession.findFirstOrThrow({ where: { driverId: who.id } })
@@ -218,7 +219,8 @@ test('Pulse ingestion, consent, summaries, staff access and retention', { skip: 
     assert.equal(await prisma.pulseTripSummary.count({ where: { session: { driverId: who.id } } }), 1)
     const concurrent = await read()
     assert.equal(concurrent.coveredSeconds, 100)
-    assert.ok(Math.abs(concurrent.distanceMeters! - 10 * STEP) < 0.001)
+    assert.equal(concurrent.algorithmVersion, PULSE_ALGORITHM)
+    assert.ok(Math.abs(concurrent.distanceMeters! - 1111.9769974805074) < 0.001)
     // Recomputing changes nothing.
     await prisma.pulseSession.updateMany({ where: { driverId: who.id }, data: { dirty: true } })
     await sweepPulse(prisma)
@@ -272,7 +274,7 @@ test('Pulse ingestion, consent, summaries, staff access and retention', { skip: 
     await purgePulse(prisma, new Date(Date.now() + 31 * DAY))
     assert.equal(await stored(who), 0)
     const kept = await prisma.pulseTripSummary.findFirstOrThrow({ where: { session: { driverId: who.id } } })
-    assert.ok(Math.abs(kept.distanceMeters! - STEP) < 0.001)
+    assert.ok(Math.abs(kept.distanceMeters! - 110.85503411686224) < 0.001)
     // A purged session is never recomputed into an empty one.
     await prisma.pulseSession.updateMany({ where: { driverId: who.id }, data: { dirty: true } })
     await sweepPulse(prisma)
