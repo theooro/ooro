@@ -122,3 +122,4 @@ html[data-theme=creative] .vehicle-studio .studio-viewport {background:radial-gr
   .vehicle-studio .studio-workspace {border-radius:0}
   .vehicle-studio .studio-action-bar {box-shadow:0 -4px 16px #0001}
 }
+.studio-export .studio-export-resolution{display:grid;flex:1 1 220px;align-items:stretch;gap:6px;max-width:280px;margin-right:0}.studio-export-resolution select{min-height:40px;max-width:100%;border:1px solid var(--studio-line);border-radius:4px;background:var(--studio-raised);color:var(--studio-text);padding:6px 10px;font-size:11px}

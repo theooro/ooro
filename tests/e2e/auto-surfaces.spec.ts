@@ -18,22 +18,21 @@ test("auto creative controls accept a grid on each placement", async ({ page }) 
     await page.getByLabel("Ad surface", { exact: true }).selectOption(value);
     await page.getByLabel("Upload placement creative").setInputFiles({ name: `${value}-grid.png`, mimeType: "image/png", buffer: grid });
     await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-filename")).toHaveText(`${value}-grid.png`);
-    // Exercise the native keyboard contract once per surface. PageUp on a
-    // range advances ten percent of its span, so this lands on .75 from .5.
+    // Keep keyboard coverage on every creative surface while limiting browser
+    // round trips on constrained CI runners. locator.press focuses and scrolls.
     const scale = page.getByLabel("Scale", { exact: true });
-    await scale.scrollIntoViewIfNeeded();
-    await scale.focus();
-    await page.keyboard.press("Home");
-    await page.keyboard.press("PageUp");
-    await expect(scale).toHaveValue("0.75");
+    await scale.press("Home");
+    await expect(scale).toHaveValue("0.5");
+    await scale.press("ArrowRight");
+    await expect(scale).toHaveValue("0.55");
     for (const label of ["Horizontal offset", "Vertical offset"]) {
       const offset = page.getByLabel(label, { exact: true });
-      await offset.focus();
-      await page.keyboard.press("Home");
-      await page.keyboard.press("ArrowRight");
+      await offset.press("Home");
+      await expect(offset).toHaveValue("-0.5");
+      await offset.press("ArrowRight");
       await expect(offset).toHaveValue("-0.49");
     }
-    await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-slider output").nth(0)).toHaveText("0.75");
+    await expect(page.locator(".studio-controls section:nth-of-type(2) .studio-slider output").nth(0)).toHaveText("0.55");
     await page.waitForTimeout(1200);
     await page.locator(".studio-viewport").screenshot({ path: `tmp/bajaj-${value}.png` });
     await expect(page.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-pressed", "true");
