@@ -5,7 +5,9 @@
  * labelled road trials before thresholds are relied on, so event indicators are off unless switched on.
  * Figures are descriptive only: nothing here may affect pay, penalties or eligibility.
  */
-export const PULSE_ALGORITHM = 'pulse-1'
+import { LOCATION_ENGINE_VERSION, filterLocationRoute } from './location-engine.js'
+
+export const PULSE_ALGORITHM = `pulse-2-${LOCATION_ENGINE_VERSION}`
 
 export const pulseEnabled = (env: NodeJS.ProcessEnv = process.env) => env.OORO_PULSE_ENABLED === 'true'
 
@@ -21,6 +23,9 @@ export function pulseConfig(env: NodeJS.ProcessEnv = process.env) {
     maxGapSeconds: number('MAX_GAP_SECONDS', 35),
     /** Faster than this between two fixes, or reported, is not believed. */
     maxSpeedMps: number('MAX_SPEED_MPS', 55),
+    /** Provisional acceleration noise in the versioned constant-velocity route filter. */
+    locationAccelerationNoiseMps2: number('LOCATION_ACCELERATION_NOISE_MPS2', 1.5),
+    locationInnovationGateSigma: number('LOCATION_INNOVATION_GATE_SIGMA', 4.5),
     maxSpeedAccuracyMps: number('MAX_SPEED_ACCURACY_MPS', 2),
     stationarySpeedMps: number('STATIONARY_SPEED_MPS', 0.5),
     eventIndicators: env.OORO_PULSE_EVENT_INDICATORS === 'true',
@@ -94,6 +99,47 @@ export function aggregatePulse(points: PulsePoint[], window: PulseWindow, config
   if (points.some(point => point.accuracyM > config.maxAccuracyMeters)) flags.add('LOW_ACCURACY_SAMPLES')
   if (usable.length && usable.every(point => reported(point) === null)) flags.add('NO_REPORTED_SPEED')
 
+  // Retain raw rows unchanged. Only samples outside assignment exclusions feed the
+  // route filter, and each excluded window creates a fresh filter segment.
+  const segments: PulsePoint[][] = []
+  let segment: PulsePoint[] = []
+  const flush = () => { if (segment.length) segments.push(segment); segment = [] }
+  for (const point of usable) {
+    const at = serverMs(point)
+    if (window.excluded.some(([from, to]) => at >= +from && at < +to)) { flush(); continue }
+    const previous = segment.at(-1)
+    if (previous && window.excluded.some(([from, to]) => serverMs(previous) < +to && at > +from)) flush()
+    segment.push(point)
+  }
+  flush()
+  const filteredSegments = segments.map(points => filterLocationRoute(points, {
+    accelerationNoiseMps2: config.locationAccelerationNoiseMps2,
+    innovationGateSigma: config.locationInnovationGateSigma,
+    maxSpeedMps: config.maxSpeedMps,
+    maxGapSeconds: config.maxGapSeconds,
+  }))
+  const rejectedFilterPoints = filteredSegments.flat().filter(result => result.disposition === 'OUTLIER')
+  if (rejectedFilterPoints.length) {
+    flags.add('FILTERED_GPS_OUTLIERS')
+  }
+  // A rejected observation is a coverage break. Do not join its neighbours and
+  // claim distance through a period for which the route has no accepted fix.
+  const routeSegments: PulsePoint[][] = []
+  for (const results of filteredSegments) {
+    let accepted: PulsePoint[] = []
+    const flushRoute = () => { if (accepted.length) routeSegments.push(accepted); accepted = [] }
+    for (const result of results) {
+      if (result.disposition === 'GAP_RESET') flags.add('GAPS')
+      if (result.latitude === null || result.longitude === null || result.disposition === 'GAP_RESET') {
+        flushRoute()
+        if (result.latitude !== null && result.longitude !== null) accepted.push({ ...result.point, latitude: result.latitude, longitude: result.longitude })
+        continue
+      }
+      accepted.push({ ...result.point, latitude: result.latitude, longitude: result.longitude })
+    }
+    flushRoute()
+  }
+
   let distance = 0, covered = 0, eventSeconds = 0, turnSeconds = 0
   const speeds: Array<{ speed: number; seconds: number }> = []
   const counts = { accelerations: 0, brakings: 0, turns: 0 }
@@ -102,29 +148,36 @@ export function aggregatePulse(points: PulsePoint[], window: PulseWindow, config
   for (let i = 1; i < usable.length; i++) {
     const a = usable[i - 1]!, b = usable[i]!
     const seconds = (serverMs(b) - serverMs(a)) / 1000
-    if (window.excluded.some(([from, to]) => serverMs(a) < +to && serverMs(b) > +from)) continue
-    if (seconds > config.maxGapSeconds) { flags.add('GAPS'); continue }
-    let meters = metersBetween(a, b)
-    if (meters / seconds > config.maxSpeedMps) { flags.add('IMPLAUSIBLE_JUMPS'); continue }
-    const from = reported(a), to = reported(b)
-    const known = from !== null && to !== null
-    if (known && from < config.stationarySpeedMps && to < config.stationarySpeedMps) meters = 0
-    covered += seconds
-    distance += meters
-    speeds.push({ speed: known ? (from + to) / 2 : meters / seconds, seconds })
-    if (!config.eventIndicators || !known || seconds > config.maxEventIntervalSeconds) continue
-    eventSeconds += seconds
-    const previous: Manoeuvre | null = last?.end === a ? last : null
-    const rate = (to - from) / seconds
-    const change = rate >= config.accelerationMps2 ? 1 : rate <= -config.brakingMps2 ? -1 : 0
-    if (change && previous?.change !== change) counts[change === 1 ? 'accelerations' : 'brakings']++
-    let turning = false
-    if (a.bearingDeg !== null && b.bearingDeg !== null && Math.min(from, to) >= config.minTurnSpeedMps) {
-      turnSeconds += seconds
-      turning = Math.abs(((b.bearingDeg - a.bearingDeg + 540) % 360) - 180) / seconds >= config.turnDegreesPerSecond
-      if (turning && !previous?.turning) counts.turns++
+    if (seconds > 0 && metersBetween(a, b) / seconds > config.maxSpeedMps) flags.add('IMPLAUSIBLE_JUMPS')
+  }
+  for (const route of routeSegments) {
+    for (let i = 1; i < route.length; i++) {
+      const a = route[i - 1]!, b = route[i]!
+      const seconds = (serverMs(b) - serverMs(a)) / 1000
+      if (window.excluded.some(([from, to]) => serverMs(a) < +to && serverMs(b) > +from)) continue
+      if (seconds > config.maxGapSeconds) { flags.add('GAPS'); continue }
+      let meters = metersBetween(a, b)
+      if (meters / seconds > config.maxSpeedMps) { flags.add('IMPLAUSIBLE_JUMPS'); continue }
+      const from = reported(a), to = reported(b)
+      const known = from !== null && to !== null
+      if (known && from < config.stationarySpeedMps && to < config.stationarySpeedMps) meters = 0
+      covered += seconds
+      distance += meters
+      speeds.push({ speed: known ? (from + to) / 2 : meters / seconds, seconds })
+      if (!config.eventIndicators || !known || seconds > config.maxEventIntervalSeconds) continue
+      eventSeconds += seconds
+      const previous: Manoeuvre | null = last?.end === a ? last : null
+      const rate = (to - from) / seconds
+      const change = rate >= config.accelerationMps2 ? 1 : rate <= -config.brakingMps2 ? -1 : 0
+      if (change && previous?.change !== change) counts[change === 1 ? 'accelerations' : 'brakings']++
+      let turning = false
+      if (a.bearingDeg !== null && b.bearingDeg !== null && Math.min(from, to) >= config.minTurnSpeedMps) {
+        turnSeconds += seconds
+        turning = Math.abs(((b.bearingDeg - a.bearingDeg + 540) % 360) - 180) / seconds >= config.turnDegreesPerSecond
+        if (turning && !previous?.turning) counts.turns++
+      }
+      last = { end: b, change, turning }
     }
-    last = { end: b, change, turning }
   }
 
   const windowStart = +window.start
@@ -146,7 +199,7 @@ export function aggregatePulse(points: PulsePoint[], window: PulseWindow, config
     coveredSeconds: covered,
     coverage,
     sampleCount: points.length,
-    usableCount: usable.length,
+    usableCount: routeSegments.reduce((count, route) => count + route.length, 0),
     distanceMeters: covered ? distance : null,
     medianSpeedMps: percentile(speeds, 0.5),
     p85SpeedMps: percentile(speeds, 0.85),
