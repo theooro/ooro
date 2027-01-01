@@ -41,13 +41,14 @@ class CommandLifecycleTest {
         shadowOf(context.packageManager).apply { addActivityIfNotPresent(launcher); addIntentFilterForActivity(launcher, filter) }
     }
 
-    private class Api(private vararg val commands: DeviceCommand, private val closed: Boolean = false) : DeviceApi by unused() {
+    private class Api(private vararg val commands: DeviceCommand, private val closed: Boolean = false, var answer: () -> String? = { "PROCESSING" }) : DeviceApi by unused() {
         val results = mutableListOf<CommandResult>()
         val events = java.util.Collections.synchronizedList(mutableListOf<String>())
         override suspend fun pendingCommands(credentials: DeviceCredentials) = commands.toList()
-        override suspend fun reportCommandProgress(credentials: DeviceCredentials, commandId: String, status: String) {
+        override suspend fun reportCommandProgress(credentials: DeviceCredentials, commandId: String, status: String): String? {
             events += "$commandId $status"
-            if (closed) throw DeviceApiException(DeviceFailureKind.NETWORK_UNAVAILABLE, 409, "commands", code = "COMMAND_CLOSED")
+            if (closed) throw refused(409, "COMMAND_CLOSED")
+            return if (status == "PROCESSING") answer() else status
         }
         override suspend fun acknowledgeCommand(credentials: DeviceCredentials, result: CommandResult) { results += result }
     }
@@ -95,6 +96,63 @@ class CommandLifecycleTest {
         assertEquals("asked once, never run", 1, api.events.size)
     }
 
+    /** Nothing may run on an old answer: the command waits and runs once when the server confirms it. */
+    @Test fun aCommandTheServerDidNotAuthorizeWaits() = runBlocking {
+        val unanswered: List<() -> String?> = listOf({ throw refused(null, null) }, { throw refused(503, null) }, { throw refused(401, "DEVICE_UNAUTHORIZED") }, { null }, { "QUEUED" })
+        for (type in listOf("RESTART_PLAYER", "HEALTH_CHECK", "UNPAIR")) for (answer in unanswered) {
+            val waiting = command(type)
+            val api = Api(waiting, answer = answer)
+            var ran = 0
+            CommandProcessor(context, api, store) { ran++ }.poll()
+            assertNull(type, shadowOf(context).nextStartedActivity)
+            assertEquals(type, 0, ran)
+            assertTrue("$type claims nothing", api.results.isEmpty())
+            // Commands still waiting from the rounds before are asked about too.
+            assertEquals("asked once in a poll", 1, api.events.count { it == "${waiting.id} PROCESSING" })
+        }
+    }
+
+    @Test fun aWaitingCommandRunsOnceWhenTheServerConfirmsIt() = runBlocking {
+        val check = command("HEALTH_CHECK")
+        val api = Api(check, answer = { throw refused(null, null) })
+        var ran = 0
+        CommandProcessor(context, api, store) { ran++ }.poll()
+        api.answer = { "PROCESSING" }
+        repeat(2) { CommandProcessor(context, api, store) { ran++ }.poll() }
+        assertEquals(1, ran)
+        assertEquals("SUCCEEDED", api.results.last { it.commandId == check.id }.status)
+    }
+
+    @Test fun aCommandTheServerAlreadySettledIsNeverCarriedOut() = runBlocking {
+        for (type in listOf("RESTART_PLAYER", "HEALTH_CHECK", "UNPAIR")) for (settled in listOf("ACKNOWLEDGED", "FAILED", "CANCELLED", "EXPIRED")) {
+            val api = Api(command(type), answer = { settled })
+            var ran = 0
+            repeat(2) { CommandProcessor(context, api, store) { ran++ }.poll() }
+            assertNull(shadowOf(context).nextStartedActivity)
+            assertEquals("$type $settled", 0, ran)
+            assertEquals("$type $settled asked once", 1, api.events.size)
+            assertTrue("still paired", store.credentials() != null)
+        }
+    }
+
+    @Test fun aCancelledUnpairDoesNotUnpairTheScreen() = runBlocking {
+        val api = Api(command("UNPAIR"), closed = true)
+        CommandProcessor(context, api, store).poll()
+        assertTrue(api.results.isEmpty())
+        assertTrue(store.credentials() != null)
+    }
+
+    /** One broken command must not hold up the others, but a dead connection ends the batch. */
+    @Test fun onlyALostConnectionStopsTheRestOfTheBatch() = runBlocking {
+        for ((status, ran) in listOf(500 to 1, null to 0)) {
+            val broken = command("HEALTH_CHECK"); val good = command("HEALTH_CHECK")
+            var asked = 0; var reports = 0
+            val api = Api(broken, good, answer = { if (asked++ == 0) throw refused(status, null) else "PROCESSING" })
+            CommandProcessor(context, api, store) { reports++ }.poll()
+            assertEquals(ran, reports)
+        }
+    }
+
     @Test fun commandsWaitingBehindAnotherAreReportedReceived() = runBlocking {
         val first = command("HEALTH_CHECK"); val second = command("HEALTH_CHECK")
         val api = Api(first, second)
@@ -127,10 +185,10 @@ class CommandLifecycleTest {
                     var read = 0
                     while (read < body.size) read += reader.read(body, read, body.size - read)
                     received += head.first(); received += String(body)
-                    socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".toByteArray())
+                    socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 32\r\nConnection: close\r\n\r\n{\"data\":{\"status\":\"PROCESSING\"}}".toByteArray())
                 }
             }
-            runBlocking { HttpDeviceApi("http://127.0.0.1:${server.localPort}").reportCommandProgress(store.credentials()!!, "abc", "PROCESSING") }
+            assertEquals("PROCESSING", runBlocking { HttpDeviceApi("http://127.0.0.1:${server.localPort}").reportCommandProgress(store.credentials()!!, "abc", "PROCESSING") })
         }
         assertEquals("POST /api/device/commands/abc/ack HTTP/1.1", received.poll())
         assertEquals("""{"status":"PROCESSING"}""", received.poll())
@@ -143,6 +201,7 @@ class CommandLifecycleTest {
     }
 
     private companion object {
+        fun refused(status: Int?, code: String?) = DeviceApiException(DeviceFailureKind.NETWORK_UNAVAILABLE, status, "commands", code = code)
         fun unused(): DeviceApi = Proxy.newProxyInstance(DeviceApi::class.java.classLoader, arrayOf(DeviceApi::class.java)) { _, method, _ -> error("unexpected ${method.name}") } as DeviceApi
     }
 }

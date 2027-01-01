@@ -1273,6 +1273,8 @@ app.post('/api/deviceos/commands/:commandId/ack', async (request, reply) => {
   // A repeated or stale acknowledgement answers with the current command: refusing it would leave
   // the agent retrying it ahead of every later command.
   if (!deviceOsAckApplies(command, input.status)) return ok(request, asDeviceOsJson(command), reply)
+  // PROCESSING asks to start the command, which an expired one may not.
+  if (input.status === 'PROCESSING' && isCommandExpired(command.expiresAt)) throw new ApiError('COMMAND_EXPIRED', 'Command expired before it was started', 409)
   const updated = await prisma.$transaction(async (tx) => {
     const [row] = await tx.deviceOsCommand.updateManyAndReturn({ where: { id: command.id, status: command.status }, data: { status: input.status, acknowledgedAt: new Date(), failedAt: input.status === 'FAILED' ? new Date() : null, errorCode: input.errorCode ?? null, errorMessage: input.errorMessage ?? null, payload: input.metadata ? { ...(command.payload as Record<string, unknown> | null ?? {}), result: input.metadata } as any : undefined } })
     if (!row) throw new ApiError('COMMAND_STATE_CONFLICT', 'Command changed while it was being acknowledged; retry', 409)

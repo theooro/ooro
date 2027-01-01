@@ -35,6 +35,21 @@ private val allowedDeviceCommands = setOf(
 internal fun commandIdIsValid(id: String): Boolean = runCatching { UUID.fromString(id); true }.getOrDefault(false)
 internal fun commandIsExpired(expiresAt: Instant?, now: Instant): Boolean = expiresAt != null && !now.isBefore(expiresAt)
 internal fun supportedDeviceCommand(type: String): Boolean = type.uppercase() in allowedDeviceCommands
+/**
+ * Every command here is authorized by the server at the moment it starts; none may run on an old answer. That is
+ * separate from cached playback, which has its own lease and continues offline, as do settings already applied.
+ * UNVERIFIED (no answer, or one that settles nothing) leaves the command waiting until it can be asked again or expires.
+ */
+internal enum class StartPermission { AUTHORIZED, CLOSED, UNVERIFIED }
+/** An API older than command progress answers DELIVERED. */
+internal fun startPermission(serverStatus: String?): StartPermission = when (serverStatus) {
+    "PROCESSING", "DELIVERED" -> StartPermission.AUTHORIZED
+    "ACKNOWLEDGED", "SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED" -> StartPermission.CLOSED
+    else -> StartPermission.UNVERIFIED
+}
+internal fun startRefusal(code: String?): StartPermission =
+    if (code in closedCommandCodes) StartPermission.CLOSED else StartPermission.UNVERIFIED
+private val closedCommandCodes = setOf("COMMAND_EXPIRED", "COMMAND_CLOSED", "NOT_FOUND")
 internal fun shouldFinalizeAcknowledgedUnpair(confirmedUnpairPending: Boolean, hasAcknowledgedUnpair: Boolean): Boolean =
     confirmedUnpairPending && hasAcknowledgedUnpair
 internal enum class ReceiptRecovery { RETRY_ACK, FAIL_INTERRUPTED, FAIL_EXPIRED, WAIT_FOR_RESUME, REPLAY_NOT_STARTED, NONE }
@@ -59,6 +74,9 @@ class CommandProcessor(
     private val receipts = CommandReceiptStore(context)
     /** This player is about to be replaced: whatever is left waits for the new one. */
     private var restartLaunched = false
+    /** Commands this poll could not get permission for. They wait for the next poll. */
+    private val unverified = mutableSetOf<String>()
+    private var serverUnreachable = false
 
     suspend fun poll() {
         com.ooro.screenplayer.RuntimeDiagnostics.increment(com.ooro.screenplayer.RuntimeDiagnostics.Counter.COMMAND_POLL)
@@ -83,15 +101,16 @@ class CommandProcessor(
             processingMutex.withLock { commands.forEach { journal(it, credentials) } }
             val mayContinue = coroutineScope {
                 val waiting = commands.drop(1)
-                if (waiting.isNotEmpty()) launch { waiting.forEach { if (receipts.get(it.id)?.phase == CommandReceiptPhase.RECEIVED) reportProgress(credentials, it.id, it.type, "RECEIVED") } }
-                commands.all { command -> process(command, credentials); store.credentials() != null && !restartLaunched }
+                if (waiting.isNotEmpty()) launch { waiting.forEach { if (receipts.get(it.id)?.phase == CommandReceiptPhase.RECEIVED) reportReceived(credentials, it.id) } }
+                commands.all { command -> process(command, credentials); store.credentials() != null && !restartLaunched && !serverUnreachable }
             }
             if (!mayContinue) return
             // Under the same lock as execution: another poll's command that is still running looks
             // exactly like one a dead process left behind. The journal is read after the lock is held.
             processingMutex.withLock {
                 receipts.forDevice(credentials.deviceId).forEach { receipt ->
-                    if (restartLaunched) return
+                    if (restartLaunched || serverUnreachable) return
+                    if (receipt.commandId in unverified) return@forEach
                     when (receiptRecovery(receipt.phase, commandIsExpired(receipt.expiresAt, Instant.now()))) {
                         ReceiptRecovery.RETRY_ACK -> receipt.result?.let { acknowledge(credentials, receipt, it) }
                         ReceiptRecovery.FAIL_INTERRUPTED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_INTERRUPTED", "Previous execution was interrupted; action was not repeated"))
@@ -119,15 +138,27 @@ class CommandProcessor(
         ).also(receipts::put)
     }
 
-    /** Progress is information only: it is tried once, briefly, and its loss stops nothing. False when the server has closed the command. */
-    private suspend fun reportProgress(credentials: DeviceCredentials, commandId: String, commandType: String, status: String): Boolean = try {
-        api.reportCommandProgress(credentials, commandId, status)
-        true
+    /** Information only: tried once, briefly, and its loss stops nothing. */
+    private suspend fun reportReceived(credentials: DeviceCredentials, commandId: String) {
+        try {
+            api.reportCommandProgress(credentials, commandId, "RECEIVED")
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w("OoroScreen", "command receipt not recorded commandId=$commandId", error)
+        }
+    }
+
+    private suspend fun requestStart(credentials: DeviceCredentials, commandId: String): StartPermission = try {
+        startPermission(api.reportCommandProgress(credentials, commandId, "PROCESSING"))
     } catch (error: kotlinx.coroutines.CancellationException) {
         throw error
     } catch (error: Exception) {
-        Log.w("OoroScreen", "command progress not recorded status=$status commandId=$commandId", error)
-        !ackRefusedForGood(commandType.uppercase(), (error as? com.ooro.screenplayer.api.DeviceApiException)?.code)
+        val refusal = error as? com.ooro.screenplayer.api.DeviceApiException
+        Log.w("OoroScreen", "command not authorized commandId=$commandId", error)
+        // No answer at all: the remaining commands would only wait for the same timeout.
+        if (refusal?.status == null) serverUnreachable = true
+        startRefusal(refusal?.code)
     }
 
     private suspend fun process(command: com.ooro.screenplayer.api.DeviceCommand, credentials: DeviceCredentials) = processingMutex.withLock {
@@ -182,10 +213,13 @@ class CommandProcessor(
         val received = receipt.copy(phase = CommandReceiptPhase.RECEIVED, updatedAt = System.currentTimeMillis())
         receipts.put(received)
         val receivedAt = Instant.now()
-        if (!reportProgress(credentials, command.id, command.type, "PROCESSING")) {
-            // Cancelled or expired on the server since it was fetched: it must not be carried out.
-            receipts.put(received.copy(phase = CommandReceiptPhase.ACKED, result = failure(received, "FAILED", "COMMAND_CLOSED", "Command was closed before execution"), updatedAt = System.currentTimeMillis()))
-            return
+        when (requestStart(credentials, command.id)) {
+            StartPermission.AUTHORIZED -> Unit
+            StartPermission.UNVERIFIED -> { unverified += command.id; return }
+            StartPermission.CLOSED -> {
+                receipts.put(received.copy(phase = CommandReceiptPhase.ACKED, result = failure(received, "FAILED", "COMMAND_CLOSED", "Command was closed before execution"), updatedAt = System.currentTimeMillis()))
+                return
+            }
         }
 
         if (command.type.uppercase() in setOf("RESTART_PLAYER", "RESTART_APP")) {
@@ -335,4 +369,4 @@ class CommandProcessor(
 private fun Long.toInstant(): Instant = Instant.ofEpochMilli(this)
 
 /** The command expired, was cancelled or is unknown. Unpair keeps retrying: it decides what may still play. */
-internal fun ackRefusedForGood(commandType: String, code: String?) = commandType != "UNPAIR" && code in setOf("COMMAND_EXPIRED", "COMMAND_CLOSED", "NOT_FOUND")
+internal fun ackRefusedForGood(commandType: String, code: String?) = commandType != "UNPAIR" && code in closedCommandCodes

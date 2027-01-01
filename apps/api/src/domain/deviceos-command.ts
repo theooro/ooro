@@ -14,7 +14,8 @@ const PROGRESS = ['QUEUED', 'DELIVERED', 'RECEIVED', 'PROCESSING', 'PENDING_USER
  * outcome stands, and a late progress report cannot move a command backwards.
  */
 export function deviceOsAckApplies(current: { status: string; errorCode: string | null }, next: string): boolean {
-  if (current.status === 'FAILED' && DEVICEOS_EXPIRY_CODES.includes(current.errorCode ?? '')) return true
+  // Its own outcome may still replace a timeout, but asking to start must not bring the command back.
+  if (current.status === 'FAILED' && DEVICEOS_EXPIRY_CODES.includes(current.errorCode ?? '')) return !['RECEIVED', 'PROCESSING'].includes(next)
   const from = PROGRESS.indexOf(current.status)
   if (from === -1) return false
   const to = PROGRESS.indexOf(next)

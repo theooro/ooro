@@ -4,6 +4,7 @@ import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import com.ooro.screenplayer.sync.StartPermission
 import org.json.JSONObject
 import java.time.Instant
 
@@ -20,6 +21,8 @@ internal class CommandProcessor(
     private val journal: CommandJournal,
     private val fetch: () -> List<DeviceOsCommand>,
     private val acknowledge: (String, CommandResult) -> Unit,
+    /** Asks the server whether the command may start now and returns the status it holds. */
+    private val requestStart: (String) -> String?,
     private val execute: (DeviceOsCommand) -> CommandResult,
     private val now: () -> Instant = Instant::now,
 ) {
@@ -44,6 +47,15 @@ internal class CommandProcessor(
             receipt.started -> CommandResult("FAILED", "COMMAND_INTERRUPTED")
             receipt.command.expiresAt?.let { !now().isBefore(Instant.parse(it)) } == true -> CommandResult("FAILED", "COMMAND_EXPIRED")
             else -> {
+                // A journalled command may have been cancelled since: an old answer never starts one.
+                when (startPermission(receipt.command.id)) {
+                    StartPermission.AUTHORIZED -> Unit
+                    StartPermission.UNVERIFIED -> return
+                    StartPermission.CLOSED -> {
+                        journal.put(deviceId, receipt.copy(result = CommandResult("FAILED", "COMMAND_CLOSED"), acknowledged = true))
+                        return
+                    }
+                }
                 journal.put(deviceId, receipt.copy(started = true))
                 execute(receipt.command)
             }
@@ -57,6 +69,14 @@ internal class CommandProcessor(
             if (error.message?.startsWith("API_404") != true) throw error
         }
         journal.put(deviceId, finished.copy(acknowledged = true))
+    }
+
+    private fun startPermission(commandId: String): StartPermission = try {
+        com.ooro.screenplayer.sync.startPermission(requestStart(commandId))
+    } catch (error: IllegalStateException) {
+        // Any other failure ends this poll, and the command waits for the next one.
+        if (error.message?.startsWith("API_404") != true && error.message?.contains("COMMAND_EXPIRED") != true) throw error
+        StartPermission.CLOSED
     }
 
     companion object { private val lock = Any() }
@@ -82,6 +102,7 @@ internal class PreferencesCommandJournal(context: Context) : CommandJournal {
 internal fun pollCommands(context: Context, credentials: ManagementCredentials, api: ManagementApi) {
     CommandProcessor(PreferencesCommandJournal(context), { api.commands(credentials) },
         { id, result -> api.acknowledgeCommand(credentials, id, result.status, result.errorCode) },
+        { id -> api.startCommand(credentials, id) },
         { command -> executeCommand(context, command) }).poll(credentials.managedDeviceId)
 }
 

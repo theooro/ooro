@@ -112,6 +112,11 @@ test('DeviceOS PostgreSQL integration: enrollment, scoping, authorization, and r
     assert.deepEqual(await pollCommands(deviceOneHeaders), [])
     assert.equal((await row(silent)).status, 'FAILED')
     assert.equal((await row(silent)).errorCode, 'EXPIRED_UNACKNOWLEDGED')
+    // Asking to start it does not bring it back, whether or not the timeout has been recorded yet.
+    assert.equal((await acknowledge(deviceOneHeaders, 'PROCESSING', silent)).json().data.status, 'FAILED')
+    const unmarked = (await enqueue(adminHeaders)).json().data.id as string
+    await prisma.deviceOsCommand.update({ where: { id: unmarked }, data: { expiresAt: past } })
+    assert.equal((await acknowledge(deviceOneHeaders, 'PROCESSING', unmarked)).json().error.code, 'COMMAND_EXPIRED')
     // The device's own result, arriving late, is the truth.
     assert.equal((await acknowledge(deviceOneHeaders, 'SUCCEEDED', silent)).statusCode, 200)
     const recovered = await row(silent)

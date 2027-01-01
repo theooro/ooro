@@ -11,9 +11,32 @@ class ManagementCommandsTest {
         override fun all(deviceId: String) = records.filterKeys { it.first == deviceId }.values.toList().let { if (unordered) it.reversed() else it }
         override fun put(deviceId: String, receipt: CommandReceipt) { records[deviceId to receipt.command.id] = receipt }
     }
+    private fun agent(journal: CommandJournal, fetch: () -> List<DeviceOsCommand>, acknowledge: (String, CommandResult) -> Unit,
+        execute: (DeviceOsCommand) -> CommandResult, now: () -> Instant = Instant::now, requestStart: (String) -> String? = { "PROCESSING" }) =
+        CommandProcessor(journal, fetch, acknowledge, requestStart, execute, now)
+
+    /** A command saved before the connection was lost may have been cancelled since. */
+    @Test fun aSavedCommandRunsOnlyOnceTheServerConfirmsIt() {
+        val journal = Journal(); var actions = 0
+        val act: (DeviceOsCommand) -> CommandResult = { actions++; CommandResult("SUCCEEDED") }
+        journal.put("device", CommandReceipt(command))
+        for (answer in listOf<(String) -> String?>({ throw TransportException(java.io.IOException("offline")) }, { error("API_503:null") }, { error("API_409:COMMAND_STATE_CONFLICT") }, { null })) {
+            runCatching { agent(journal, { emptyList() }, { _, _ -> }, act, requestStart = answer).poll("device") }
+            assertEquals(0, actions); assertFalse(journal.all("device").single().acknowledged)
+        }
+        repeat(2) { agent(journal, { emptyList() }, { _, _ -> }, act).poll("device") }
+        assertEquals(1, actions)
+    }
+    @Test fun aCancelledExpiredOrFinishedCommandIsNeverRun() {
+        for (answer in listOf<(String) -> String?>({ "CANCELLED" }, { "FAILED" }, { "ACKNOWLEDGED" }, { "SUCCEEDED" }, { error("API_404:NOT_FOUND") }, { error("API_409:COMMAND_EXPIRED") })) {
+            val journal = Journal()
+            agent(journal, { listOf(command) }, { _, _ -> error("nothing to report") }, { error("must not execute") }, requestStart = answer).poll("device")
+            assertTrue(journal.all("device").single().acknowledged)
+        }
+    }
     @Test fun pollsAndAcknowledgesOnlyAfterPersistingTheResult() {
         val journal = Journal(); var actions = 0; var acknowledgements = 0
-        val processor = CommandProcessor(journal, { listOf(command) }, { _, result ->
+        val processor = agent(journal, { listOf(command) }, { _, result ->
             assertEquals(result, journal.all("device").single().result); acknowledgements++
         }, { actions++; CommandResult("SUCCEEDED") })
         processor.poll("device"); processor.poll("device")
@@ -21,33 +44,33 @@ class ManagementCommandsTest {
     }
     @Test fun acknowledgementRetryAfterRestartDoesNotRepeatTheAction() {
         val journal = Journal(); var actions = 0
-        try { CommandProcessor(journal, { listOf(command) }, { _, _ -> error("network") }, { actions++; CommandResult("SUCCEEDED") }).poll("device") }
+        try { agent(journal, { listOf(command) }, { _, _ -> error("network") }, { actions++; CommandResult("SUCCEEDED") }).poll("device") }
         catch (_: IllegalStateException) { }
         var result: CommandResult? = null
-        CommandProcessor(journal, { emptyList() }, { _, value -> result = value }, { error("must not execute") }).poll("device")
+        agent(journal, { emptyList() }, { _, value -> result = value }, { error("must not execute") }).poll("device")
         assertEquals(1, actions); assertEquals("SUCCEEDED", result?.status)
     }
     @Test fun interruptedActionIsFailedWithoutRepeatingIt() {
         val journal = Journal(); journal.put("device", CommandReceipt(command, started = true))
         var result: CommandResult? = null
-        CommandProcessor(journal, { emptyList() }, { _, value -> result = value }, { error("must not repeat") }).poll("device")
+        agent(journal, { emptyList() }, { _, value -> result = value }, { error("must not repeat") }).poll("device")
         assertEquals("COMMAND_INTERRUPTED", result?.errorCode)
     }
     @Test fun expiredCommandNeverExecutes() {
         val journal = Journal(); var result: CommandResult? = null
-        CommandProcessor(journal, { listOf(command) }, { _, value -> result = value }, { error("expired") }, { Instant.parse("2031-01-01T00:00:00Z") }).poll("device")
+        agent(journal, { listOf(command) }, { _, value -> result = value }, { error("expired") }, { Instant.parse("2031-01-01T00:00:00Z") }).poll("device")
         assertEquals("COMMAND_EXPIRED", result?.errorCode)
     }
     @Test fun receiptsAreScopedToTheEnrolledDevice() {
         val journal = Journal(); journal.put("other", CommandReceipt(command, started = true))
         var actions = 0
-        CommandProcessor(journal, { listOf(command) }, { _, _ -> }, { actions++; CommandResult("SUCCEEDED") }).poll("device")
+        agent(journal, { listOf(command) }, { _, _ -> }, { actions++; CommandResult("SUCCEEDED") }).poll("device")
         assertEquals(1, actions); assertFalse(journal.all("other").single().acknowledged)
     }
     @Test fun entireBatchIsJournaledBeforeFirstAcknowledgement() {
         val journal = Journal()
         val second = command.copy(id = "second")
-        try { CommandProcessor(journal, { listOf(command, second) }, { _, _ -> error("network") }, { CommandResult("UNSUPPORTED", "DEVICE_OWNER_REQUIRED") }).poll("device") }
+        try { agent(journal, { listOf(command, second) }, { _, _ -> error("network") }, { CommandResult("UNSUPPORTED", "DEVICE_OWNER_REQUIRED") }).poll("device") }
         catch (_: IllegalStateException) { }
         assertEquals(setOf("command", "second"), journal.all("device").map { it.command.id }.toSet())
         assertFalse(journal.all("device").single { it.command.id == "second" }.started)
@@ -55,7 +78,7 @@ class ManagementCommandsTest {
     @Test fun aCommandTheServerNoLongerHasDoesNotBlockLaterOnes() {
         val journal = Journal(); val sent = mutableListOf<String>()
         val second = command.copy(id = "second")
-        CommandProcessor(journal, { listOf(command, second) }, { id, _ ->
+        agent(journal, { listOf(command, second) }, { id, _ ->
             if (id == "command") error("API_404:NOT_FOUND") else sent += id
         }, { CommandResult("UNSUPPORTED", "DEVICE_OWNER_REQUIRED") }).poll("device")
         assertEquals(listOf("second"), sent)
@@ -67,7 +90,7 @@ class ManagementCommandsTest {
         val release = java.util.concurrent.CountDownLatch(1)
         val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
         val actions = java.util.concurrent.atomic.AtomicInteger()
-        val processor = CommandProcessor(journal, { listOf(command) }, { _, _ -> }, {
+        val processor = agent(journal, { listOf(command) }, { _, _ -> }, {
             actions.incrementAndGet(); entered.countDown()
             check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
             CommandResult("SUCCEEDED")
@@ -89,7 +112,7 @@ class ManagementCommandsTest {
     @Test fun persistsServerOrderEvenWhenPreferencesEnumerateInAnotherOrder() {
         val journal = Journal(unordered = true); val executed = mutableListOf<String>()
         val first = command.copy(id = "first"); val second = command.copy(id = "second")
-        CommandProcessor(journal, { listOf(first, second) }, { _, _ -> }, {
+        agent(journal, { listOf(first, second) }, { _, _ -> }, {
             executed.add(it.id); CommandResult("SUCCEEDED")
         }).poll("device")
         assertEquals(listOf("first", "second"), executed)

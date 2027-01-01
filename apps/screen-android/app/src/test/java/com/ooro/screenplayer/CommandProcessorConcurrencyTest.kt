@@ -47,6 +47,7 @@ class CommandProcessorConcurrencyTest {
                 finish.await()
                 throw IllegalStateException("manifest unavailable")
             }
+            override suspend fun reportCommandProgress(credentials: DeviceCredentials, commandId: String, status: String): String? = status
             override suspend fun acknowledgeCommand(credentials: DeviceCredentials, result: CommandResult) { acknowledged += result }
         }
 

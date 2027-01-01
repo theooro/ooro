@@ -43,6 +43,8 @@ class ManagementApi {
         if (metadata != null) body.put("metadata", metadata)
         request("/api/deviceos/commands/$commandId/ack", "POST", credentials.token, body)
     }
+    fun startCommand(credentials: ManagementCredentials, commandId: String): String? =
+        request("/api/deviceos/commands/$commandId/ack", "POST", credentials.token, JSONObject().put("status", "PROCESSING")).optJSONObject("data")?.optString("status")
     fun report(credentials: ManagementCredentials, targetId: String, state: String, idempotencyKey: String, fields: JSONObject = JSONObject()) { request("/api/deviceos/targets/$targetId/events", "POST", credentials.token, fields.put("state", state).put("idempotencyKey", idempotencyKey)) }
     fun download(credentials: ManagementCredentials, releaseId: String, destination: File, expectedBytes: Long): Long = transport { fetch(credentials, releaseId, destination, expectedBytes) }
     private fun fetch(credentials: ManagementCredentials, releaseId: String, destination: File, expectedBytes: Long): Long {
