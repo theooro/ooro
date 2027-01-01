@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.ooro.screenplayer.data.DeliveryQuotaEntity
 import com.ooro.screenplayer.data.OoroDatabase
 import com.ooro.screenplayer.data.PlaybackJournal
+import com.ooro.screenplayer.data.persistEventually
 import com.ooro.screenplayer.model.ProofOfPlay
 import java.time.Instant
 import kotlinx.coroutines.runBlocking
@@ -84,6 +85,28 @@ class PlaybackJournalTest {
         restart()
         assertEquals(0, PlaybackJournal(db).recover(2))
         assertTrue(proofs().isEmpty())
+    }
+
+    /** SQLite refuses to grow past max_page_count exactly as it does on a full disk. */
+    @Test fun aFinishedPlayIsKeptOnceAFullDiskHasRoomAgain() = runBlocking {
+        db.close()
+        db = Room.inMemoryDatabaseBuilder(context, OoroDatabase::class.java).allowMainThreadQueries().build()
+        fun limit(pages: String) = db.openHelper.writableDatabase.query("PRAGMA max_page_count = $pages").use { it.moveToFirst() }
+        grant(3)
+        val journal = PlaybackJournal(db)
+        journal.begin(play(), 1, reserve = true)
+        val finished = play().copy(success = true, actualPlayedMs = 10_000, appVersion = "x".repeat(200_000))
+        limit("1")
+        val refused = runCatching { journal.finish(finished) }.exceptionOrNull()
+        // SQLite has already rolled back by itself; the simulator reports that second rollback instead of "disk is full".
+        assertTrue("$refused", refused is android.database.sqlite.SQLiteException)
+        assertEquals("nothing half written", 0, proofs().size)
+        val waits = mutableListOf<Long>()
+        persistEventually(wait = { waits += it; if (waits.size == 3) limit("1000000") }) { journal.finish(finished) }
+        assertEquals(listOf(1_000L, 2_000L, 4_000L), waits)
+        assertTrue(proofs().single().getBoolean("success"))
+        assertEquals(2, remaining())
+        assertEquals(0, journal.recover(2))
     }
 
     @Test fun aStartThatNeverReachedTheScreenLeavesNoTrace() = runBlocking {

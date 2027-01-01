@@ -870,6 +870,13 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 _currentCreative.value = item
                 playbackPositionMs = 0
                 reportPlayback(item, "PLAYING")
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // Storage refused the start, so this showing is not a play and is never reported as one.
+                Log.e("OoroPlayback", "play not recorded; storage refused the start reason=${error.javaClass.simpleName}")
+                delay(item.durationSeconds.coerceAtLeast(1) * 1_000L)
+                if (session == null) _playbackOffset.value += 1
             } finally { startingItems.remove(item.id) }
         }
     }
@@ -888,7 +895,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     fun creativePosition(item: ManifestItem, positionMs: Long) { if (session?.itemId == item.id) playbackPositionMs = positionMs.coerceAtLeast(0) }
     private suspend fun finishPlayback(event: ProofOfPlay) {
         com.ooro.screenplayer.sync.recordProofThenSchedule(
-            record = { journal.finish(event); refreshPersistedQuotas() },
+            record = { persistEventually { journal.finish(event) }; runCatching { refreshPersistedQuotas() } },
             schedule = { ProofSyncScheduler.enqueue(context, "playback-recorded") },
         )
     }
@@ -904,7 +911,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             val authenticatedEnd = trustedScheduleTime(activeAuthorization, credentials.screenId, SystemClock.elapsedRealtime(), currentBootCount())
             val endedAt = authenticatedEnd ?: Instant.now()
             val proofShown = ProofOfPlay(eventId = eventId, manifestVersion = sponsorManifest, screenId = credentials.screenId, deviceId = deviceId, campaignId = item.campaignId, creativeId = item.creativeId, scheduleItemId = item.id, startedAt = endedAt.minusMillis(displayedMs), endedAt = endedAt, expectedDurationMs = item.durationSeconds * 1_000L, actualPlayedMs = displayedMs, success = true, appVersion = BuildConfig.VERSION_NAME, assetId = item.assetId, slot = "SPONSORED", deliveryGrantId = quota.id, deliveryQuotaRevision = quota.revision, timingVerified = authenticatedEnd != null)
-            if (!journal.recordShown(proofShown, currentBootCount(), requiresReservation)) {
+            if (!persistEventually { journal.recordShown(proofShown, currentBootCount(), requiresReservation) }) {
                 Log.w("OoroPlayback", "sponsored delivery withheld: authorized quota unavailable campaignId=${item.campaignId} creativeId=${item.creativeId}")
                 return@launch
             }

@@ -1,10 +1,32 @@
 package com.ooro.screenplayer.data
 
+import android.util.Log
 import androidx.room.withTransaction
 import com.ooro.screenplayer.model.ProofOfPlay
 import com.ooro.screenplayer.repository.proofPayload
 import java.time.Instant
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import org.json.JSONObject
+
+/**
+ * Repeats a write that storage refuses, such as on a full disk, until it is kept. Every write here is one
+ * transaction, so a refused one left nothing behind. If the process ends first, [PlaybackJournal.recover] reports the play.
+ */
+internal suspend fun <T> persistEventually(wait: suspend (Long) -> Unit = { delay(it) }, write: suspend () -> T): T {
+    var pause = 1_000L
+    while (true) {
+        try {
+            return write()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.e("OoroPlayback", "playback record not saved; retrying reason=${error.javaClass.simpleName}")
+        }
+        wait(pause)
+        pause = (pause * 2).coerceAtMost(60_000L)
+    }
+}
 
 /**
  * The durable side of a play: STARTED here, then exactly one proof (completed, interrupted, failed or
