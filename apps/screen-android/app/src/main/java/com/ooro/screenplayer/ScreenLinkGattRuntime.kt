@@ -34,6 +34,7 @@ internal class ScreenLinkGattRuntime(
     private val enabled: () -> Boolean,
     private val onPhoneLocation: (LinkDriverLocation) -> Unit = {},
     private val onState: (String) -> Unit = {},
+    private val pulseEnabled: () -> Boolean = { com.ooro.screenplayer.BuildConfig.PULSE_ENABLED },
 ) : AutoCloseable {
     private val app = context.applicationContext
     private var handshake: LinkGattHandshake? = null
@@ -93,7 +94,7 @@ internal class ScreenLinkGattRuntime(
             // backend signature. Only that signature can release a screen-origin batch.
             val receiptText = runCatching { controlReceiptAssembler.accept(frame, SystemClock.elapsedRealtime()) }.getOrNull()
             if (receiptText != null) {
-                screenOutbox.acknowledge(String(receiptText, Charsets.UTF_8), receipts)
+                acceptBackendReceipt(String(receiptText, Charsets.UTF_8))
                 return null
             }
             val attempt = runCatching { receiver?.accept(frame, trustedNow, clockTrusted = true) }
@@ -182,8 +183,8 @@ internal class ScreenLinkGattRuntime(
         }
     }
 
-    private suspend fun stageScreenPulse(credentials: DeviceCredentials, trustedNow: Long) {
-        if (!com.ooro.screenplayer.BuildConfig.PULSE_ENABLED || credentials.screenId.isBlank() || producerId != credentials.deviceId) return
+    internal suspend fun stageScreenPulse(credentials: DeviceCredentials, trustedNow: Long) {
+        if (!pulseEnabled() || credentials.screenId.isBlank() || producerId != credentials.deviceId) return
         val localAuthorization = ScreenPulseAuthorization.current(SystemClock.elapsedRealtime()) ?: return
         if (localAuthorization.screenId != credentials.screenId || localAuthorization.producerId != producerId) return
         val verifier = LinkPeerAuthorization(signingSpki, signingKid, identity.keyId, identity.publicSpki)
@@ -223,7 +224,7 @@ internal class ScreenLinkGattRuntime(
         }
     }
 
-    private suspend fun acknowledgePulseRows(screenId: String) {
+    internal suspend fun acknowledgePulseRows(screenId: String) {
         for (entry in screenOutbox.history()) {
             when (entry.state) {
                 LinkOutbox.State.ACCEPTED -> db.screenPulseDao().acknowledge(entry.eventId, screenId)
@@ -232,6 +233,8 @@ internal class ScreenLinkGattRuntime(
             }
         }
     }
+
+    internal fun acceptBackendReceipt(receipt: String): Boolean = screenOutbox.acknowledge(receipt, receipts)
 
     private fun sendReceiptToPhone(receipt: String) {
         val device = connectedDevice ?: return
