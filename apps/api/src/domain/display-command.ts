@@ -23,7 +23,17 @@ export const DISPLAY_COMMAND_DELIVERY_LEASE_MS = 60_000
 
 export const displayCommandTypes = ['SYNC_MANIFEST', 'REFRESH_MANIFEST', 'RESTART_PLAYER', 'HEALTH_CHECK', 'UNPAIR'] as const
 export type DisplayCommandType = typeof displayCommandTypes[number]
-export type DisplayCommandState = 'QUEUED' | 'DELIVERED' | 'ACKNOWLEDGED' | 'FAILED' | 'EXPIRED' | 'CANCELLED'
+export type DisplayCommandState = 'QUEUED' | 'DELIVERED' | 'RECEIVED' | 'PROCESSING' | 'ACKNOWLEDGED' | 'FAILED' | 'EXPIRED' | 'CANCELLED'
+
+/** No outcome yet, in the order a command moves through them. */
+export const DISPLAY_COMMAND_OPEN_STATES = ['QUEUED', 'DELIVERED', 'RECEIVED', 'PROCESSING'] satisfies DisplayCommandState[]
+const openOrder = (state: string) => (DISPLAY_COMMAND_OPEN_STATES as string[]).indexOf(state)
+
+/** A progress report that arrives after a later one, or after the outcome. It is answered but changes nothing. */
+export function isLateCommandProgress(current: string, next: DisplayCommandState): boolean {
+  if (openOrder(next) === -1) return false
+  return ['ACKNOWLEDGED', 'FAILED'].includes(current) || openOrder(current) >= openOrder(next)
+}
 
 export function commandExpiresAt(now = new Date()): Date {
   return new Date(now.getTime() + DISPLAY_COMMAND_TTL_MS)
@@ -40,14 +50,15 @@ export function commandBelongsToDevice(commandDisplayId: string, authenticatedDi
 export function commandStatusFromDeviceAck(status: 'RECEIVED' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED' | 'UNSUPPORTED'): DisplayCommandState {
   if (status === 'SUCCEEDED') return 'ACKNOWLEDGED'
   if (status === 'FAILED' || status === 'UNSUPPORTED') return 'FAILED'
-  return 'DELIVERED'
+  return status
 }
 
 export function assertCommandCanBeAcknowledged(current: string, next: DisplayCommandState): void {
   if (current === next) return
   if (current === 'QUEUED' && next === 'DELIVERED') return
   if (current === 'QUEUED' && next === 'CANCELLED') return
-  if (current === 'DELIVERED' && ['ACKNOWLEDGED', 'FAILED'].includes(next)) return
+  if (['DELIVERED', 'RECEIVED', 'PROCESSING'].includes(current) && ['ACKNOWLEDGED', 'FAILED'].includes(next)) return
+  if (current !== 'QUEUED' && openOrder(current) !== -1 && openOrder(next) > openOrder(current)) return
   throw new ApiError('COMMAND_STATE_CONFLICT', `Command cannot move from ${current} to ${next}`, 409)
 }
 

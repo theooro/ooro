@@ -212,7 +212,7 @@ export function AdminCampaignEditor({ campaignId }: { campaignId?: string }) {
     finally { setBusy(false); }
   }
   const assignmentStatus = (assignment: Assignment) => campaignAssignmentPlaybackStatus(assignment.display, campaignId ?? "", Date.now());
-  const syncStatus = (assignment: Assignment) => { const state = assignment.display.commands?.[0]?.status; if (state === "FAILED") return "SYNC REQUEST FAILED"; if (state === "SUCCEEDED") return "SYNC COMMAND ACKNOWLEDGED"; if (["DELIVERED", "RECEIVED", "PROCESSING"].includes(state ?? "")) return "SYNC COMMAND SENT"; if (state === "QUEUED") return "SYNC COMMAND QUEUED"; return "NO PENDING SYNC COMMAND"; };
+  const syncStatus = (assignment: Assignment) => { const state = assignment.display.commands?.[0]?.status; if (state === "FAILED") return "SYNC REQUEST FAILED"; if (state === "ACKNOWLEDGED") return "SYNC COMMAND ACKNOWLEDGED"; if (["DELIVERED", "RECEIVED", "PROCESSING"].includes(state ?? "")) return "SYNC COMMAND SENT"; if (state === "QUEUED") return "SYNC COMMAND QUEUED"; return "NO PENDING SYNC COMMAND"; };
   const selectableLibraryCreatives = libraryCreatives.filter(item => !snapshot?.creatives?.some(attached => attached.id === item.id || Boolean(item.asset?.storageKey && attached.asset?.storageKey === item.asset.storageKey)));
   const screenTypes = [...new Set(screens.map(screen => screen.screenType).filter((type): type is string => Boolean(type)))].sort();
   const visibleScreens = filterScreens(screens, screenTypeFilter, screenQuery);

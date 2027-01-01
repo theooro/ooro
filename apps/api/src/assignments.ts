@@ -12,6 +12,7 @@ import {
   response,
 } from './http.js'
 import { ApiError, forbidden, notFound } from './errors.js'
+import { DISPLAY_COMMAND_OPEN_STATES } from './domain/display-command.js'
 import { getDisplayConnectivity } from './domain/display-health.js'
 import { expired } from './domain/driver-activation.js'
 import { lockDriver, missingConsents, trackingConsentedSince, onPhoneClock } from './domain/driver-consent.js'
@@ -89,7 +90,7 @@ async function close(tx: Tx, s: DriverShift, now: Date, actor: Actor, requestId:
     where: {
       displayId: s.displayId,
       commandType: 'TEMPORARY_DIM',
-      status: { in: ['QUEUED', 'DELIVERED', 'RECEIVED', 'PROCESSING'] },
+      status: { in: DISPLAY_COMMAND_OPEN_STATES },
     },
     data: { status: 'CANCELLED' },
   })
@@ -605,7 +606,7 @@ export function registerAssignments(app: FastifyInstance) {
       const previous = await tx.displayCommand.findFirst({ where: { displayId, commandType }, orderBy: { createdAt: 'desc' } })
       const version = Math.max(Date.now(), Number((previous?.payload as Prisma.JsonObject)?.version ?? 0) + 1)
       await tx.displayCommand.updateMany({
-        where: { displayId, commandType: { in: [commandType, 'TEMPORARY_DIM'] }, status: { in: ['QUEUED','DELIVERED'] } },
+        where: { displayId, commandType: { in: [commandType, 'TEMPORARY_DIM'] }, status: { in: DISPLAY_COMMAND_OPEN_STATES } },
         data: { status: 'CANCELLED', cancelledAt: new Date() },
       })
       const command = await tx.displayCommand.create({ data: {

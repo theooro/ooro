@@ -49,7 +49,7 @@ import { accrueDuty, accrueRide } from './domain/compensation.js'
 import { proofKey } from './domain/proof-retention.js'
 import { sealPayoutValue, validPayoutValue } from './domain/payout-data.js'
 import { cutoffBefore, maxPlaybackAgeDays, playbackRefusal } from './domain/playback-authorization.js'
-import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand } from './domain/display-command.js'
+import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, DISPLAY_COMMAND_DELIVERY_LEASE_MS, isCommandExpired, safeCommandError, sameIdempotentCommand, DISPLAY_COMMAND_OPEN_STATES, isLateCommandProgress } from './domain/display-command.js'
 import { DEVICEOS_COMMAND_TTL_MS, DEVICEOS_OPEN_STATES, deviceOsAckApplies } from './domain/deviceos-command.js'
 import { canonicalProofId, canonicalProofStatus, proofIdentityBelongsToDisplay, proofPlaybackCompleted, proofDurationFitsElapsed } from './domain/proof-policy.js'
 import { completeMfaChallenge, mfaFreshMillis, resetAdminMfa, startMfaChallenge, stepUpMfa, unlockEnrollment } from './domain/admin-mfa.js'
@@ -1149,11 +1149,11 @@ app.post('/api/device/pair', async (request, reply) => {
       const adminRemovalPending = Boolean(recovery) && owner.pairingStatus === 'REMOVAL_PENDING' && ['DISABLED', 'UNPAIRED'].includes(owner.state)
       if (!safelyReleased && !adminRemovalPending) throw new ApiError('DEVICE_ALREADY_PAIRED', 'This device is already registered to another screen', 409)
       await tx.display.update({ where: { id: owner.id }, data: { deviceId: 'deleted:' + owner.id + ':' + randomUUID(), deviceTokenHash: null, state: 'DELETED', pairingStatus: 'UNPAIRED', pairedAt: null } })
-      await tx.displayCommand.updateMany({ where: { displayId: owner.id, commandType: 'UNPAIR', status: { in: ['QUEUED', 'DELIVERED', 'PROCESSING'] } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_SCREEN_RECOVERY' } })
+      await tx.displayCommand.updateMany({ where: { displayId: owner.id, commandType: 'UNPAIR', status: { in: DISPLAY_COMMAND_OPEN_STATES } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_SCREEN_RECOVERY' } })
       await tx.auditLog.create({ data: { actorRole: 'SCREEN_PLAYER', action: safelyReleased ? 'SCREEN_DEVICE_ID_RECLAIMED_FROM_DELETED_RECORD' : 'SCREEN_DEVICE_ID_RECLAIMED_AFTER_ADMIN_REMOVAL', entityType: 'Display', entityId: owner.id, before: { state: owner.state, pairingStatus: owner.pairingStatus, hadDeviceCredential: owner.deviceTokenHash !== null }, after: { state: 'DELETED', pairingStatus: 'UNPAIRED', credentialRevoked: owner.deviceTokenHash !== null, reassignedToDisplayId: displayId }, requestId: request.id } })
     }
     if (legacy) { const consumed = await tx.displayPairingCode.updateMany({ where: { id: legacy.id, consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, data: { consumedAt: new Date() } }); if (consumed.count !== 1) throw new ApiError('INVALID_PAIRING_CODE', 'Pairing code is invalid or revoked', 400) }
-    await tx.displayCommand.updateMany({ where: { displayId, commandType: 'UNPAIR', status: { in: ['QUEUED', 'DELIVERED', 'PROCESSING'] } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_SCREEN_REPAIR' } })
+    await tx.displayCommand.updateMany({ where: { displayId, commandType: 'UNPAIR', status: { in: DISPLAY_COMMAND_OPEN_STATES } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_SCREEN_REPAIR' } })
     const updated = await tx.display.update({ where: { id: displayId }, data: { deviceId: input.deviceId, deviceTokenHash: hashSecret(token), state: 'READY', pairingStatus: 'PAIRING_PENDING', pairedAt: null, appVersion: input.appVersion, manufacturer: input.manufacturer, model: input.model, androidVersion: input.androidVersion } })
     await tx.auditLog.create({ data: { actorRole: 'SCREEN_PLAYER', action: 'SCREEN_PLAYER_RECOVERY_ACCEPTED', entityType: 'Display', entityId: updated.id, after: { pairingStatus: updated.pairingStatus, appVersion: input.appVersion }, requestId: request.id } })
     return updated
@@ -1741,7 +1741,7 @@ app.post('/api/device/heartbeat', async (request, reply) => {
       await tx.display.update({ where: { id: display.id }, data: { tags: [...display.tags.filter(tag => tag !== 'cap:live-layout-v1'), ...(supportsLiveLayout === true ? ['cap:live-layout-v1'] : [])], appVersion: input.appVersion, manifestVersion: input.manifestVersion, ...(supportsSponsoredSlot !== undefined ? { supportsSponsoredSlot } : {}), ...(supportsDeliveryQuota === true ? { supportsDeliveryQuota: true } : {}), state: ['DISABLED','BLOCKED','MAINTENANCE','UNPAIRED'].includes(display.state) ? display.state : input.screenState ?? input.playbackState ?? 'READY', pairingStatus: nextPairingStatus, pairedAt: nextPairingStatus === 'PAIRED' ? (display.pairedAt ?? authenticatedHeartbeatAt) : null, lastHeartbeatAt: authenticatedHeartbeatAt, ...(hasLocation ? { lastLatitude: latitude, lastLongitude: longitude, lastLocationAccuracy: input.accuracyMeters, lastLocationAt: locationOccurredAt } : {}), currentCampaignId: input.currentCampaignId, currentCreativeId: input.currentCreativeId, currentAssetId: input.currentAssetId, currentPlaybackState: input.playbackState, currentPlaybackStartedAt: input.playbackStartedAt, currentPlaybackPositionMs: input.playbackPositionMs, currentExpectedDurationMs: input.expectedDurationMs, ...(input.playbackState && input.playbackState !== 'PLAYING' ? { currentCampaignId: input.currentCampaignId ?? null, currentCreativeId: input.currentCreativeId ?? null, currentAssetId: input.currentAssetId ?? null, currentPlaybackStartedAt: input.playbackStartedAt ?? null, currentPlaybackPositionMs: input.playbackPositionMs ?? null, currentExpectedDurationMs: input.expectedDurationMs ?? null } : {}), manufacturer: input.manufacturer, model: input.model, androidVersion: input.androidVersion ?? input.deviceVersion, batteryLevel: input.batteryLevel, chargingState: input.chargingState, lastNetworkType: input.networkType } })
     return row
   })
-  const latest = await buildDisplayManifest(display.id); if (!['UNPAIRED','DISABLED'].includes(display.state) && latest.manifest.version !== (input.manifestVersion ?? -1)) { try { await prisma.$transaction(async (tx) => { const pending = await tx.displayCommand.findFirst({ where: { displayId: display.id, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: ['QUEUED', 'DELIVERED'] } }, select: { id: true } }); if (!pending) await tx.displayCommand.create({ data: { displayId: display.id, commandType: 'REFRESH_MANIFEST', payload: { manifestVersion: latest.manifest.version }, expiresAt: null } }); }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }); } catch (error) { if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2034') throw error } }
+  const latest = await buildDisplayManifest(display.id); if (!['UNPAIRED','DISABLED'].includes(display.state) && latest.manifest.version !== (input.manifestVersion ?? -1)) { try { await prisma.$transaction(async (tx) => { const pending = await tx.displayCommand.findFirst({ where: { displayId: display.id, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: DISPLAY_COMMAND_OPEN_STATES } }, select: { id: true } }); if (!pending) await tx.displayCommand.create({ data: { displayId: display.id, commandType: 'REFRESH_MANIFEST', payload: { manifestVersion: latest.manifest.version }, expiresAt: null } }); }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }); } catch (error) { if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2034') throw error } }
   const commands = await prisma.displayCommand.findMany({ where: { displayId: display.id, status: 'QUEUED', OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, orderBy: { createdAt: 'asc' }, take: 20, select: { id: true, commandType: true, payload: true, expiresAt: true } })
   return ok(request, { accepted: true, heartbeatId: hb.id, serverTime: new Date(), currentManifestVersion: latest.manifest.version, manifestUpdateAvailable: latest.manifest.version !== (input.manifestVersion ?? -1), commands: asJson(commands) }, reply)
 })
@@ -1767,9 +1767,9 @@ app.get('/api/device/commands', async (request, reply) => {
   const display = await authenticateDisplay(request)
   const now = new Date()
   // Most polls find nothing: answer those with one indexed read, so screens can poll often.
-  if (!await prisma.displayCommand.findFirst({ where: { displayId: display.id, status: { in: ['QUEUED', 'DELIVERED'] } }, select: { id: true } })) return ok(request, [], reply)
+  if (!await prisma.displayCommand.findFirst({ where: { displayId: display.id, status: { in: DISPLAY_COMMAND_OPEN_STATES } }, select: { id: true } })) return ok(request, [], reply)
   await prisma.displayCommand.updateMany({
-    where: { displayId: display.id, status: { in: ['QUEUED', 'DELIVERED'] }, expiresAt: { lte: now } },
+    where: { displayId: display.id, status: { in: DISPLAY_COMMAND_OPEN_STATES }, expiresAt: { lte: now } },
     data: { status: 'EXPIRED', failedAt: now, error: 'Command expired before acknowledgement' },
   })
   // Re-deliver after a lease timeout. The player persists command execution
@@ -1789,7 +1789,12 @@ app.get('/api/device/commands', async (request, reply) => {
     orderBy: { createdAt: 'asc' },
     take: 20,
   })
-  if (!commands.length) return ok(request, [], reply)
+  // Work the screen started but never reported on is offered again too, keeping the progress already shown.
+  const unreported = await prisma.displayCommand.updateManyAndReturn({
+    where: { displayId: display.id, status: { in: ['RECEIVED', 'PROCESSING'] }, deliveredAt: { lt: refreshLeaseExpiredAt }, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+    data: { deliveredAt: now },
+  })
+  if (!commands.length && !unreported.length) return ok(request, [], reply)
   // A concurrent poll or handover can revoke a command after selection.
   const deliveredAt = new Date()
   const claimed = await prisma.displayCommand.updateManyAndReturn({
@@ -1797,8 +1802,7 @@ app.get('/api/device/commands', async (request, reply) => {
       OR: [{ expiresAt: null }, { expiresAt: { gt: deliveredAt } }] },
     data: { status: 'DELIVERED', deliveredAt },
   })
-  const byId = new Map(claimed.map(c => [c.id, c]))
-  return ok(request, asJson(commands.map(c => byId.get(c.id)).filter(Boolean)), reply)
+  return ok(request, asJson([...claimed, ...unreported].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())), reply)
 })
 app.post('/api/device/commands/:commandId/ack', async (request, reply) => {
   const display = await authenticateDisplay(request)
@@ -1809,12 +1813,13 @@ app.post('/api/device/commands/:commandId/ack', async (request, reply) => {
   const nextStatus = commandStatusFromDeviceAck(input.status)
   if (isCommandExpired(command.expiresAt, new Date()) && command.status !== 'ACKNOWLEDGED' && command.status !== 'FAILED') throw new ApiError('COMMAND_EXPIRED', 'Command expired before acknowledgement', 409)
   if (['CANCELLED', 'EXPIRED'].includes(command.status) && command.status !== nextStatus) throw new ApiError('COMMAND_CLOSED', 'Command is closed', 409)
+  if (isLateCommandProgress(command.status, nextStatus)) return ok(request, command, reply)
   assertCommandCanBeAcknowledged(command.status, nextStatus)
 
   if (command.status === nextStatus && ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus)) return ok(request, command, reply)
   const updated = await prisma.$transaction(async (tx) => {
     const [acknowledged] = await tx.displayCommand.updateManyAndReturn({ where: { id: commandId, displayId: display.id, status: command.status,
-      OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, data: { status: nextStatus, acknowledgedAt: new Date(), failedAt: nextStatus === 'FAILED' ? new Date() : undefined, error: safeCommandError(input.errorMessage) } })
+      OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }, data: ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus) ? { status: nextStatus, acknowledgedAt: new Date(), failedAt: nextStatus === 'FAILED' ? new Date() : undefined, error: safeCommandError(input.errorMessage) } : { status: nextStatus } })
     if (!acknowledged) throw new ApiError('COMMAND_STATE_CONFLICT', 'Command changed before acknowledgement', 409)
     if (['TEMPORARY_DIM', 'WINDOW_SCHEDULE'].includes(command.commandType) && ['ACKNOWLEDGED', 'FAILED'].includes(nextStatus)) {
       await tx.auditLog.create({ data: { actorId: null, actorRole: 'DEVICE', action: `BRIGHTNESS_${nextStatus}`, entityType: 'Display', entityId: display.id, after: { commandId, commandType: command.commandType }, requestId: request.id } })
@@ -2201,12 +2206,12 @@ app.delete('/api/admin/displays/:displayId', async (request, reply) => {
     const assignments = await tx.displayCampaignAssignment.findMany({ where: { displayId, active: true }, select: { campaignId: true } })
     await tx.displayCampaignAssignment.updateMany({ where: { displayId }, data: { active: false } })
     await tx.inventoryAllocation.updateMany({ where: { screenId: displayId, status: { in: ['RESERVED', 'ACTIVE'] } }, data: { status: 'CANCELLED' } })
-    await tx.displayCommand.updateMany({ where: { displayId, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: ['QUEUED', 'DELIVERED'] } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_SCREEN_REMOVAL' } })
+    await tx.displayCommand.updateMany({ where: { displayId, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: DISPLAY_COMMAND_OPEN_STATES } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_SCREEN_REMOVAL' } })
     await tx.displayPairingCode.updateMany({ where: { displayId, consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } })
     let commandId: string | null = null
     const paired = Boolean(display.deviceTokenHash)
     if (paired) {
-      const existing = await tx.displayCommand.findFirst({ where: { displayId, commandType: 'UNPAIR', status: { in: ['QUEUED', 'DELIVERED'] } }, orderBy: { createdAt: 'desc' } })
+      const existing = await tx.displayCommand.findFirst({ where: { displayId, commandType: 'UNPAIR', status: { in: DISPLAY_COMMAND_OPEN_STATES } }, orderBy: { createdAt: 'desc' } })
       const command = existing
         ? await tx.displayCommand.update({ where: { id: existing.id }, data: { payload: { deleteAfterUnpair: true }, status: 'QUEUED', deliveredAt: null, acknowledgedAt: null, failedAt: null, error: null, expiresAt: null } })
         : await tx.displayCommand.create({ data: { displayId, commandType: 'UNPAIR', payload: { deleteAfterUnpair: true }, expiresAt: null } })
@@ -2229,11 +2234,11 @@ app.post('/api/admin/displays/:displayId/unpair', async (request, reply) => {
     await revokeDriverAccess(tx, { displayId }, auth, request.id)
     await tx.displayCampaignAssignment.updateMany({ where: { displayId }, data: { active: false } })
     await tx.inventoryAllocation.updateMany({ where: { screenId: displayId, status: { in: ['RESERVED', 'ACTIVE'] } }, data: { status: 'CANCELLED' } })
-    await tx.displayCommand.updateMany({ where: { displayId, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: ['QUEUED', 'DELIVERED'] } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_UNPAIR' } })
+    await tx.displayCommand.updateMany({ where: { displayId, commandType: { in: ['REFRESH_MANIFEST', 'SYNC_MANIFEST'] }, status: { in: DISPLAY_COMMAND_OPEN_STATES } }, data: { status: 'CANCELLED', error: 'SUPERSEDED_BY_UNPAIR' } })
     await tx.displayPairingCode.updateMany({ where: { displayId, consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } })
     let command = null
     if (display.deviceTokenHash) {
-      const existing = await tx.displayCommand.findFirst({ where: { displayId, commandType: 'UNPAIR', status: { in: ['QUEUED', 'DELIVERED'] } }, orderBy: { createdAt: 'desc' } })
+      const existing = await tx.displayCommand.findFirst({ where: { displayId, commandType: 'UNPAIR', status: { in: DISPLAY_COMMAND_OPEN_STATES } }, orderBy: { createdAt: 'desc' } })
       command = existing
         ? await tx.displayCommand.update({ where: { id: existing.id }, data: { payload: {}, status: 'QUEUED', deliveredAt: null, acknowledgedAt: null, failedAt: null, error: null, expiresAt: null } })
         : await tx.displayCommand.create({ data: { displayId, commandType: 'UNPAIR', payload: {}, expiresAt: null } })
@@ -2647,7 +2652,7 @@ app.get('/api/admin/displays/:displayId/commands', async (request, reply) => {
   const display = await prisma.display.findUnique({ where: { id: displayId }, select: { id: true } })
   if (!display) throw notFound('Screen not found')
   const now = new Date()
-  await prisma.displayCommand.updateMany({ where: { displayId, status: { in: ['QUEUED', 'DELIVERED'] }, expiresAt: { lte: now } }, data: { status: 'EXPIRED', failedAt: now, error: 'Command expired before acknowledgement' } })
+  await prisma.displayCommand.updateMany({ where: { displayId, status: { in: DISPLAY_COMMAND_OPEN_STATES }, expiresAt: { lte: now } }, data: { status: 'EXPIRED', failedAt: now, error: 'Command expired before acknowledgement' } })
   const commands = await prisma.displayCommand.findMany({ where: { displayId }, orderBy: { createdAt: 'desc' }, take: 100, select: { id: true, displayId: true, commandType: true, status: true, createdAt: true, deliveredAt: true, acknowledgedAt: true, failedAt: true, cancelledAt: true, expiresAt: true, error: true } })
   return ok(request, asJson(commands.map(command => ({ ...command, error: safeCommandError(command.error) ?? null }))), reply)
 })

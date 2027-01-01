@@ -62,6 +62,11 @@ test('the control centre classifies every assigned screen and retries each at mo
   assert.equal(problems.matching, 6)
   assert.deepEqual(problems.rows.map(row => row.state), ['SYNC_FAILED', 'NOT_ELIGIBLE'])
 
+  // A screen that has started the sync is still pending, so it is not sent a second one.
+  await db.displayCommand.updateMany({ where: { displayId: pending.id }, data: { status: 'PROCESSING' } })
+  const syncing = (await campaignDelivery(db, campaign.id, {}, now)).rows[4]
+  assert.deepEqual([syncing.state, syncing.desiredManifest], ['SYNC_PENDING', 9])
+
   // Outside its window a campaign is not expected to be playing.
   await db.campaign.update({ where: { id: campaign.id }, data: { startsAt: new Date(now.getTime() + 86_400_000) } })
   assert.equal((await campaignDelivery(db, campaign.id, {}, now)).counts.NO_RECENT_PLAY, undefined)

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ApiError } from '../errors.js'
-import { assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, isCommandExpired, sameDisplayCommandRequest, sameIdempotentCommand, safeCommandError } from './display-command.js'
+import { isLateCommandProgress, assertCommandCanBeAcknowledged, commandBelongsToDevice, commandExpiresAt, commandStatusFromDeviceAck, isCommandExpired, sameDisplayCommandRequest, sameIdempotentCommand, safeCommandError } from './display-command.js'
 
 test('command state lifecycle permits delivery and one terminal acknowledgement', () => {
-  assert.equal(commandStatusFromDeviceAck('RECEIVED'), 'DELIVERED')
-  assert.equal(commandStatusFromDeviceAck('PROCESSING'), 'DELIVERED')
+  assert.equal(commandStatusFromDeviceAck('RECEIVED'), 'RECEIVED')
+  assert.equal(commandStatusFromDeviceAck('PROCESSING'), 'PROCESSING')
   assert.equal(commandStatusFromDeviceAck('SUCCEEDED'), 'ACKNOWLEDGED')
   assert.equal(commandStatusFromDeviceAck('FAILED'), 'FAILED')
   assert.equal(commandStatusFromDeviceAck('UNSUPPORTED'), 'FAILED')
@@ -16,6 +16,18 @@ test('command state lifecycle permits delivery and one terminal acknowledgement'
   assert.throws(() => assertCommandCanBeAcknowledged('ACKNOWLEDGED', 'FAILED'), (error) => error instanceof ApiError && error.statusCode === 409)
   assert.throws(() => assertCommandCanBeAcknowledged('EXPIRED', 'ACKNOWLEDGED'), (error) => error instanceof ApiError && error.statusCode === 409)
   assert.throws(() => assertCommandCanBeAcknowledged('DELIVERED', 'CANCELLED'), (error) => error instanceof ApiError && error.statusCode === 409)
+})
+
+test('progress moves forward only, and an outcome may follow any delivered state', () => {
+  assert.doesNotThrow(() => assertCommandCanBeAcknowledged('DELIVERED', 'PROCESSING'))
+  assert.doesNotThrow(() => assertCommandCanBeAcknowledged('RECEIVED', 'PROCESSING'))
+  for (const from of ['DELIVERED', 'RECEIVED', 'PROCESSING']) for (const to of ['ACKNOWLEDGED', 'FAILED'] as const) assert.doesNotThrow(() => assertCommandCanBeAcknowledged(from, to))
+  assert.throws(() => assertCommandCanBeAcknowledged('QUEUED', 'PROCESSING'), ApiError)
+  assert.equal(isLateCommandProgress('PROCESSING', 'RECEIVED'), true)
+  assert.equal(isLateCommandProgress('ACKNOWLEDGED', 'PROCESSING'), true)
+  assert.equal(isLateCommandProgress('RECEIVED', 'PROCESSING'), false)
+  for (const closed of ['CANCELLED', 'EXPIRED']) assert.equal(isLateCommandProgress(closed, 'PROCESSING'), false, 'the screen must learn it is closed')
+  assert.equal(isLateCommandProgress('ACKNOWLEDGED', 'FAILED'), false)
 })
 
 test('command expiry is explicit and queued commands remain valid until expiry', () => {

@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { UNASSIGNABLE_DISPLAY_STATES } from './campaign-publish.js'
+import { DISPLAY_COMMAND_OPEN_STATES } from './display-command.js'
 import { DISPLAY_ONLINE_THRESHOLD_SECONDS, DISPLAY_STALE_THRESHOLD_SECONDS } from './display-health.js'
 
 /** In order of precedence: a screen is listed under the first that applies. */
@@ -12,7 +13,7 @@ export type DeliveryState = (typeof DELIVERY_STATES)[number]
 export const PROBLEM_STATES: DeliveryState[] = ['NOT_ELIGIBLE', 'PLAYER_UPDATE_REQUIRED', 'NEVER_CONNECTED', 'OFFLINE', 'STALE', 'SYNC_FAILED', 'PLAYBACK_FAILING', 'LOW_STORAGE', 'GPS_STALE', 'NO_RECENT_PLAY']
 
 const SYNC_TYPES = ['SYNC_MANIFEST', 'REFRESH_MANIFEST']
-const PENDING = ['QUEUED', 'DELIVERED']
+const PENDING = DISPLAY_COMMAND_OPEN_STATES
 
 export type DeliveryScreen = {
   displayId: string; name: string; deviceId: string; vehicle: string | null; state: DeliveryState

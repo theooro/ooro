@@ -100,7 +100,7 @@ export function ScreenShiftHealth({ screenId, canManage }: { screenId: string; c
         {latest.payload.day != null && <> · Day {latest.payload.day}% · Night {latest.payload.night}%</>}
         <p className="mt-1 text-neutral-600">{latest.status === "ACKNOWLEDGED" && latest.acknowledgedAt ?
           "Player acknowledged at " + exactTime(latest.acknowledgedAt) :
-          (["QUEUED","DELIVERED"].includes(latest.status) && Date.parse(latest.expiresAt) <= Date.now() ? "Expired" : latest.status)}</p>
+          (["QUEUED","DELIVERED","RECEIVED","PROCESSING"].includes(latest.status) && Date.parse(latest.expiresAt) <= Date.now() ? "Expired" : latest.status)}</p>
       </> : summary ? "No brightness request recorded" : "Request history unavailable"}
     </div>
   </SectionCard></>;
