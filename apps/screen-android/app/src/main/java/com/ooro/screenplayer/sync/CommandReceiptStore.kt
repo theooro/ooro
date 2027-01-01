@@ -15,6 +15,8 @@ internal data class CommandReceipt(
     val expiresAt: Instant?,
     val result: CommandResult? = null,
     val updatedAt: Long = System.currentTimeMillis(),
+    /** Kept so that a command received just before a restart can still be carried out. */
+    val payload: String? = null,
 )
 
 /** Small durable journal for the bounded, idempotent screen-command set. */
@@ -58,6 +60,7 @@ internal class CommandReceiptStore(context: Context, private val maxEntries: Int
         .put("expiresAt", receipt.expiresAt?.toString())
         .put("updatedAt", receipt.updatedAt)
         .put("result", receipt.result?.let(::encodeResult))
+        .put("payload", receipt.payload)
         .toString()
 
     private fun decode(value: String): CommandReceipt? = runCatching {
@@ -71,6 +74,7 @@ internal class CommandReceiptStore(context: Context, private val maxEntries: Int
             expiresAt = json.optString("expiresAt").takeIf { it.isNotBlank() && it != "null" }?.let(Instant::parse),
             result = result,
             updatedAt = json.optLong("updatedAt", 0L),
+            payload = json.optString("payload").takeIf { it.isNotBlank() && it != "null" },
         )
     }.getOrNull()
 

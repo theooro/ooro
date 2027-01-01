@@ -223,13 +223,8 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 if (repairMode) { delay(BuildConfig.SYNC_INTERVAL_SECONDS * 1_000L); continue }
                 val credentials = store.credentials()
                 if (credentials != null) {
-                    val current = session
                     if (hasValidatedInternet()) runCatching {
-                        api.heartbeat(credentials, if (current != null) PlayerStatus.PLAYING else PlayerStatus.READY,
-                            db.manifestDao().active()?.version ?: 0,
-                            withDeviceHealth(HeartbeatTelemetry(fix, current?.campaignId, current?.creativeId, current?.assetId,
-                                current?.let { "PLAYING" } ?: "IDLE", current?.startedAt,
-                                if (current != null) playbackPositionMs else null, current?.expectedDurationMs)))
+                        reportHealth(credentials, fix)
                     }.onSuccess {
                         // The server answers again after failures: queued history need not sit out its backoff.
                         if (reconnectAttempt > 0 && db.proofDao().pendingCount() > 0) ProofSyncScheduler.enqueue(context, "server-recovered", recoveryProofDelayMillis(), replacePending = true)
@@ -260,7 +255,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             while (true) {
                 delay(commandPollDelayMillis(failures))
                 if (repairMode || store.credentials() == null || !hasValidatedInternet()) continue
-                failures = runCatching { CommandProcessor(context, api, store).poll() }
+                failures = runCatching { CommandProcessor(context, api, store, ::reportHealth).poll() }
                     .fold({ 0 }, { (failures + 1).coerceAtMost(8) })
             }
         }
@@ -442,9 +437,9 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     }
     fun reconnect() { if (_reconnecting.value) return; _reconnecting.value = true; val current = (_state.value as? ScreenState.AuthRecovery); if (current != null) _state.value = current.copy(reconnecting = true); viewModelScope.launch { try { sync() } finally { _reconnecting.value = false } } }
     fun beginRepair() { repairMode = true; _state.value = ScreenState.Setup("Enter a new pairing code. This keeps the existing screen identity and history.", true) }
-    fun onActivityResumed(commandId: String?) {
+    fun onActivityResumed(commandId: String?, restarted: Boolean) {
         if (commandId.isNullOrBlank()) return
-        viewModelScope.launch { runCatching { CommandProcessor(context, api, store).confirmRestartResumed(commandId) } }
+        viewModelScope.launch { runCatching { CommandProcessor(context, api, store).confirmRestartResumed(commandId, restarted) } }
     }
     fun onDeviceClockChanged(action: String?) {
         // Time and timezone changes are audit/telemetry facts only. Delivery uses
@@ -713,7 +708,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
             if (error is DeviceApiException && error.kind.requiresRepair()) showRecovery(error) else _diagnostic.value = "Heartbeat failed · cached content remains active"
             Log.w("OoroScreen", "heartbeat failed displayId=${c.screenId} tokenPresent=true paired=true", error)
         }
-        runCatching { CommandProcessor(context, api, store).poll() }
+        runCatching { CommandProcessor(context, api, store, ::reportHealth).poll() }
             .onFailure { error -> Log.w("OoroScreen", "command poll failed displayId=${c.screenId}", error) }
         // Optional analytics runs after manifests, heartbeat and commands and never changes ad authority.
         runCatching { pulseSyncMutex.withLock { com.ooro.screenplayer.pulse.ScreenPulse(context, db).sync(c, api) } }
@@ -1050,6 +1045,15 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 result.heartbeatError, manifest, counts.second, queued),
         )
     } }
+    private suspend fun reportHealth(credentials: DeviceCredentials) = reportHealth(credentials, location.current())
+    private suspend fun reportHealth(credentials: DeviceCredentials, fix: com.ooro.screenplayer.location.LocationSnapshot?) {
+        val current = session
+        api.heartbeat(credentials, if (current != null) PlayerStatus.PLAYING else PlayerStatus.READY,
+            db.manifestDao().active()?.version ?: 0,
+            withDeviceHealth(HeartbeatTelemetry(fix, current?.campaignId, current?.creativeId, current?.assetId,
+                current?.let { "PLAYING" } ?: "IDLE", current?.startedAt,
+                if (current != null) playbackPositionMs else null, current?.expectedDurationMs)))
+    }
     private fun withDeviceHealth(telemetry: HeartbeatTelemetry): HeartbeatTelemetry {
         val network = networkInfo(context)
         val storage = android.os.StatFs(context.filesDir.absolutePath)

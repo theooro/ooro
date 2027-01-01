@@ -131,6 +131,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var permissionHistory: LocationPermissionHistory
     private lateinit var presentationPreferenceStore: PresentationPreferenceStore
     private var clockChangeReceiver: BroadcastReceiver? = null
+    /** The restart command this instance was created by, if any. */
+    private var createdByRestart: String? = null
     private var presentationPreference by mutableStateOf(PresentationPreference.AUTO_FROM_MANIFEST)
     private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         locationPermissionRequestGate.complete()
@@ -153,6 +155,7 @@ class MainActivity : ComponentActivity() {
                 vm.onDeviceClockChanged(intent?.action)
             }
         }.also { androidx.core.content.ContextCompat.registerReceiver(this, it, clockFilter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED) }
+        createdByRestart = intent?.getStringExtra(com.ooro.screenplayer.sync.RESTART_RESUME_EXTRA)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enterFullscreen()
         OoroDeviceAdminReceiver.initialize(this, this)
@@ -177,7 +180,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         PlayerBrightness.attach(brightness)
-        vm.onActivityResumed(intent?.getStringExtra(com.ooro.screenplayer.sync.RESTART_RESUME_EXTRA))
+        val restartId = intent?.getStringExtra(com.ooro.screenplayer.sync.RESTART_RESUME_EXTRA)
+        vm.onActivityResumed(restartId, restarted = restartId == createdByRestart)
         intent?.removeExtra(com.ooro.screenplayer.sync.RESTART_RESUME_EXTRA)
         if (::permissionHistory.isInitialized) {
             val previous = locationPermissionGranted

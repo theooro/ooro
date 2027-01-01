@@ -20,8 +20,11 @@ import com.ooro.screenplayer.model.DeviceCredentials
 import com.ooro.screenplayer.player.AssetManager
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 
 internal const val RESTART_RESUME_EXTRA = "com.ooro.screenplayer.command.RESUME_ID"
 private const val MAX_ERROR_LENGTH = 180
@@ -48,8 +51,14 @@ internal fun sanitizedCommandError(value: String?): String = (value ?: "Command 
     .take(MAX_ERROR_LENGTH)
 
 /** Executes only the small command vocabulary authorized by the paired-screen API. */
-class CommandProcessor(private val context: Context, private val api: DeviceApi, private val store: DeviceStore) {
+class CommandProcessor(
+    private val context: Context, private val api: DeviceApi, private val store: DeviceStore,
+    /** Sends the player's current health. HEALTH_CHECK succeeds only once the server has accepted it. */
+    private val reportHealth: suspend (DeviceCredentials) -> Unit = { throw UnsupportedOperationException("Health reporting is unavailable here") },
+) {
     private val receipts = CommandReceiptStore(context)
+    /** This player is about to be replaced: whatever is left waits for the new one. */
+    private var restartLaunched = false
 
     suspend fun poll() {
         com.ooro.screenplayer.RuntimeDiagnostics.increment(com.ooro.screenplayer.RuntimeDiagnostics.Counter.COMMAND_POLL)
@@ -70,20 +79,25 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
             }
             val commands = api.pendingCommands(credentials)
             Log.i("OoroScreen", "command poll accepted displayId=${credentials.screenId} count=${commands.size}")
-            for (command in commands) {
-                process(command, credentials)
-                if (store.credentials() == null) return
+            // The whole batch is on disk before anything runs, so the ones that must wait are truly received.
+            processingMutex.withLock { commands.forEach { journal(it, credentials) } }
+            val mayContinue = coroutineScope {
+                val waiting = commands.drop(1)
+                if (waiting.isNotEmpty()) launch { waiting.forEach { if (receipts.get(it.id)?.phase == CommandReceiptPhase.RECEIVED) reportProgress(credentials, it.id, it.type, "RECEIVED") } }
+                commands.all { command -> process(command, credentials); store.credentials() != null && !restartLaunched }
             }
+            if (!mayContinue) return
             // Under the same lock as execution: another poll's command that is still running looks
             // exactly like one a dead process left behind. The journal is read after the lock is held.
             processingMutex.withLock {
                 receipts.forDevice(credentials.deviceId).forEach { receipt ->
+                    if (restartLaunched) return
                     when (receiptRecovery(receipt.phase, commandIsExpired(receipt.expiresAt, Instant.now()))) {
                         ReceiptRecovery.RETRY_ACK -> receipt.result?.let { acknowledge(credentials, receipt, it) }
                         ReceiptRecovery.FAIL_INTERRUPTED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_INTERRUPTED", "Previous execution was interrupted; action was not repeated"))
                         ReceiptRecovery.FAIL_EXPIRED -> finish(credentials, receipt, failure(receipt, "FAILED", "COMMAND_EXPIRED", "Command expired before execution or player resume"))
                         ReceiptRecovery.WAIT_FOR_RESUME, ReceiptRecovery.NONE -> Unit
-                        ReceiptRecovery.REPLAY_NOT_STARTED -> processLocked(com.ooro.screenplayer.api.DeviceCommand(receipt.commandId, receipt.commandType, null, receipt.expiresAt), credentials)
+                        ReceiptRecovery.REPLAY_NOT_STARTED -> processLocked(com.ooro.screenplayer.api.DeviceCommand(receipt.commandId, receipt.commandType, receipt.payload?.let(::JSONObject), receipt.expiresAt), credentials)
                     }
                 }
             }
@@ -91,6 +105,29 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
             Log.w("OoroScreen", "command poll failed displayId=${credentials.screenId}", error)
             throw error
         }
+    }
+
+    private fun journal(command: com.ooro.screenplayer.api.DeviceCommand, credentials: DeviceCredentials): CommandReceipt? {
+        if (!commandIdIsValid(command.id)) return null
+        return receipts.get(command.id) ?: CommandReceipt(
+            commandId = command.id,
+            commandType = command.type.uppercase(),
+            deviceId = credentials.deviceId,
+            phase = CommandReceiptPhase.RECEIVED,
+            expiresAt = command.expiresAt,
+            payload = command.payload?.toString(),
+        ).also(receipts::put)
+    }
+
+    /** Progress is information only: it is tried once, briefly, and its loss stops nothing. False when the server has closed the command. */
+    private suspend fun reportProgress(credentials: DeviceCredentials, commandId: String, commandType: String, status: String): Boolean = try {
+        api.reportCommandProgress(credentials, commandId, status)
+        true
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Log.w("OoroScreen", "command progress not recorded status=$status commandId=$commandId", error)
+        !ackRefusedForGood(commandType.uppercase(), (error as? com.ooro.screenplayer.api.DeviceApiException)?.code)
     }
 
     private suspend fun process(command: com.ooro.screenplayer.api.DeviceCommand, credentials: DeviceCredentials) = processingMutex.withLock {
@@ -130,13 +167,7 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
             return
         }
 
-        val receipt = previous ?: CommandReceipt(
-            commandId = command.id,
-            commandType = command.type.uppercase(),
-            deviceId = credentials.deviceId,
-            phase = CommandReceiptPhase.RECEIVED,
-            expiresAt = command.expiresAt,
-        ).also(receipts::put)
+        val receipt = previous ?: journal(command, credentials) ?: return
 
         if (!supportedDeviceCommand(command.type)) {
             finish(credentials, receipt, failure(receipt, "UNSUPPORTED", "UNSUPPORTED_COMMAND", "This player does not support this command"))
@@ -151,6 +182,11 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
         val received = receipt.copy(phase = CommandReceiptPhase.RECEIVED, updatedAt = System.currentTimeMillis())
         receipts.put(received)
         val receivedAt = Instant.now()
+        if (!reportProgress(credentials, command.id, command.type, "PROCESSING")) {
+            // Cancelled or expired on the server since it was fetched: it must not be carried out.
+            receipts.put(received.copy(phase = CommandReceiptPhase.ACKED, result = failure(received, "FAILED", "COMMAND_CLOSED", "Command was closed before execution"), updatedAt = System.currentTimeMillis()))
+            return
+        }
 
         if (command.type.uppercase() in setOf("RESTART_PLAYER", "RESTART_APP")) {
             val waiting = received.copy(phase = CommandReceiptPhase.WAITING_RESUME, updatedAt = System.currentTimeMillis())
@@ -158,9 +194,11 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
             try {
                 val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
                     ?: throw IllegalStateException("player launch intent unavailable")
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                // The player is singleTask: only clearing its task ends the running instance and starts a new one.
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                 launch.putExtra(RESTART_RESUME_EXTRA, command.id)
                 context.startActivity(launch)
+                restartLaunched = true
             } catch (error: Exception) {
                 finish(credentials, waiting, failure(waiting, "FAILED", "PLAYER_RESTART_FAILED", sanitizedCommandError(error.message)))
             }
@@ -182,8 +220,11 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
         }
     }
 
-    /** Called only when the restart command's marker survives into this resumed Activity. */
-    suspend fun confirmRestartResumed(commandId: String?) {
+    /**
+     * Called when the restart command's marker reaches a resumed player. [restarted] is true only for an instance
+     * created by that command: the old one merely coming back to the front has restarted nothing.
+     */
+    suspend fun confirmRestartResumed(commandId: String?, restarted: Boolean) {
         if (commandId.isNullOrBlank() || !commandIdIsValid(commandId)) return
         val credentials = store.credentials() ?: return
         val receipt = receipts.get(commandId) ?: return
@@ -191,6 +232,8 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
         val now = Instant.now()
         val result = if (commandIsExpired(receipt.expiresAt, now)) {
             failure(receipt, "FAILED", "COMMAND_EXPIRED", "Command expired before the player resumed")
+        } else if (!restarted) {
+            failure(receipt, "FAILED", "PLAYER_RESTART_FAILED", "The running player was not replaced")
         } else {
             CommandResult(commandId, credentials.deviceId, "SUCCEEDED", receipt.updatedAt.toInstant(), receipt.updatedAt.toInstant(), now)
         }
@@ -238,7 +281,7 @@ class CommandProcessor(private val context: Context, private val api: DeviceApi,
     private suspend fun execute(type: String, credentials: DeviceCredentials) {
         when (type.uppercase()) {
             "REFRESH_MANIFEST", "SYNC_MANIFEST" -> refreshManifest(credentials)
-            "HEALTH_CHECK" -> Unit
+            "HEALTH_CHECK" -> reportHealth(credentials)
             // The command acknowledgement is the server's unpair transaction;
             // calling /unpair first would revoke the token before that ack.
             "UNPAIR" -> Unit

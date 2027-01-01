@@ -160,11 +160,12 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Log.i("OoroScreen", "proof worker pending count=$pendingCount attempt=$attempt")
             if (pendingCount == 0) {
                 if (inputData.getBoolean(SCHEDULED_HEARTBEAT, false)) {
-                    runCatching {
-                        api.heartbeat(credentials, PlayerStatus.READY, db.manifestDao().active()?.version ?: 0, com.ooro.screenplayer.model.HeartbeatTelemetry(LocationReporter(applicationContext).latest()))
-                    }.onSuccess { Log.i("OoroScreen", "proof worker scheduled heartbeat accepted attempt=$attempt") }
+                    val reportHealth: suspend (com.ooro.screenplayer.model.DeviceCredentials) -> Unit = {
+                        api.heartbeat(it, PlayerStatus.READY, db.manifestDao().active()?.version ?: 0, com.ooro.screenplayer.model.HeartbeatTelemetry(LocationReporter(applicationContext).latest()))
+                    }
+                    runCatching { reportHealth(credentials) }.onSuccess { Log.i("OoroScreen", "proof worker scheduled heartbeat accepted attempt=$attempt") }
                         .onFailure { error -> Log.w("OoroScreen", "proof worker scheduled heartbeat failed attempt=$attempt ${safeProofFailure(error)}") }
-                    runCatching { CommandProcessor(applicationContext, api, store).poll() }
+                    runCatching { CommandProcessor(applicationContext, api, store, reportHealth).poll() }
                         .onFailure { error -> Log.w("OoroScreen", "proof worker scheduled command poll failed attempt=$attempt ${safeProofFailure(error)}") }
                 }
                 runCatching { com.ooro.screenplayer.pulse.ScreenPulse(applicationContext, db).sync(credentials, api) }
