@@ -85,7 +85,7 @@ test('a screen being removed or blocked cannot renew', { skip: !enabled }, async
 })
 test.after(async () => { await app.close(); await prisma.$disconnect() })
 
-test('a renewal keeps the driver, the shift and the ride; a new pairing or vehicle still ends them', { skip: !enabled }, async () => {
+test('a renewal keeps the driver, shift, duty, ride, pairing, campaign and proofs; a new pairing or vehicle still ends the assignment', { skip: !enabled }, async () => {
   for (const change of ['renewal', 'pairing', 'vehicle'] as const) {
     const f = await screen()
     const user = await prisma.user.create({ data: { role: 'DRIVER', accountStatus: 'ACTIVE', driver: { create: {} } }, include: { driver: true } })
@@ -96,8 +96,31 @@ test('a renewal keeps the driver, the shift and the ride; a new pairing or vehic
     const access = await prisma.driverAccess.create({ data: where })
     const shift = await prisma.driverShift.create({ data: { ...where, accessId: access.id } })
     const ride = await prisma.ride.create({ data: { ...where, shiftId: shift.id, provider: 'OORO_NATIVE', source: 'TEST', state: 'ACTIVE_VERIFIED', startedAt: new Date() } })
+    const duty = await prisma.dutySession.create({ data: where })
+    const campaign = await prisma.campaign.create({ data: { name: `Synthetic renewal ${randomUUID()}`, status: 'ACTIVE', commercialFundingStatus: 'INTERNAL_TEST', creatives: { create: { name: 'main', type: 'IMAGE', status: 'APPROVED', durationSeconds: 10 } } }, include: { creatives: true } })
+    const assigned = await prisma.displayCampaignAssignment.create({ data: { campaignId: campaign.id, displayId: f.display.id } })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const play = () => { const at = new Date(); return { eventId: randomUUID(), campaignId: campaign.id, creativeId: campaign.creatives[0]!.id, startedAt: at.toISOString(), endedAt: new Date(at.getTime() + 10_000).toISOString(), expectedDuration: 10, actualDuration: 10, playbackCompleted: true } }
+    const upload = async (bearer: string, ...events: ReturnType<typeof play>[]) => { const response = await app.inject({ method: 'POST', url: '/api/device/proof-of-play', headers: f.headers(bearer), payload: { events } }); assert.equal(response.statusCode, 200, response.body) }
+    const proofs = () => prisma.proofOfPlay.findMany({ where: { displayId: f.display.id }, orderBy: { playbackStartedAt: 'asc' } })
+    const earlier = play(), waiting = play()
+    await upload(f.token, earlier)
+    const recorded = await proofs(), paired = await f.row()
+    assert.equal(recorded[0]!.status, 'VALID')
     const next = (await f.renew(f.token)).token
-    if (change === 'renewal') assert.equal(await f.check(next), 'OK')
+    if (change === 'renewal') {
+      assert.equal(await f.check(next), 'OK')
+      // The screen sends what it still holds, and one play again whose answer it never saw.
+      await upload(next, earlier, waiting)
+      const after = await proofs()
+      assert.deepEqual(after.filter(row => row.proofId === earlier.eventId), recorded, 'an existing proof is unchanged and not repeated')
+      assert.equal(after.find(row => row.proofId === waiting.eventId)?.status, 'VALID')
+      assert.equal(after.length, 2)
+      const row = await f.row()
+      assert.deepEqual([row.pairingStatus, row.pairedAt, row.vehicleId, row.state], [paired.pairingStatus, paired.pairedAt, paired.vehicleId, paired.state])
+      assert.deepEqual(await prisma.dutySession.findUniqueOrThrow({ where: { id: duty.id } }), duty)
+      assert.deepEqual(await prisma.displayCampaignAssignment.findUniqueOrThrow({ where: { id: assigned.id } }), assigned)
+    }
     else await prisma.display.update({ where: { id: f.display.id }, data: change === 'pairing' ? { deviceTokenHash: hashSecret(randomUUID()) } : { vehicleId: null } })
     const kept = change === 'renewal'
     assert.equal((await prisma.driverAccess.findUniqueOrThrow({ where: { id: access.id } })).revokedAt === null, kept, `${change}: access`)
