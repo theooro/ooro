@@ -113,6 +113,15 @@ class CommandLifecycleTest {
         assertEquals("asked once, never run", 1, api.events.size)
     }
 
+    @Test fun aCommandThatExpiresWhileThePermissionIsOnItsWayIsNotCarriedOut() = runBlocking {
+        val late = command("HEALTH_CHECK").copy(expiresAt = Instant.now().plusMillis(300))
+        val api = Api(late, answer = { Thread.sleep(400); "PROCESSING" })
+        var ran = 0
+        CommandProcessor(context, api, store) { ran++ }.poll()
+        assertEquals(0, ran)
+        assertEquals(listOf("FAILED" to "COMMAND_EXPIRED"), api.results.map { it.status to it.errorCode })
+    }
+
     /** Nothing may run on an old answer: the command waits and runs once when the server confirms it. */
     @Test fun aCommandTheServerDidNotAuthorizeWaits() = runBlocking {
         val unanswered: List<() -> String?> = listOf({ throw refused(null, null) }, { throw refused(503, null) }, { throw refused(401, "DEVICE_UNAUTHORIZED") }, { null }, { "QUEUED" })

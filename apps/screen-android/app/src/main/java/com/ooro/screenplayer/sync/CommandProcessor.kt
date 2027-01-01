@@ -248,6 +248,11 @@ internal class CommandProcessor(
                 return
             }
         }
+        // The answer may have taken as long as a timeout to arrive.
+        if (commandIsExpired(command.expiresAt, Instant.now())) {
+            finish(credentials, received, failure(received, "FAILED", "COMMAND_EXPIRED", "Command expired before execution"))
+            return
+        }
 
         if (command.type.uppercase() in setOf("RESTART_PLAYER", "RESTART_APP")) {
             val waiting = received.copy(phase = CommandReceiptPhase.WAITING_RESUME, updatedAt = System.currentTimeMillis())

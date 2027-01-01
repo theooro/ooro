@@ -45,7 +45,7 @@ internal class CommandProcessor(
     private fun process(deviceId: String, receipt: CommandReceipt) {
         val result = receipt.result ?: when {
             receipt.started -> CommandResult("FAILED", "COMMAND_INTERRUPTED")
-            receipt.command.expiresAt?.let { !now().isBefore(Instant.parse(it)) } == true -> CommandResult("FAILED", "COMMAND_EXPIRED")
+            expired(receipt) -> CommandResult("FAILED", "COMMAND_EXPIRED")
             else -> {
                 // A journalled command may have been cancelled since: an old answer never starts one.
                 when (startPermission(receipt.command.id)) {
@@ -56,8 +56,12 @@ internal class CommandProcessor(
                         return
                     }
                 }
-                journal.put(deviceId, receipt.copy(started = true))
-                execute(receipt.command)
+                // The answer may have taken as long as a timeout to arrive.
+                if (expired(receipt)) CommandResult("FAILED", "COMMAND_EXPIRED")
+                else {
+                    journal.put(deviceId, receipt.copy(started = true))
+                    execute(receipt.command)
+                }
             }
         }
         val finished = receipt.copy(started = true, result = result)
@@ -70,6 +74,8 @@ internal class CommandProcessor(
         }
         journal.put(deviceId, finished.copy(acknowledged = true))
     }
+
+    private fun expired(receipt: CommandReceipt) = receipt.command.expiresAt?.let { !now().isBefore(Instant.parse(it)) } == true
 
     private fun startPermission(commandId: String): StartPermission = try {
         com.ooro.screenplayer.sync.startPermission(requestStart(commandId))

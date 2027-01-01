@@ -61,6 +61,11 @@ class ManagementCommandsTest {
         agent(journal, { listOf(command) }, { _, value -> result = value }, { error("expired") }, { Instant.parse("2031-01-01T00:00:00Z") }).poll("device")
         assertEquals("COMMAND_EXPIRED", result?.errorCode)
     }
+    @Test fun aCommandThatExpiresWhileThePermissionIsOnItsWayNeverExecutes() {
+        val journal = Journal(); var result: CommandResult? = null; var clock = Instant.parse("2029-12-31T23:59:59Z")
+        agent(journal, { listOf(command) }, { _, value -> result = value }, { error("expired") }, { clock }) { clock = clock.plusSeconds(30); "PROCESSING" }.poll("device")
+        assertEquals("COMMAND_EXPIRED", result?.errorCode)
+    }
     @Test fun receiptsAreScopedToTheEnrolledDevice() {
         val journal = Journal(); journal.put("other", CommandReceipt(command, started = true))
         var actions = 0
