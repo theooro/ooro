@@ -22,6 +22,10 @@ data class ShiftOption(val accessId: String, val registration: String, val activ
 /** Starting duty takes the screen shift only when there is exactly one, so a rental driver never takes over the wrong vehicle. */
 fun autoShiftChoice(options: List<ShiftOption>): ShiftOption? = options.singleOrNull()?.takeUnless { it.mine }
 interface DriverApi {
+    suspend fun linkConfiguration(installationId: String): JSONObject = throw UnsupportedOperationException("Link unavailable")
+    suspend fun enrollLinkIdentity(installationId: String, keyId: String, publicSpki: String, proof: String) { throw UnsupportedOperationException("Link unavailable") }
+    suspend fun currentLinkGrant(installationId: String, keyId: String): JSONObject = throw UnsupportedOperationException("Link unavailable")
+    suspend fun deliverLinkMessages(installationId: String, messages: List<String>): List<String?> = throw UnsupportedOperationException("Link unavailable")
     suspend fun pulseConsent(): com.ooro.driver.pulse.PulseConsent = throw UnsupportedOperationException("Pulse unavailable")
     suspend fun grantPulseConsent(consent: com.ooro.driver.pulse.PulseConsent) { throw UnsupportedOperationException("Pulse unavailable") }
     suspend fun withdrawPulseConsent() { throw UnsupportedOperationException("Pulse unavailable") }
@@ -197,6 +201,31 @@ class HttpDriverApi(private val baseUrl: String, private val renew: suspend (Str
         }
         connection.inputStream.bufferedReader().use { it.readText() }
     }
+    override suspend fun linkConfiguration(installationId: String): JSONObject {
+        require(installationId.length in 8..160)
+        return data(request("/api/driver/link/config", "GET", headers = mapOf("x-ooro-installation-id" to installationId)))
+    }
+    override suspend fun enrollLinkIdentity(installationId: String, keyId: String, publicSpki: String, proof: String) {
+        require(installationId.length in 8..160 && publicSpki.length in 32..1024 && proof.length in 1..4096)
+        java.util.UUID.fromString(keyId)
+        request("/api/driver/link/keys", "POST", JSONObject().put("keyId", keyId).put("publicSpki", publicSpki).put("proof", proof).toString(),
+            mapOf("x-ooro-installation-id" to installationId))
+    }
+    override suspend fun currentLinkGrant(installationId: String, keyId: String): JSONObject {
+        require(installationId.length in 8..160)
+        return data(request("/api/driver/link/grants/current", "POST", JSONObject().put("keyId", keyId).toString(),
+            mapOf("x-ooro-installation-id" to installationId)))
+    }
+    override suspend fun deliverLinkMessages(installationId: String, messages: List<String>): List<String?> {
+        require(installationId.length in 8..160 && messages.size in 1..20)
+        val root = data(request("/api/driver/link/messages", "POST",
+            JSONObject().put("messages", org.json.JSONArray(messages)).toString(),
+            mapOf("x-ooro-installation-id" to installationId)))
+        val results = root.optJSONArray("results") ?: return emptyList()
+        return (0 until results.length()).map { index ->
+            results.optJSONObject(index)?.optString("receipt")?.takeIf { it.isNotBlank() && it != "null" }
+        }
+    }
     override suspend fun pulseConsent(): com.ooro.driver.pulse.PulseConsent {
         val row = data(request("/api/driver/pulse/consent", "GET"))
         return com.ooro.driver.pulse.PulseConsent(row.getString("state"), row.getInt("version"), row.getString("contentHash"), row.getBoolean("collectable"), row.getString("title"), row.getString("body"), row.getBoolean("draft"))
@@ -282,7 +311,7 @@ class HttpDriverApi(private val baseUrl: String, private val renew: suspend (Str
     override suspend fun registerDevice(installationId: String, appVersion: String, androidVersion: String, manufacturer: String, model: String) { request("/api/driver/devices", "POST", JSONObject().put("installationId", installationId).put("appVersion", appVersion).put("androidVersion", androidVersion).put("manufacturer", manufacturer).put("model", model).toString()) }
     override suspend fun startDuty(installationId: String, idempotencyKey: String): DutySessionSummary { val result = data(request("/api/driver/duty-sessions", "POST", JSONObject().put("installationId", installationId).put("idempotencyKey", idempotencyKey).toString())); return DutySessionSummary(result.getString("id"), result.getString("status"), Instant.parse(result.getString("startedAt")), result.optString("endedAt").takeIf { it.isNotBlank() }?.let(Instant::parse), result.optString("vehicleId").takeIf { it.isNotBlank() }, result.optString("displayId").takeIf { it.isNotBlank() }) }
     override suspend fun stopDuty(sessionId: String, reason: String, idempotencyKey: String): DutySessionSummary { val result = data(request("/api/driver/duty-sessions/$sessionId/stop", "POST", JSONObject().put("reason", reason).put("idempotencyKey", idempotencyKey).toString())); return DutySessionSummary(result.getString("id"), result.getString("status"), Instant.now(), result.optString("endedAt").takeIf { it.isNotBlank() }?.let(Instant::parse)) }
-    override suspend fun sendDutyLocations(sessionId: String, samples: List<DutyLocationSample>): UploadReceipt = uploadReceipt(request("/api/driver/duty-sessions/$sessionId/locations", "POST", JSONObject().put("points", org.json.JSONArray(samples.map { JSONObject().put("id", it.id).put("timestamp", it.timestamp.toString()).put("latitude", it.latitude).put("longitude", it.longitude).put("accuracy", it.accuracyMeters).put("speed", it.speedMps).put("bearing", it.bearing) })).toString()), samples.map { it.id })
+    override suspend fun sendDutyLocations(sessionId: String, samples: List<DutyLocationSample>): UploadReceipt = uploadReceipt(request("/api/driver/duty-sessions/$sessionId/locations", "POST", JSONObject().put("points", org.json.JSONArray(samples.map { sample -> JSONObject().put("id", sample.id).put("timestamp", sample.timestamp.toString()).put("latitude", sample.latitude).put("longitude", sample.longitude).put("accuracy", sample.accuracyMeters).apply { sample.speedMps?.let { put("speed", it) }; sample.bearing?.let { put("bearing", it) }; sample.assignmentEpoch?.let { put("assignmentEpoch", it) }; sample.source.takeIf { it in setOf("FUSED", "NATIVE_GNSS") }?.let { put("source", it) } } })).toString()), samples.map { it.id })
     override suspend fun setMobilityProvider(provider: String, enabled: Boolean) { request("/api/driver/mobility/providers/$provider", "PATCH", JSONObject().put("enabled", enabled).put("parserVersion", 1).toString()) }
     override suspend fun setPermission(permission: String, granted: Boolean) { request("/api/driver/permissions", "PATCH", JSONObject().put("permission", permission).put("granted", granted).put("source", "ANDROID").toString()) }
     override suspend fun updateProfile(name: String, email: String?, phone: String?, city: String, language: String) { request("/api/drivers/me", "PATCH", JSONObject().put("name", name).put("email", email ?: JSONObject.NULL).put("phone", phone ?: JSONObject.NULL).put("city", city).put("preferredLanguage", language).toString()) }

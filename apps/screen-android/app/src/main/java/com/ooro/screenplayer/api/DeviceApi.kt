@@ -20,6 +20,21 @@ import java.time.Instant
 data class DeviceCommand(val id: String, val type: String, val payload: JSONObject?, val expiresAt: Instant?)
 data class CommandResult(val commandId: String, val deviceId: String, val status: String, val receivedAt: Instant, val startedAt: Instant?, val completedAt: Instant?, val errorCode: String? = null, val errorMessage: String? = null, val result: JSONObject? = null)
 data class ProofUploadResult(val accepted: Int, val acceptedEventIds: Set<String> = emptySet(), val rejectedEventIds: Set<String> = emptySet())
+data class LinkedPhoneLocation(val eventId: String, val driverId: String, val installationId: String, val displayId: String,
+                               val vehicleId: String?, val shiftId: String, val assignmentEpoch: String,
+                               val observedAt: Instant, val latitude: Double, val longitude: Double,
+                               val accuracyM: Double, val speedMps: Double?, val bearingDegrees: Double?,
+                               val source: String, val sourceSequence: Long, val expiresAt: Instant)
+data class LinkLocationResult(val location: LinkedPhoneLocation?, val unavailableReason: String?)
+internal fun linkedPhoneLocationEligible(location: LinkedPhoneLocation, screenId: String, now: Instant): Boolean =
+    location.displayId == screenId && location.assignmentEpoch == location.shiftId &&
+        location.latitude.isFinite() && location.latitude in -90.0..90.0 &&
+        location.longitude.isFinite() && location.longitude in -180.0..180.0 &&
+        location.accuracyM.isFinite() && location.accuracyM in 0.0..100.0 &&
+        location.source in setOf("FUSED_HIGH_ACCURACY", "ANDROID_GNSS") && location.sourceSequence >= 0 &&
+        !location.observedAt.isAfter(now.plusSeconds(2)) &&
+        !location.observedAt.isBefore(now.minusSeconds(15)) &&
+        location.expiresAt > now && !location.expiresAt.isAfter(location.observedAt.plusSeconds(16))
 enum class DeviceFailureKind { DNS_ERROR, CONNECTION_REFUSED, TIMEOUT, TLS_ERROR, NETWORK_UNAVAILABLE, AUTH_EXPIRED, AUTH_INVALID, AUTH_REVOKED, DEVICE_NOT_FOUND, PAIRING_REQUIRED, EDGE_REJECTED, SERVER_UNAVAILABLE, MANIFEST_PARSE_FAILED, REQUEST_FAILED }
 
 class DeviceApiException(
@@ -59,6 +74,11 @@ internal fun classifyNetworkFailure(error: Throwable): DeviceFailureKind {
 interface DeviceApi {
     /** Asks for this screen's next token. The present one stays valid until the new one is first used. */
     suspend fun renewCredential(credentials: DeviceCredentials): String = throw UnsupportedOperationException("Credential renewal unavailable")
+    suspend fun linkConfiguration(credentials: DeviceCredentials): JSONObject = throw UnsupportedOperationException("Link unavailable")
+    suspend fun enrollLinkIdentity(credentials: DeviceCredentials, keyId: String, publicSpki: String, proof: String) { throw UnsupportedOperationException("Link unavailable") }
+    suspend fun currentLinkGrants(credentials: DeviceCredentials, keyId: String): JSONObject = throw UnsupportedOperationException("Link unavailable")
+    suspend fun deliverLinkMessages(credentials: DeviceCredentials, messages: List<String>): List<String?> = throw UnsupportedOperationException("Link unavailable")
+    suspend fun linkedPhoneLocation(credentials: DeviceCredentials): LinkLocationResult = LinkLocationResult(null, "UNSUPPORTED")
     suspend fun pulseContext(credentials: DeviceCredentials): JSONObject = throw UnsupportedOperationException("Pulse unavailable")
     suspend fun uploadPulse(credentials: DeviceCredentials, payload: String): JSONObject = throw UnsupportedOperationException("Pulse unavailable")
  suspend fun acknowledgeLayout(credentials: DeviceCredentials, manifest: DeviceManifest, status: String, errorCode: String? = null) { throw UnsupportedOperationException("Layout acknowledgement is unavailable") }; suspend fun health(); suspend fun pair(request: PairRequest): PairResponse; suspend fun manifest(credentials: DeviceCredentials, correlationId: String? = null): DeviceManifest; suspend fun heartbeat(credentials: DeviceCredentials, status: PlayerStatus, manifestVersion: Long, telemetry: HeartbeatTelemetry = HeartbeatTelemetry()); suspend fun uploadProof(credentials: DeviceCredentials, events: List<ProofOfPlay>): ProofUploadResult; suspend fun pendingCommands(credentials: DeviceCredentials): List<DeviceCommand> = emptyList(); suspend fun acknowledgeCommand(credentials: DeviceCredentials, result: CommandResult) {}; /** The command's status on the server after the report, or null when the server did not say. */ suspend fun reportCommandProgress(credentials: DeviceCredentials, commandId: String, status: String): String? = null; suspend fun reportPairingFailure(credentials: DeviceCredentials, failureStage: String, exceptionClass: String?, sqliteCode: Int?) {}; suspend fun unpair(credentials: DeviceCredentials) }
@@ -107,6 +127,51 @@ class HttpDeviceApi(private val baseUrl: String) : DeviceApi {
     }
     override suspend fun pulseContext(credentials: DeviceCredentials) = JSONObject(request("/api/device/pulse/context", "GET", credentials.token)).getJSONObject("data")
     override suspend fun uploadPulse(credentials: DeviceCredentials, payload: String) = JSONObject(request("/api/device/pulse/batches", "POST", credentials.token, payload)).getJSONObject("data")
+    override suspend fun linkConfiguration(credentials: DeviceCredentials): JSONObject {
+        if (!BuildConfig.LINK_ENABLED) throw DeviceApiException(DeviceFailureKind.NETWORK_UNAVAILABLE, endpoint = "/api/device/link/config")
+        return JSONObject(request("/api/device/link/config", "GET", credentials.token)).getJSONObject("data")
+    }
+    override suspend fun enrollLinkIdentity(credentials: DeviceCredentials, keyId: String, publicSpki: String, proof: String) {
+        if (!BuildConfig.LINK_ENABLED) return
+        require(keyId.length == 36 && publicSpki.length in 32..1024 && proof.length in 1..4096)
+        request("/api/device/link/keys", "POST", credentials.token,
+            JSONObject().put("keyId", keyId).put("publicSpki", publicSpki).put("proof", proof).toString())
+    }
+    override suspend fun currentLinkGrants(credentials: DeviceCredentials, keyId: String): JSONObject {
+        if (!BuildConfig.LINK_ENABLED) throw DeviceApiException(DeviceFailureKind.NETWORK_UNAVAILABLE, endpoint = "/api/device/link/grants/current")
+        require(keyId.length == 36)
+        return JSONObject(request("/api/device/link/grants/current", "POST", credentials.token,
+            JSONObject().put("keyId", keyId).toString())).getJSONObject("data")
+    }
+    override suspend fun deliverLinkMessages(credentials: DeviceCredentials, messages: List<String>): List<String?> {
+        if (!BuildConfig.LINK_ENABLED) return emptyList()
+        require(messages.size in 1..20 && messages.all { it.length in 1..32 * 1024 })
+        val data = JSONObject(request("/api/device/link/messages", "POST", credentials.token,
+            JSONObject().put("messages", org.json.JSONArray(messages)).toString())).getJSONObject("data")
+        val results = data.optJSONArray("results") ?: return emptyList()
+        return (0 until results.length()).map { index ->
+            results.optJSONObject(index)?.optString("receipt")?.takeIf { it.isNotBlank() && it != "null" }
+        }
+    }
+    override suspend fun linkedPhoneLocation(credentials: DeviceCredentials): LinkLocationResult {
+        if (!BuildConfig.LINK_ENABLED) return LinkLocationResult(null, "FEATURE_DISABLED")
+        val data = JSONObject(request("/api/device/link/location", "GET", credentials.token)).getJSONObject("data")
+        if (data.optString("state") != "AVAILABLE") return LinkLocationResult(null, data.optString("reason", "UNAVAILABLE"))
+        val row = data.getJSONObject("location")
+        val location = LinkedPhoneLocation(
+            eventId = row.getString("eventId"), driverId = row.getString("driverId"), installationId = row.getString("installationId"),
+            displayId = row.getString("displayId"), vehicleId = row.optString("vehicleId").takeIf(String::isNotBlank),
+            shiftId = row.getString("shiftId"), assignmentEpoch = row.getString("assignmentEpoch"),
+            observedAt = Instant.parse(row.getString("observedAt")), latitude = row.getDouble("latitude"), longitude = row.getDouble("longitude"),
+            accuracyM = row.getDouble("accuracyM"), speedMps = row.optDouble("speedMps").takeIf { !it.isNaN() },
+            bearingDegrees = row.optDouble("bearingDegrees").takeIf { !it.isNaN() }, source = row.getString("source"),
+            sourceSequence = row.getLong("sourceSequence"), expiresAt = Instant.parse(row.getString("expiresAt")),
+        )
+        if (!linkedPhoneLocationEligible(location, credentials.screenId, Instant.now())) {
+            return LinkLocationResult(null, "INVALID_STALE_OR_WRONG_ASSIGNMENT")
+        }
+        return LinkLocationResult(location, null)
+    }
     override suspend fun acknowledgeLayout(credentials: DeviceCredentials, manifest: DeviceManifest, status: String, errorCode: String?) {
         val body = JSONObject(manifest.layoutDelivery ?: return)
         request("/api/device/layout/ack", "POST", credentials.token, JSONObject().put("assignmentId", body.getString("assignmentId")).put("revisionId", body.getString("revisionId")).put("contractHash", body.getString("contractHash")).put("manifestVersion", manifest.version).put("status", status).apply { if (errorCode != null) put("errorCode", errorCode) }.toString())

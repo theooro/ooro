@@ -100,7 +100,13 @@ class LinkOutbox(context: Context, internal val producerKeyId: String) {
         val body = JSONObject(String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8))
         require(body.getInt("v") == 1)
         val eventId = body.getString("eid").also { UUID.fromString(it) }
-        val type = body.getString("typ").also { require(it in setOf("HEARTBEAT", "PULSE_BATCH")) }
+        val type = body.getString("typ").also { require(it in setOf("HEARTBEAT", "PULSE_BATCH", "DRIVER_LOCATION")) }
+        if (type == "DRIVER_LOCATION") {
+            val peerSealed = body.getString("peerSealed")
+            require(peerSealed.split('.').size == 5)
+        } else if (body.has("peerSealed") && !body.isNull("peerSealed")) {
+            require(body.getString("peerSealed").split('.').size == 5)
+        }
         val observed = body.getLong("obs").also { require(it >= 0) }
         val sequence = body.getLong("seq").also { require(it >= 0) }
         val boot = body.getString("boot").also { UUID.fromString(it) }

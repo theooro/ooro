@@ -178,6 +178,8 @@ test('plays are attributed to the ride and duty session for reporting, and that 
     const headers = { authorization: `Bearer ${(await issueTokens(user.id, role, undefined, { mfaVerifiedAt: new Date() })).accessToken}` }
     const response = await app.inject({ url: `/api/admin/proof-of-play?campaignId=${f.campaignId}`, headers })
     assert.equal(response.statusCode, 200, response.body)
+    const place = await app.inject({ url: `/api/admin/proof-of-play/${offline.eventId}/location`, headers })
+    assert.equal(place.statusCode, 200, place.body)
     return new Map((response.json().data.items as Array<{ proofId: string; rideId: string | null; attribution?: { rideId: string | null; driverId: string | null; dutySessionId: string | null; reason: string } }>).map(item => [item.proofId, item]))
   }
   const shown = (await report('ADMIN')).get(offline.eventId)!
@@ -185,7 +187,7 @@ test('plays are attributed to the ride and duty session for reporting, and that 
   assert.deepEqual([shown.attribution!.rideId, shown.attribution!.driverId, shown.attribution!.dutySessionId, shown.attribution!.reason], [rideId, f.driverId, f.dutyId, 'RIDE'])
   assert.equal((await report('ADMIN')).get(unverified.eventId)!.attribution!.reason, 'PLAY_NOT_VERIFIED')
   await prisma.$transaction(tx => accrueRide(tx, rideId))
-  assert.deepEqual(await f.earnings(), before, 'no pay for attributed plays')
+  assert.deepEqual(await f.earnings(), before, 'no pay for attributed plays, nor for reading where they were')
   // Cancelled afterwards: the next report says so.
   await prisma.ride.update({ where: { id: rideId }, data: { state: 'CANCELLED' } })
   const after = (await report('ADMIN')).get(offline.eventId)!.attribution!

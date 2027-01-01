@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.security.SecureRandom
+import java.util.Base64
 import java.util.UUID
 
 /** Opaque bounded GATT frames. No device name, MAC, identity or GPS is placed in discovery adverts. */
@@ -61,17 +62,40 @@ object LinkBleFrames {
                     .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
             }.getOrNull() ?: return refuse()
             reset()
+            return acceptMessage(message, now, clockTrusted)
+        }
+
+        @Synchronized fun acceptMessage(message: String, now: Long, clockTrusted: Boolean): Result {
+            if (!clockTrusted || now < 0 || now >= binding.expiresAt || message.toByteArray(Charsets.UTF_8).size !in 1..LinkOutbox.MAX_EVENT_BYTES) return Result.REFUSED
             val envelope = verifier.verify(message, "ooro-link-msg+jws") ?: return Result.REFUSED
             val valid = runCatching {
-                require(envelope.keys().asSequence().toSet() == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "sealed"))
+                val fields = envelope.keys().asSequence().toSet()
+                require(fields == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "sealed") ||
+                    fields == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "sealed", "peerSealed") ||
+                    fields == setOf("v", "eid", "typ", "obs", "exp", "seq", "boot", "gid", "locationExp", "sealed", "peerSealed"))
                 require(envelope.getInt("v") == 1 && envelope.getString("gid") == binding.grantId)
                 UUID.fromString(envelope.getString("eid")); UUID.fromString(envelope.getString("boot"))
                 require(envelope.getLong("seq") >= 0)
                 val observed = envelope.getLong("obs")
                 val expiry = envelope.getLong("exp")
                 require(observed >= 0 && observed <= now + 300_000 && expiry > now && expiry <= binding.expiresAt && expiry > observed && expiry - observed <= 3_600_000)
-                require(envelope.getString("typ") in binding.allowedTypes)
+                val type = envelope.getString("typ")
+                require(type in binding.allowedTypes)
+                if (type == "DRIVER_LOCATION") {
+                    require(envelope.has("locationExp"))
+                    val locationExpiry = envelope.getLong("locationExp")
+                    require(locationExpiry > now && locationExpiry <= now + 20_000 && expiry <= locationExpiry)
+                } else require(!envelope.has("locationExp"))
                 require(envelope.getString("sealed").split('.').size == 5)
+                if (envelope.getString("typ") == "DRIVER_LOCATION") {
+                    val peerSealed = envelope.getString("peerSealed")
+                    val protected = peerSealed.substringBefore('.').let { part ->
+                        org.json.JSONObject(String(Base64.getUrlDecoder().decode(part), Charsets.UTF_8))
+                    }
+                    require(peerSealed.split('.').size == 5)
+                    require(protected.getString("alg") == "ECDH-ES" && protected.getString("enc") == "A256GCM")
+                    require(protected.getString("typ") == "ooro-link-peer+jwe" && protected.getString("kid") == binding.localKeyId)
+                }
             }.isSuccess
             if (!valid) return Result.REFUSED
             return when (peerOutbox.enqueue(message)) {

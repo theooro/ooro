@@ -7,9 +7,11 @@ import "leaflet/dist/leaflet.css";
 import { EmptyState, ErrorState, LoadingSkeleton, MetricCard, PageHeader, SecondaryButton, SectionCard } from "@/components/app/app-ui";
 import { isMockDeviceData } from "@/lib/admin/repositories";
 import { clusterPoints, filterMapScreens, locationFreshness, mapFilterOptions, screenConnectivity, summarizeMapScreens, validCoordinates, type LocatedScreen, type LocationFreshness, type MapScreen } from "@/lib/admin/map-screens";
+import { connectLiveTracking, mergeLivePositions, type LivePosition, type LiveStatus } from "@/lib/admin/live-tracking";
 import type { PublicAdminMapProvider } from "@/lib/admin-map-provider";
 import { ConnectivityStatus, HealthBanner, RelativeTime } from "./admin-ui";
 import { GoogleAdminMap } from "./google-admin-map";
+import { MapLibreAdminMap } from "./maplibre-admin-map";
 
 const escapeAttribution = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
 const connectivityLabels = { ONLINE: "Online", STALE: "Delayed", OFFLINE: "Offline", NEVER_CONNECTED: "Never connected" } as const;
@@ -32,6 +34,8 @@ export function LiveMapPage() {
   const [showMap, setShowMap] = useState<boolean | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const details = useRef<HTMLDivElement>(null);
+  const [liveStatus, setLiveStatus] = useState<LiveStatus>("connecting");
+  const latest = useRef(new Map<string, LivePosition>());
 
   const load = useCallback(async () => {
     try {
@@ -44,7 +48,8 @@ export function LiveMapPage() {
         return;
       }
       if (!Array.isArray(payload?.data)) throw new Error("Invalid map response");
-      setScreens(payload.data);
+      // The list may have been read before the newest live update arrived.
+      setScreens(mergeLivePositions(payload.data, [...latest.current.values()]));
       setFailure(null);
     } catch (cause) { setFailure({ status: 0, message: cause instanceof Error ? cause.message : "Unable to load live map" }); }
     finally { setNow(Date.now()); }
@@ -66,6 +71,29 @@ export function LiveMapPage() {
     const timer = setInterval(() => { if (document.hidden) setNow(Date.now()); else void load(); }, 30_000);
     return () => clearInterval(timer);
   }, [load, loadProvider]);
+
+  useEffect(() => {
+    const positions = latest.current;
+    const disconnect = connectLiveTracking({
+      onStatus: setLiveStatus,
+      onMessage: message => {
+        setNow(Date.now());
+        if (message.type === "alive") return;
+        if (message.type === "snapshot") positions.clear();
+        for (const screen of message.screens) positions.set(screen.id, screen);
+        const removed = message.type === "positions" ? message.removed : [];
+        for (const id of removed) positions.delete(id);
+        setScreens(current => current && mergeLivePositions(current, message.screens, removed));
+      },
+    });
+    return () => { disconnect(); positions.clear(); };
+  }, []);
+  // A position stops being live by itself after 15 seconds, so the page must notice without new data.
+  useEffect(() => {
+    if (liveStatus !== "live") return;
+    const timer = setInterval(() => setNow(Date.now()), 5_000);
+    return () => clearInterval(timer);
+  }, [liveStatus]);
 
   const select = useCallback((id: string) => {
     setSelectedId(id);
@@ -93,8 +121,9 @@ export function LiveMapPage() {
   const same = (values: string[]) => values.map(value => [value, value] as const);
 
   return <div className="space-y-7">
-    <PageHeader eyebrow="Admin / Network" title="Live map" description="Screen locations reported by authenticated devices. A location is live only while the screen is online and its GPS fix is under 5 minutes old." action={<SecondaryButton onClick={() => { void load(); void loadProvider(); }}>Refresh</SecondaryButton>} />
+    <PageHeader eyebrow="Admin / Network" title="Live map" description="Screen locations reported by authenticated devices. A location is live only while the screen is online and its GPS fix is no more than 15 seconds old." action={<SecondaryButton onClick={() => { void load(); void loadProvider(); }}>Refresh</SecondaryButton>} />
     <HealthBanner mock={isMockDeviceData} />
+    <p className="text-xs text-neutral-600" data-testid="live-status">{liveStatus === "live" ? "Connected: positions update as screens report them." : liveStatus === "connecting" ? "Connecting to live updates. Positions refresh every 30 seconds until then." : "Positions refresh every 30 seconds."}</p>
 
     {providerError ? <div role="alert" className="border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{providerError} Screen records remain available below. <button type="button" onClick={() => void loadProvider()} className="underline">Retry</button></div>
       : provider && !configured && <div role="status" className="space-y-1 break-words border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
@@ -133,7 +162,14 @@ export function LiveMapPage() {
           <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
             <SectionCard title="Screen locations" description={`${visible.length} of ${all.length} screens shown.`}>
               <button type="button" aria-pressed={mapShown} onClick={() => setShowMap(!mapShown)} className="mb-3 min-h-11 border border-neutral-300 px-4 text-sm">{mapShown ? "Hide map" : "Show map"}</button>
-              {mapShown && (configured?.providerType === "google-maps-js" && configured.googleBrowserKey ? <>
+              {mapShown && (configured?.providerType === "maplibre-gl-js" && configured.mapLibreStyleUrl && configured.attribution && configured.license ? <>
+                <div className={mapFrame}>
+                  <MapLibreAdminMap styleUrl={configured.mapLibreStyleUrl} attribution={configured.attribution} screens={located} selectedId={selectedId} now={now} onSelect={selectScreen} onTileError={setTileError} />
+                  {tileError && <p role="status" aria-live="polite" className="pointer-events-none absolute left-3 right-3 top-3 z-10 border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 shadow">MapLibre style or tiles are unavailable. Stored screen records remain available.</p>}
+                  {!located.length && <NoPoints />}
+                </div>
+                <p className="mt-2 break-words text-xs leading-5 text-neutral-600">Attribution: {configured.attribution}<br />Provider license: {configured.license}</p>
+              </> : configured?.providerType === "google-maps-js" && configured.googleBrowserKey ? <>
                 <div className={mapFrame}>
                   <GoogleAdminMap browserKey={configured.googleBrowserKey} mapId={configured.googleMapId} screens={googleScreens} selectedId={selectedId} onSelect={selectScreen} onUnavailable={setGoogleError} />
                   {googleError && <p role="status" aria-live="polite" className="absolute left-3 right-3 top-3 z-10 border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 shadow">{googleError}</p>}

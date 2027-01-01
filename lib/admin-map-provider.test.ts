@@ -40,9 +40,35 @@ test("Google Maps JavaScript config is disabled by default and exposes only its 
   assert.equal(readAdminMapProvider({ ...googleEnv, [envNames.providerType]: "google-map-tiles" }), null);
 });
 
+test("MapLibre uses only an approved public HTTPS style URL and requires attribution and license", () => {
+  const mapLibreEnv = {
+    [envNames.approved]: "true",
+    [envNames.providerType]: "maplibre-gl-js",
+    [envNames.mapLibreStyleUrl]: "https://tiles.example.test/styles/ooro/style.json",
+    [envNames.attribution]: "© OpenStreetMap contributors",
+    [envNames.license]: "Open Database License",
+  };
+  assert.equal(readAdminMapProvider({ ...mapLibreEnv, [envNames.approved]: undefined }), null);
+  const provider = readAdminMapProvider(mapLibreEnv);
+  assert.ok(provider);
+  assert.equal(provider.delivery, "MAPLIBRE_STYLE_URL");
+  assert.deepEqual(publicAdminMapProvider(provider), {
+    configured: true,
+    providerType: "maplibre-gl-js",
+    mapLibreStyleUrl: mapLibreEnv[envNames.mapLibreStyleUrl],
+    attribution: mapLibreEnv[envNames.attribution],
+    license: mapLibreEnv[envNames.license],
+  });
+  for (const styleUrl of ["http://tiles.example.test/style.json", "https://user:pass@tiles.example.test/style.json", "https://tiles.example.test/style.json?token=secret", "https://tiles.example.test/style.pbf"]) {
+    assert.equal(readAdminMapProvider({ ...mapLibreEnv, [envNames.mapLibreStyleUrl]: styleUrl }), null);
+  }
+  assert.equal(readAdminMapProvider({ ...mapLibreEnv, [envNames.license]: "" }), null);
+});
+
 test("an approved credentialed provider is server proxied without returning its key", () => {
   const provider = readAdminMapProvider(validEnv);
   assert.ok(provider);
+  if (provider.delivery !== "SERVER_PROXY") assert.fail("Expected the synthetic raster provider to use the server proxy.");
   assert.equal(provider.delivery, "SERVER_PROXY");
   assert.equal(resolveAdminMapTileUrl(provider, "4", "8", "6"), "https://tiles.example.test/tiles/4/8/6.png?key=synthetic-provider-key");
   assert.deepEqual(publicAdminMapProvider(provider), {
@@ -67,7 +93,7 @@ test("server-side authorization headers stay private and are sent only by the pr
   };
   const provider = readAdminMapProvider(headerEnv);
   assert.ok(provider);
-  if (provider.delivery === "GOOGLE_MAPS_JS") assert.fail("Expected a raster provider configuration.");
+  if (provider.delivery !== "SERVER_PROXY") assert.fail("Expected a server-proxied raster provider configuration.");
   assert.deepEqual(adminMapProviderAuthHeaders(provider), { authorization: "Bearer synthetic-provider-secret" });
   assert.deepEqual(publicAdminMapProvider(provider), {
     configured: true,

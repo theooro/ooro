@@ -23,6 +23,7 @@
     "gsap": "^3.15.1",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.468.0",
+    "maplibre-gl": "^5.15.0",
     "next": "15.5.29",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",
@@ -47,6 +48,7 @@
     "eslint": "^9.16.0",
     "eslint-config-next": "15.5.24",
     "postcss": "^8.5.23",
+    "sharp": "^0.35.5",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.2"
   },

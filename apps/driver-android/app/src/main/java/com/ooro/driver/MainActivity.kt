@@ -48,7 +48,15 @@ class MainActivity : ComponentActivity() {
     fun seedSyntheticAuthenticatedScenario(scenario: String) = vm.seedSyntheticAuthenticatedScenario(scenario)
     fun syntheticDebugState() = vm.syntheticDebugState()
     fun seedSessionForAcceptance(access: String, refresh: String, driverId: String) = vm.seedSessionForAcceptance(access, refresh, driverId)
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { OoroTheme { DriverRoot(vm) } } }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (BuildConfig.LINK_ENABLED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val required = arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+            if (required.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) requestPermissions(required, LINK_BLUETOOTH_PERMISSION_REQUEST)
+        }
+        setContent { OoroTheme { DriverRoot(vm) } }
+    }
+    companion object { private const val LINK_BLUETOOTH_PERMISSION_REQUEST = 7102 }
 }
 
 @Composable private fun OoroTheme(content: @Composable () -> Unit) { MaterialTheme(colorScheme = lightColorScheme(primary = Color.Black, secondary = OoroYellow, background = OoroBackground, surface = Color.White), content = content) }

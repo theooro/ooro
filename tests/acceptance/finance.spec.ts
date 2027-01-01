@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { id, loginStaff, prisma } from "../platform/fixtures";
 import { sealPayoutValue } from "../../apps/api/src/domain/payout-data";
+import { nextAdminCode } from "../e2e/admin-mfa";
 
 test("pay is agreed, earned, verified, released and paid from the Finance workspace", async ({ browser }) => {
   const run = id().slice(0, 8);
@@ -9,7 +10,18 @@ test("pay is agreed, earned, verified, released and paid from the Finance worksp
   await prisma.dutySession.create({ data: { driverId: driver.id, status: "ENDED", startedAt: new Date(Date.now() - 2 * 3_600_000), endedAt: new Date(Date.now() - 60_000) } });
   const method = await prisma.payoutMethod.create({ data: { driverId: driver.id, type: "UPI", maskedValue: "d***@synthetic", secretRef: sealPayoutValue(`driver.${run}@synthetic`)! } });
 
-  const open = async (role: string, userId?: string) => { const context = await browser.newContext(); await loginStaff(context, role, userId); const page = await context.newPage(); await page.goto("/admin/finance"); return page; };
+  const open = async (role: string, userId?: string) => {
+    const context = await browser.newContext();
+    const staff = await loginStaff(context, role, userId);
+    const page = await context.newPage();
+    const stepUp = page.getByRole("dialog", { name: "Confirm it is you" });
+    await page.addLocatorHandler(stepUp, async () => {
+      await stepUp.getByLabel("Code from your authenticator app").fill(nextAdminCode(staff.email!));
+      await stepUp.getByRole("button", { name: "Verify" }).click();
+    });
+    await page.goto("/admin/finance");
+    return page;
+  };
   // The API runs with this user configured as the primary owner; a second Finance user checks the first.
   const owner = await open("SUPER_ADMIN", process.env.OORO_PRIMARY_OWNER_USER_ID), finance = await open("FINANCE"), checker = await open("FINANCE");
   const section = (page: Page, label: string) => page.getByRole("navigation", { name: "Finance sections" }).getByRole("button", { name: label, exact: true }).click();

@@ -122,7 +122,13 @@ A separate product from scheduled campaigns (`apps/api/src/radius.ts`, `/radius`
 
 Players connect outbound only: heartbeat, manifest, verified downloads, atomic activation, playback, queued proof upload. Manifests refresh about every three minutes while the network is validated and carry a 15-minute authorization lease. Offline playback needs the paired identity, a previously authenticated manifest, a locally checksum-verified asset and a server delivery grant. Sponsored (V3) placement goes blank when its authorization lapses. A device cannot receive a pause or revoke while disconnected. Location is telemetry except for radius eligibility.
 
-The Driver App location-engine pilot is disabled by default (`LOCATION_ENGINE_ENABLED=false`) and can be enabled only in the isolated build with `-PooroLocationEnginePilot=true`. During an active duty session in that pilot, the fused provider requests high-accuracy fixes at a one-second interval when measured or inferred movement is at least 1 m/s, and adapts to 15 seconds when stationary. Fine location permission is required for high-accuracy mode; coarse-only sessions use balanced priority at 30 seconds. These are requested intervals, not guaranteed Android delivery rates. Native GNSS fallback, map matching, and screen positioning through authenticated Link are not yet implemented and must not be represented as available location sources.
+The Driver App location-engine pilot is disabled by default (`LOCATION_ENGINE_ENABLED=false`) and can be enabled only in the isolated build with `-PooroLocationEnginePilot=true`. During an active duty session in that pilot, the fused provider requests high-accuracy fixes at a one-second interval when measured or inferred movement is at least 1 m/s, and adapts to 15 seconds when stationary. Fine location permission is required for high-accuracy mode; coarse-only sessions use balanced priority at 30 seconds. These are requested intervals, not guaranteed Android delivery rates. Native GPS fallback is enabled only in the location pilot or with Link, and starts if fused registration fails or Fused reports unavailable; Fused request transitions are serialized and stale completions are ignored. Fallback stops on Fused recovery, permission loss or service shutdown, and disabled GPS is retried when the provider is enabled again. Runtime permission changes are checked every three seconds. Fixes need valid coordinates, available finite accuracy no worse than 10 km, and a nonfuture monotonic observation time before raw local telemetry is retained. Raw acceptance is separate from live-map (≤100 m, ≤15 s), route-analysis (≤50 m, ≤30 s), and radius-quality candidate (≤20 m, ≤5 s) thresholds; those thresholds do not authorize campaign delivery, which still requires server permits and proof policy. New duty points retain their source (`FUSED` or `NATIVE_GNSS`) and assignment epoch; exact replays and near-identical cross-provider callbacks within 250 ms are deduplicated, preserving later one-second samples. The API validates assignment epochs against the driver's shift window, while callbacks from an old service generation, driver, duty, or shift are refused. Native GPS is a fallback for the same phone observation stream, not an independent screen measurement. Server Pulse route aggregation now applies the versioned `location-engine-kalman-1` filter only to retained observations; it preserves raw samples, rejects outliers without bridging their coverage, and resets at long gaps and assignment exclusions. Its provisional thresholds and summaries are not field validated and do not affect pay or campaign eligibility. Driver-to-screen positioning travels through authenticated Link (disabled by default) as signed, assignment-bound, encrypted phone-origin telemetry with a short authorization lease, labelled with the provider that produced it. It remains distinct from screen-native GNSS, playback proof and radius eligibility. Android live filtering and field-quality acceptance remain incomplete.
+
+Ending duty or withdrawing consent stops phone capture and the Link radio before any network call. The stop is kept on the phone until OORO confirms it, and while it is waiting no restart or dashboard refresh resumes that duty.
+
+Live admin positions are off unless `OORO_LIVE_TRACKING_ENABLED=true` on the API and `OORO_LIVE_TRACKING_PUBLIC_URL` is set on the web server. The web server exchanges the admin's HttpOnly session for a ticket signed with its own derived key: 30 seconds, one socket, carried as a WebSocket subprotocol and useless as an access token. The socket (`/api/live-tracking`) checks the origin against `CORS_ORIGINS`, re-checks the session, role and second factor every ten seconds, and sends a snapshot followed by changed screens only. It polls the database once per process every two seconds, so it is near real time, not instant. The page keeps its 30-second list refresh as a fallback. The proxy in front of the API must allow WebSocket upgrades; that is not verified on staging.
+
+`GET /api/admin/proof-of-play/:proofId/location` gives evidence of where a play happened. A proof stores the screen's recorded fix nearest in time to the start of the play (at most ten minutes before or two after). Judged against an area, a play is `INSIDE` or `OUTSIDE` only if that holds everywhere the vehicle could have been, given the fix's accuracy and the time gap; otherwise it is `UNCERTAIN`. It changes no proof status, billing, pay or radius decision. Confidence, anomaly and screen-to-phone comparison rules exist in `location-confidence.ts` with provisional thresholds; no endpoint or alert uses them yet, and they never alter or merge observations.
 
 ## Unified Screen OS configuration
 
@@ -192,9 +198,13 @@ Location content comes from `src/data/seo/locations-registry.ts`; do not invent 
 
 `/studio` loads GLB models with named meshes (`Screen_Passenger_Display`, `Slot_Rear_Panel`, `Body_Paint` and others) in metres, +Y up, front −Z. The contract is `components/studio/vehicle-contract.ts`; model credits are in `public/models/CREDITS.md`.
 
+Studio keeps the interactive preview at a bounded device-pixel ratio and offers Standard, High and Maximum PNG exports (1024, 2048 and 4096 px longest edge). Export dimensions are limited by the active WebGL texture/renderbuffer capabilities and a 12-million-pixel working-set budget; any limit is shown with the actual dimensions. GPU readback and PNG encoding have bounded deadlines. A failed higher-resolution export retries at Standard and reports the downscale; a second failure preserves the configuration and leaves the text brief available. Full resolution is therefore conditional on browser and device graphics resources, not silently replaced by a fixed 1024 px export.
+
 ## Deployment
 
 **Intended:** remote VPS running Coolify with Traefik, Cloudflare in front, PostgreSQL reachable only by the services, and R2. A Vercel frontend backup capability is retained. **Unverified:** which services exist, which build pack each uses, and whether pushing to `main` auto-deploys. Check Coolify before merging.
+
+The current GitHub branch-protection API returns HTTP 403 on this private repository's plan. Treat protection settings as unknown; this response does not mean the branch is unprotected. Until settings are visible, use this manual merge record: an independent reviewer must approve the exact PR head in GitHub; a separate maintainer must verify each required check on that head and target and record the result; and the deployment operator must confirm Coolify will not deploy the merge. Merge through the normal GitHub path only. Never use an admin override, skip a failed or pending required check, or represent this manual process as technically enforced branch protection. If the deployment safeguard cannot be verified, keep the PR unmerged.
 
 | Service | Build | Port | Health |
 | --- | --- | --- | --- |
@@ -220,9 +230,11 @@ Names are in `.env.example` and `apps/api/.env.example`. Secrets go in Coolify's
 | DeviceOS | `DEVICEOS_STORAGE_MODE=s3`, `DEVICEOS_S3_*`, `DEVICEOS_DOWNLOAD_BASE_URL`, `DEVICEOS_AAPT2_PATH`, `DEVICEOS_APKSIGNER_PATH`, `DEVICEOS_ROTATION_APPROVED_CERT_SHA256` (only once a new signer is approved) |
 | Payments | `RAZORPAY_MODE`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` |
 | Live layout assignment (API) | `OORO_LIVE_LAYOUTS_ENABLED=true` |
-| Admin live map (web) | `OORO_ADMIN_MAP_PROVIDER_APPROVED=true`, `OORO_ADMIN_MAP_PROVIDER_TYPE=google-maps-js`, `OORO_ADMIN_MAP_GOOGLE_BROWSER_KEY`, optional `OORO_ADMIN_MAP_GOOGLE_MAP_ID`; or type `raster` with `OORO_ADMIN_MAP_TILE_*` |
+| Admin live map (web) | `OORO_ADMIN_MAP_PROVIDER_APPROVED=true`; provider `google-maps-js` with its restricted browser key, provider `raster` with `OORO_ADMIN_MAP_TILE_*`, or provider `maplibre-gl-js` with public HTTPS `OORO_ADMIN_MAP_MAPLIBRE_STYLE_URL`, attribution and license |
 
 Live Standard V3 assignment needs a Super Admin, a published revision and a screen that is paired, on player 0.3.5 or newer and reporting live-layout, sponsored-slot and quota support. It has not been verified on hardware, and custom layouts cannot be published. The Google map key should be restricted to the Maps JavaScript API and the admin origin; without a provider the live map still lists screens.
+
+The MapLibre GL JS renderer reads a public style JSON URL and sends no screen coordinates to the tile host. Admin map locations are shown as live only while the fix is at most 15 seconds old and the device heartbeat is online; fixes up to five seconds in the future are tolerated for clock skew, and older or more future-dated fixes remain visible as stale. The referenced style, vector tiles, glyphs and sprites must use a licensed OSM-derived dataset, include required attribution, and be served from approved infrastructure such as Cloudflare R2. A configured style URL is not evidence that the style or data has been licensed or that R2 is serving it. MapLibre is disabled unless the provider approval flag and complete public style configuration are present; current hosted map data and tile delivery remain unverified.
 
 `DEV_MOCK_OTP_ENABLED` must be `false` in production. A staging-only OTP test path exists (`OORO_DEPLOYMENT_ENV=staging`, `OORO_STAGING_OTP_TEST_MODE`, `_PHONE`, `_CODE`); never enable it in production.
 
@@ -483,13 +495,118 @@ message ingestion, key revocation and diagnostics. `LinkProducerKey`, `LinkGrant
 are additive models: unique producer/event and producer/boot/sequence constraints, traffic quotas,
 processing leases and retained backend receipts make direct/relay retries converge on one result.
 Pulse relay calls the same consented ingestion boundary and never substitutes the relay's identity.
+Screen-native Pulse batches retain their screen producer key, device binding, duty and assignment
+through the BLE relay; the backend maps them to the assigned display and deduplicates the original
+batch across direct and relayed delivery. Both applications retain origin messages until a backend
+receipt is verified. The paired screen can refresh the backend-signed 20-second location-purpose
+lease over its authenticated HTTPS grant endpoint and relay that signed grant to the phone over the
+authenticated GATT session. The phone checks the server signature, current grant id, peer keys,
+driver, screen, assignment epoch and expiry before using it. A one-hour grant authenticates the peer
+only; it does not extend location sharing. If the screen cannot reach the backend, the lease expires
+closed.
 `link:read` is separate from Pulse and financial permissions; diagnostics expose no decrypted payload,
 coordinates or keys. The API flag defaults off, and enabling it also requires two distinct configured
-server keys. Shared native queue and receipt code lives in `packages/link-android`, included by both
-Android apps. No BLE radio transport is registered. Keep Link disabled until native enrollment,
-peer authentication and the physical connectivity matrix pass. Peer receipt alone never proves
-backend acceptance. Legacy queued ride records with unknown owners are retained in quarantine;
-they must never inherit the next signed-in driver's identity.
+server keys. `DRIVER_LOCATION` now has a strict phone, installation, screen, shift, assignment epoch,
+timestamp, coordinate, accuracy, speed, bearing and source contract. Its origin JWS binds a separate
+ECDH-ES/A256GCM peer ciphertext addressed to the assigned screen key. The API checks active assignment
+and producer ownership, accepts raw observations independently from the 15-second/100-meter live
+position gate, and stores only one current `LinkLocationLease` per screen. Leases expire 15 seconds
+after observation, are purged every 15 seconds, disappear on key revocation and never enter
+`DisplayLocationEvent` or radius/ad eligibility. The authenticated screen HTTPS endpoint returns a
+lease only for the current shift and paired screen. Shared BLE frame checks bind the peer ciphertext
+to the local screen key; `LinkPeerJwe` implements the Android peer encryption/decryption primitive.
+
+The Screen OS now has a feature-gated HTTPS recovery call and a separately surfaced, freshness-checked
+phone-position state. It does not feed that state into native screen telemetry, playback proofs or
+radius delivery. `LinkSigningIdentity` adds an AndroidKeyStore P-256 signing identity and ES256
+enrollment/challenge proof primitives; its private key remains in AndroidKeyStore and a missing key
+rotates the key id. Mutual challenge verification binds the JWS signer in `local` and recipient in
+`peer`, and tests the phone and screen directions. A current-driver grant bootstrap resolves the phone key against the paired
+screen key on the active shift. The authenticated HTTPS config includes the backend sealing SPKI.
+`LinkDriverLocationCodec` produces one ES256 origin envelope with matching backend and assigned-screen
+ECDH-ES/A256GCM ciphertexts, checks assignment identity and coordinates, and only returns a
+phone-derived position to the screen while it is at most 15 seconds old and at most 100 meters
+accuracy. That position remains separate from screen GNSS, playback proof and radius eligibility.
+The Driver App enrolls its AndroidKeyStore identity, obtains the current grant over authenticated
+HTTPS, captures only duty fixes, queues signed dual-encrypted envelopes durably and uses the same
+outbox for direct HTTPS and BLE. Screen OS verifies server-signed grants against its AndroidKeyStore
+identity, persists the public verification key and grant lease, and uses monotonic time tied to the
+current boot for offline validity. Its GATT peripheral starts only while the Link pilot flag is on and
+a current cached grant is valid. The Driver duty foreground service starts the GATT central after
+grant bootstrap. After process death, an authenticated Driver App dashboard refresh restarts tracking
+only for the server-reported active duty; a changed duty first closes the previous transport and
+clears its in-memory assignment state. Android 12+ scan/connect and advertise/connect permissions are
+requested by the respective applications.
+
+GATT peers are provisional until the four-message HELLO, CHALLENGE, PROOF, ACK exchange verifies the
+server grant, assignment epoch, AndroidKeyStore ES256 identities and one-use nonces. Control messages
+are MTU-fragmented and reassembled under strict size and time bounds. Location frames are refused
+until the mutual handshake succeeds and the grant remains valid. A changed or revoked online grant
+closes the session; process restart restores only same-boot leases. Phone-to-screen location frames
+are verified, durably stored under the phone producer key, decrypted for the assigned screen only,
+and exposed as phone-derived positioning only while fresh and quality-qualified. The screen submits
+the retained signed envelope through its authenticated device endpoint. Only backend-signed receipts
+release origin queue records; the screen propagates those receipts back over the authenticated BLE
+session, and the phone verifies them against the exact producer, event and digest. Direct HTTPS remains
+the recovery path for either device.
+
+An offline device cannot learn that a server assignment was revoked until its signed grant lease
+expires. The one-hour grant authenticates the enrolled peer; it does not authorize sensitive location
+sharing. A separately signed location-purpose lease expires after 20 seconds and is refreshed over
+authenticated HTTPS every five seconds by the assigned driver's authenticated bootstrap. The server
+stores the active lease expiry and binds it exactly to each signed location envelope, so an older
+cached lease cannot be extended by a later screen refresh. Location capture and transfer fail closed
+when that lease expires; the 15-second observation lease independently limits displayed-fix age. An offline device can
+retain peer identity longer but cannot continue collecting or sharing phone location after the purpose
+lease expires. This still requires security/privacy acceptance before any pilot activation.
+Arbitrary screen-originated Pulse batching over BLE and physical two-device failover have not passed
+acceptance. Current local tests exercise mutual challenge direction, frame interruption/reassembly,
+duplicate deliveries, signed receipt verification and durable queues, but do not emulate Android radio
+behavior. Keep Link disabled until independent review, privacy acceptance and physical two-device
+failover gates pass. Legacy queued ride records with unknown owners remain quarantined and must never
+inherit the next signed-in driver's identity.
+
+## Link physical failover acceptance
+
+Run this checklist only with two authorized test devices and a staging backend. Record app build IDs,
+Android API levels, assignment epoch, start/end times and backend receipt IDs; redact driver and device
+identifiers in the shared report. Do not use production accounts or location data. Enable Link only in
+the acceptance builds.
+
+1. Pair the Driver App phone and MBOX Screen OS to one test vehicle and active assignment. Confirm both
+   receive the same server grant and complete the mutual GATT challenge. Verify an unassigned nearby
+   screen fails the challenge and receives no location.
+2. With both networks available, capture a phone fix. Confirm Screen OS reports phone-derived source,
+   matching assignment epoch, fresh observation time and accuracy; confirm the backend has one event
+   and an exact signed receipt. Replay the same event over direct HTTPS and BLE; verify one backend
+   delivery and one queue acknowledgement.
+3. Leave Bluetooth on and disable only MBOX Wi-Fi. Capture several fixes, verify phone durability and
+   screen inbox persistence without backend acknowledgement, then restore MBOX networking. Verify
+   authenticated upload, receipt propagation to the phone and queue recovery without duplicates.
+4. Leave Bluetooth on and disable only phone networking. Capture and relay a bounded batch to Screen OS.
+   Verify Screen OS uploads the original signed producer events and the phone accepts only exact
+   backend receipts. Restore phone networking and verify direct/relay deduplication.
+5. Disable both networks while retaining BLE. Transfer a bounded batch, interrupt Bluetooth during
+   transfer, reconnect, and confirm full-frame restart from durable queues. Restore both networks and
+   verify each accepted event has one backend result and both devices converge.
+6. Stop the staging API from the test network or use an isolated staging outage window. Verify no
+   peer-only receipt releases a queue. Restore the API and verify retries deliver once and propagate
+   the backend receipt.
+7. Change the assignment while messages are queued. Verify the old epoch cannot update the new
+   screen, old messages remain pending or quarantined with their original owner, and fresh grants bind
+   only to the new assignment. Verify an expired 20-second location lease stops sharing while the
+   one-hour peer identity grant remains usable.
+8. Force-stop both apps separately and reboot each device. Verify queues survive, expired purpose
+   leases do not resume, current grants refresh over HTTPS, and stale grants or duplicate messages
+   cannot create a second backend effect.
+
+Capture Android logs locally and backend delivery diagnostics without decrypted payloads. Record
+pass/fail and a reason per step. A missing device, unavailable radio, missing backend evidence or
+skipped step is a failed gate, not a pass. Revoke test grants and remove synthetic assignments after
+the evidence is secured.
+
+DeviceOS includes shared Link protocol code but does not start transport. Its build flag is hard-disabled
+in this checkpoint.
 
 Cancelled rides cannot support ride compensation, including historical completed records with a
 cancellation event. Verification and release recheck cancellation evidence; valid ad delivery before
@@ -544,6 +661,8 @@ Firebase telemetry is introduced by this path.
 # Pulse Screen consent lease
 
 Screen-native optional telemetry requires a backend-authenticated context with a 20 second maximum lease. The Screen OS anchors expiry to request start, checks it on every capture, and refreshes every five seconds while validated internet is available. Context responses are non-cacheable. If a screen is offline when a driver withdraws consent or is logged out, it can continue capture only until the outstanding request-start-anchored lease expires: the maximum unavoidable offline revocation window is 20 seconds. A delayed response cannot extend that bound. Failed refresh clears capture authority and retries after 30 seconds; consent denials quarantine queued raw observations. Local retention uses the server-time anchor advanced by the monotonic clock, not the device wall clock. If boot identity or monotonic continuity cannot be verified, queued raw observations are purged. The capture lease is held only in process memory and is lost on process death or reboot. Screen-local withdrawal is persisted until a technician explicitly allows collection again, and even then a fresh driver-consented context is required. Screen OS must remain disabled for production until privacy review accepts this bound and physical acceptance verifies it.
+
+Driver Pulse collection uses a separate 20 second consent freshness lease and checks again against the current driver identity before each Room transaction. The duty service refreshes consent every ten seconds while location callbacks arrive. A disconnected driver phone therefore stops optional capture when its cached consent ages past 20 seconds; captured observations do not extend that authorization. Queue upload is independently revalidated by the API, and local withdrawal immediately clears the driver's pending Pulse queue.
 
 ### Individual developer database access
 

@@ -13,11 +13,14 @@ import { surfaceAspect } from "./artwork-fit";
 import { slotNames } from "./vehicle-contract";
 import { useArtworkTexture } from "./use-artwork-texture";
 import type { Finish, Lighting, Placement, Placements, VehicleKind, View } from "./studio-config";
+import { studioCaptureDimensions, studioExportEdges, type StudioExportResolution } from "./studio-export";
 
-export type Capture = (transparent: boolean) => Promise<Blob>;
-function withCaptureDeadline<T>(promise: Promise<T>, message: string): Promise<T> {
+export type CaptureRequest = { transparent: boolean; resolution: StudioExportResolution };
+export type CaptureResult = { blob: Blob; width: number; height: number; requestedEdge: number; limited: boolean; fallbackUsed: boolean };
+export type Capture = (request: CaptureRequest) => Promise<CaptureResult>;
+function withCaptureDeadline<T>(promise: Promise<T>, message: string, deadlineMs = 15_000): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timeout = window.setTimeout(() => reject(new Error(message)), 15_000);
+    const timeout = window.setTimeout(() => reject(new Error(message)), deadlineMs);
     promise.then(
       value => { window.clearTimeout(timeout); resolve(value); },
       error => { window.clearTimeout(timeout); reject(error); },
@@ -176,69 +179,99 @@ function World(props: SceneProps) {
     if (unsettled) invalidate();
   });
   useEffect(() => {
-    onCapture(async transparent => {
+    onCapture(async request => {
       const ratio = gl.getPixelRatio();
       const { width, height } = sizeRef.current;
       const previousAlpha = gl.getClearAlpha();
       const previousFloor = floor.current?.visible ?? true;
       const previousBackground = scene.background;
       const previousTarget = gl.getRenderTarget();
-      let target: WebGLRenderTarget | undefined;
-      let readback: Promise<unknown> | undefined;
-      let readbackFinished = true;
+      const requestedEdge = studioExportEdges[request.resolution];
+      const captureAt = async (edge: number): Promise<CaptureResult> => {
+        let target: WebGLRenderTarget | undefined;
+        let readback: Promise<unknown> | undefined;
+        let readbackFinished = true;
+        try {
+          if (floor.current) floor.current.visible = !request.transparent;
+          if (request.transparent) scene.background = null;
+          gl.setClearAlpha(request.transparent ? 0 : 1);
+          const context = gl.getContext();
+          const dimensions = studioCaptureDimensions(
+            width,
+            height,
+            edge,
+            context.getParameter(context.MAX_TEXTURE_SIZE) as number,
+            context.getParameter(context.MAX_RENDERBUFFER_SIZE) as number,
+          );
+          gl.setPixelRatio(dimensions.longestEdge / Math.max(width, height));
+          gl.setSize(width, height, false);
+          const captureWidth = gl.domElement.width;
+          const captureHeight = gl.domElement.height;
+          const captureEdge = Math.max(captureWidth, captureHeight);
+          const capturePixels = captureWidth * captureHeight;
+          // Larger, explicitly selected exports get a bounded budget proportional
+          // to their pixel count. This is an operation limit, not an unbounded test wait.
+          const deadlineMs = Math.min(45_000, Math.max(15_000, Math.ceil(15_000 * Math.sqrt(capturePixels / 1_000_000))));
+          target = new WebGLRenderTarget(captureWidth, captureHeight, { format: RGBAFormat, type: UnsignedByteType });
+          target.texture.colorSpace = SRGBColorSpace;
+          gl.setRenderTarget(target);
+          gl.render(scene, camera);
+          const pixels = new Uint8Array(capturePixels * 4);
+          readbackFinished = false;
+          readback = gl.readRenderTargetPixelsAsync(target, 0, 0, captureWidth, captureHeight, pixels);
+          readback.then(() => { readbackFinished = true; }, () => { readbackFinished = true; });
+          await withCaptureDeadline(readback, "Snapshot rendering exceeded its resource budget.", deadlineMs);
+          if (gl.getContext().isContextLost()) throw new Error("The graphics context was lost during snapshot capture.");
+          const canvas = document.createElement("canvas");
+          canvas.width = captureWidth;
+          canvas.height = captureHeight;
+          const canvasContext = canvas.getContext("2d");
+          if (!canvasContext) throw new Error("Snapshot image conversion is unavailable.");
+          const image = canvasContext.createImageData(captureWidth, captureHeight);
+          const rowBytes = captureWidth * 4;
+          for (let row = 0; row < captureHeight; row += 1) {
+            const source = (captureHeight - row - 1) * rowBytes;
+            image.data.set(pixels.subarray(source, source + rowBytes), row * rowBytes);
+          }
+          canvasContext.putImageData(image, 0, 0);
+          const encoded = new Promise<Blob>((resolve, reject) => {
+            canvas.toBlob(blob => {
+              if (blob) resolve(blob); else reject(new Error("PNG encoder returned no image data."));
+            }, "image/png");
+          });
+          const blob = await withCaptureDeadline(encoded, "PNG encoding exceeded its resource budget.", deadlineMs);
+          return {
+            blob,
+            width: captureWidth,
+            height: captureHeight,
+            requestedEdge,
+            limited: dimensions.limited || captureEdge < edge,
+            fallbackUsed: false,
+          };
+        } finally {
+          gl.setRenderTarget(previousTarget);
+          if (target && readback && !readbackFinished) {
+            // Keep the framebuffer alive until the GPU's asynchronous readback settles.
+            const pendingTarget = target;
+            void readback.then(() => pendingTarget.dispose(), () => pendingTarget.dispose());
+            target = undefined;
+          }
+          target?.dispose();
+          if (floor.current) floor.current.visible = previousFloor;
+          scene.background = previousBackground;
+          gl.setClearAlpha(previousAlpha); gl.setPixelRatio(ratio); gl.setSize(width, height, false); invalidate();
+        }
+      };
       try {
-        if (floor.current) floor.current.visible = !transparent;
-        if (transparent) scene.background = null;
-        gl.setClearAlpha(transparent ? 0 : 1);
-        // Keep export readback bounded on software WebGL runners and low-memory devices.
-        // 1280px is sufficient for a concept brief and limits both the GPU target and
-        // the ImageData/PNG encoder working set.
-        gl.setPixelRatio(Math.min(1280 / Math.max(width, height), 1.5));
-        gl.setSize(width, height, false);
-        const captureWidth = gl.domElement.width;
-        const captureHeight = gl.domElement.height;
-        target = new WebGLRenderTarget(captureWidth, captureHeight, { format: RGBAFormat, type: UnsignedByteType });
-        target.texture.colorSpace = SRGBColorSpace;
-        gl.setRenderTarget(target);
-        gl.render(scene, camera);
-        const pixels = new Uint8Array(captureWidth * captureHeight * 4);
-        readbackFinished = false;
-        readback = gl.readRenderTargetPixelsAsync(target, 0, 0, captureWidth, captureHeight, pixels);
-        readback.then(() => { readbackFinished = true; }, () => { readbackFinished = true; });
-        await withCaptureDeadline(readback, "Snapshot rendering took too long. You can retry the export.");
-        if (gl.getContext().isContextLost()) throw new Error("The graphics context was lost during snapshot capture.");
-        const canvas = document.createElement("canvas");
-        canvas.width = captureWidth;
-        canvas.height = captureHeight;
-        const context = canvas.getContext("2d");
-        if (!context) throw new Error("Snapshot image conversion is unavailable.");
-        const image = context.createImageData(captureWidth, captureHeight);
-        const rowBytes = captureWidth * 4;
-        for (let row = 0; row < captureHeight; row += 1) {
-          const source = (captureHeight - row - 1) * rowBytes;
-          image.data.set(pixels.subarray(source, source + rowBytes), row * rowBytes);
+        return await captureAt(requestedEdge);
+      } catch (primaryError) {
+        if (requestedEdge <= studioExportEdges.standard) throw primaryError;
+        try {
+          const fallback = await captureAt(studioExportEdges.standard);
+          return { ...fallback, limited: true, fallbackUsed: true };
+        } catch {
+          throw new Error("PNG export could not be completed at the selected or standard resolution. Your selections are preserved; try Standard or download the brief.");
         }
-        context.putImageData(image, 0, 0);
-        const encoded = new Promise<Blob>((resolve, reject) => {
-          canvas.toBlob(blob => {
-            if (blob) resolve(blob); else reject(new Error("Snapshot could not be captured. You can retry the export."));
-          }, "image/png");
-        });
-        return await withCaptureDeadline(encoded, "PNG encoding took too long. You can retry the export.");
-      } finally {
-        gl.setRenderTarget(previousTarget);
-        if (target && readback && !readbackFinished) {
-          // Keep the framebuffer alive until the GPU's asynchronous readback
-          // settles. The UI can recover immediately without freeing a buffer
-          // still in use by the driver.
-          const pendingTarget = target;
-          void readback.then(() => pendingTarget.dispose(), () => pendingTarget.dispose());
-          target = undefined;
-        }
-        target?.dispose();
-        if (floor.current) floor.current.visible = previousFloor;
-        scene.background = previousBackground;
-        gl.setClearAlpha(previousAlpha); gl.setPixelRatio(ratio); gl.setSize(width, height, false); invalidate();
       }
     });
     return () => onCapture(null);

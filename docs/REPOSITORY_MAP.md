@@ -55,7 +55,7 @@ Team means engineering area, not a named person.
 | Screen Player | `apps/screen-android` | `MainActivity.kt`, `ScreenViewModel.kt` | `apps/screen-android/app/src/test` | device API | Android |
 | DeviceOS agent | `apps/deviceos-android` | `SyncWorker.kt` | `apps/deviceos-android/app/src/test` | DeviceOS API | DeviceOS |
 | DeviceOS API | `apps/deviceos-api` | `src/standalone.ts` | `apps/deviceos-api/src` | PostgreSQL, S3 | DeviceOS |
-| GPS | Driver duty sampling in `apps/driver-android/app/src/main/java/com/ooro/driver/duty/DriverDutyLocationService.kt` and `location/LocationSamplingPolicy.kt`; screen-reported location in `apps/screen-android/app/src/main/java/com/ooro/screenplayer/location/LocationReporter.kt`; API validation in `apps/api/src/domain/display-location.ts` | Fused sampling policy unit tests and `apps/api/src/domain/display-location.test.ts` | permissions | Android |
+| GPS | Driver duty sampling and pilot-gated native GPS fallback in `apps/driver-android/app/src/main/java/com/ooro/driver/duty/DriverDutyLocationService.kt`; sampling, quality and provider lifecycle in `apps/driver-android/app/src/main/java/com/ooro/driver/location/LocationSamplingPolicy.kt`, `LocationQualityPolicy.kt` and `LocationProviderLifecycle.kt`; screen-reported location in `apps/screen-android/app/src/main/java/com/ooro/screenplayer/location/LocationReporter.kt`; duty assignment validation in `apps/api/src/domain/duty-location-upload.ts`; display validation in `apps/api/src/domain/display-location.ts` | Driver location quality/provider lifecycle and migration tests; API duty and display location tests | permissions, assignment epoch | Android, Backend |
 | Device pairing | `apps/api/src/domain/display-pairing-state.ts` | admin Screens pages | `apps/api/src/display-recovery.integration.test.ts` | player | Backend, Android |
 | Device provisioning | `apps/screen-android/app/src/main/java/com/ooro/screenplayer/kiosk` | `OoroDeviceAdminReceiver.kt` | `apps/screen-android/app/src/test` | hardware | Hardware |
 | OTA updates | `apps/api/src/domain/deviceos-deployment.ts`, `apps/deviceos-android/app/src/main/java/com/ooro/deviceagent/install` | admin DeviceOS page | `apps/api/src/deviceos-release.integration.test.ts` | signing | DeviceOS |
@@ -95,11 +95,18 @@ Pulse pilot: `apps/api/src/pulse-ingest.ts`, `pulse-routes.ts`, `domain/pulse*.t
 and `domain/pulse.test.ts`. The gated admin view is `components/admin/pulse-dashboard.tsx`
 at `app/admin/(protected)/pulse`, with browser coverage in `tests/screen-os/pulse-dashboard.spec.ts`.
 Link backend: `apps/api/src/link-routes.ts`, `link-runtime.ts`, `domain/link-policy.ts`;
-additive `20261231093200_link_backend` migration and `link.integration.test.ts` cover
-authenticated enrollment, assignment grants, receipts and bounded diagnostics. Wire protocol:
-`apps/api/src/domain/link-protocol.ts`; shared native outbox and receipt
-verification: `packages/link-android`, included in both Android apps. Driver legacy queue
+additive `20261231093200_link_backend` and `20261231113300_link_location_lease` migrations plus
+`link.integration.test.ts` cover authenticated enrollment, assignment grants, receipts, driver
+location provenance/quality checks, short-lived screen leases and bounded diagnostics. Wire protocol:
+`apps/api/src/domain/link-protocol.ts`; shared native outbox, receipt verification, peer JWE and
+BLE frame authorization: `packages/link-android`, included in both Android apps. Driver legacy queue
 quarantine is an additive Room migration in `data/DriverDatabase.kt`.
+Screen OS direct HTTPS recovery for the latest short-lived, assignment-bound driver phone fix is in
+`apps/screen-android/.../api/DeviceApi.kt` and `ScreenViewModel.kt`; it remains a separate source from
+screen-native location and is shown in technician diagnostics only when Link is enabled.
+AndroidKeyStore Link identity and ES256 enrollment/challenge proofs are in
+`packages/link-android/src/main/kotlin/com/ooro/link/LinkSigningIdentity.kt`; clients still need to
+wire these primitives to authenticated config, enrollment and grant endpoints.
 Finance reconciliation inventories: `apps/api/scripts/preflight-money-workflow.sql` and
 `preflight-cancelled-earnings.sql`; immutable reaccrual and cancellation boundary regressions
 live beside their domain modules.

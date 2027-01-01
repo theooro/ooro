@@ -96,6 +96,62 @@ test("Admin map stays usable with no approved tile provider and does not request
   expect(tileRequests).toHaveLength(0);
 });
 
+test("live map follows a screen over the authenticated socket without reloading the list", async ({ page }) => {
+  test.skip(!enabled || !process.env.OORO_LIVE_TRACKING_PUBLIC_URL, "needs the API with live tracking switched on");
+  const now = () => new Date();
+  const screen = await prisma.display.create({ data: { deviceId: `live-${suffix}`, name: `Synthetic live ${suffix}`, lastHeartbeatAt: now(), lastLatitude: 12.9716, lastLongitude: 77.5946, lastLocationAt: new Date(Date.now() - 600_000) } });
+  try {
+    await signIn(page);
+    await page.goto("/admin/map");
+    await expect(page.getByText("Connected: positions update as screens report them.")).toBeVisible({ timeout: 30_000 });
+    // From here only the socket can bring news.
+    await page.route("**/api/admin/map", route => route.abort());
+    await page.getByRole("button", { name: new RegExp(screen.name) }).first().click();
+    await expect(page.getByText("12.99900", { exact: false })).toHaveCount(0);
+    await prisma.display.update({ where: { id: screen.id }, data: { lastLatitude: 12.999, lastLocationAt: now(), lastHeartbeatAt: now() } });
+    await expect(page.getByText("12.99900", { exact: false }).first()).toBeVisible({ timeout: 10_000 });
+    await prisma.display.update({ where: { id: screen.id }, data: { state: "DELETED" } });
+    await expect(page.getByText(screen.name)).toHaveCount(0, { timeout: 10_000 });
+  } finally { await prisma.display.delete({ where: { id: screen.id } }); }
+});
+
+test("MapLibre admin map renders an approved public style and keeps screen records selectable", async ({ page }) => {
+  test.skip(!enabled, "Set OORO_ADMIN_UI_BROWSER_TESTS=true against a fresh disposable audit database.");
+  const markerId = randomUUID();
+  const fixture = {
+    id: markerId,
+    name: "Synthetic MapLibre screen",
+    vehicle: { registrationNumber: "SYNTHETIC-MAPLIBRE", city: "Synthetic City", type: "AUTO" },
+    lastLatitude: 12.9716,
+    lastLongitude: 77.5946,
+    lastLocationAt: new Date().toISOString(),
+    lastHeartbeatAt: new Date().toISOString(),
+  };
+  const styleUrl = "https://tiles.example.test/styles/ooro/style.json";
+  const requests: string[] = [];
+  page.on("request", request => requests.push(request.url()));
+  await page.route("**/api/admin/map", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: [fixture] }) }));
+  await page.route("**/api/admin/map-provider", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: { configured: true, providerType: "maplibre-gl-js", mapLibreStyleUrl: styleUrl, attribution: "© OpenStreetMap contributors", license: "Open Database License" } }) }));
+  await page.route(styleUrl, route => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    headers: { "access-control-allow-origin": "*" },
+    body: JSON.stringify({ version: 8, name: "Synthetic test style", sources: {}, layers: [{ id: "background", type: "background", paint: { "background-color": "#e7eef2" } }] }),
+  }));
+
+  await signIn(page);
+  await page.goto("/admin/map");
+  await expect(page.getByRole("heading", { name: "Live map" })).toBeVisible();
+  await expect(page.getByTestId("maplibre-admin-map")).toBeVisible();
+  await expect(page.locator(".maplibregl-canvas")).toBeVisible();
+  await expect(page.getByText("Attribution: © OpenStreetMap contributors")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Synthetic MapLibre screen/ })).toBeVisible();
+  await page.getByRole("button", { name: /Synthetic MapLibre screen/ }).click();
+  await expect(page.getByRole("heading", { name: "Synthetic MapLibre screen" })).toBeVisible();
+  expect(requests.filter(url => /tile\.openstreetmap\.org|map-tiles/.test(url))).toEqual([]);
+  expect(requests.filter(url => url.startsWith("https://tiles.example.test/")).every(url => url === styleUrl)).toBe(true);
+});
+
 test("Admin live map renders configured attribution, handles blocked tiles, filters and selects only provided test fixtures", async ({ page }) => {
   test.skip(!enabled, "Set OORO_ADMIN_UI_BROWSER_TESTS=true against a fresh disposable audit database.");
   let failApi = false;
