@@ -19,6 +19,11 @@ internal const val MANIFEST_UPDATE_POLL_INTERVAL_MILLIS = 180_000L
 internal const val MAX_OFFLINE_AUTHORIZATION_MILLIS = 15 * 60_000L
 internal const val OFFLINE_AUTHORIZATION_SAFETY_MILLIS = 5_000L
 
+/** What an interrupted play really showed. An image has no position of its own: it was up since it started. */
+internal fun shownMillis(item: ManifestItem, positionMillis: Long?, startedElapsedMillis: Long, nowElapsedMillis: Long): Long =
+    if (item.type == CreativeType.VIDEO) positionMillis ?: 0L
+    else (nowElapsedMillis - startedElapsedMillis).coerceIn(0L, item.durationSeconds * 1_000L)
+
 /** Unlimited server grants authorize looping without local per-play reservations. */
 internal fun requiresLocalQuotaReservation(grant: DeliveryQuota): Boolean = !grant.unlimited
 

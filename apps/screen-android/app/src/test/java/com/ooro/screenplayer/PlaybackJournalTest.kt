@@ -1,8 +1,8 @@
 package com.ooro.screenplayer
 
 import androidx.room.Room
-import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
 import com.ooro.screenplayer.data.DeliveryQuotaEntity
 import com.ooro.screenplayer.data.OoroDatabase
 import com.ooro.screenplayer.data.PlaybackJournal
@@ -16,10 +16,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
-@RunWith(AndroidJUnit4::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class PlaybackJournalTest {
-    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val context = ApplicationProvider.getApplicationContext<Application>()
     private val name = "journal-test.db"
     private var db = open()
     private fun open() = Room.databaseBuilder(context, OoroDatabase::class.java, name).build()

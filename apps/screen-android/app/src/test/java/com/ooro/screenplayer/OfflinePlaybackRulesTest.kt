@@ -550,4 +550,11 @@ class OfflinePlaybackRulesTest {
         assertEquals(setOf(eventId), acknowledgedProofEventIds(setOf(eventId), setOf(eventId)))
         assertEquals(setOf(eventId), acknowledgedProofEventIds(setOf(eventId), setOf(eventId)))
     }
+
+    @Test fun anImageCutShortReportsTheTimeItWasShown() {
+        val image = ManifestItem("i", "c", "v", CreativeType.IMAGE, "", null, 10, 1, null, null, emptySet(), null, null)
+        assertEquals(4_000L, shownMillis(image, positionMillis = 0L, startedElapsedMillis = 1_000L, nowElapsedMillis = 5_000L))
+        assertEquals(10_000L, shownMillis(image, 0L, 1_000L, 60_000L))
+        assertEquals("a video reports its own position", 2_500L, shownMillis(image.copy(type = CreativeType.VIDEO), 2_500L, 1_000L, 60_000L))
+    }
 }

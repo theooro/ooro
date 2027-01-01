@@ -771,7 +771,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
                 _cachedPlaybackAllowed.value = false
                 _diagnostic.value = "Authenticated schedule authorization expired · validated internet is required for a fresh manifest sync before playback can resume."
                 val playing = session?.let { current -> active?.items?.firstOrNull { it.id == current.itemId } }
-                if (playing != null) creativeFinished(playing, playbackPositionMs ?: 0L, false, "AUTHORIZATION_EXPIRED")
+                if (playing != null) creativeFinished(playing, shownMs(playing), false, "AUTHORIZATION_EXPIRED")
                 Log.w("OoroScreen", "cached delivery withheld because the server authorization lease expired")
             }
         }
@@ -868,9 +868,9 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     private fun stopForPause() {
         val current = session ?: return
         val item = _currentCreative.value?.takeIf { it.id == current.itemId } ?: active?.items?.firstOrNull { it.id == current.itemId } ?: return
-        val shown = (SystemClock.elapsedRealtime() - playbackStartedElapsed).coerceIn(0L, current.expectedDurationMs)
-        creativeFinished(item, if (item.type == CreativeType.VIDEO) playbackPositionMs ?: 0L else shown, false, PLAYBACK_PAUSED_REASON)
+        creativeFinished(item, shownMs(item), false, PLAYBACK_PAUSED_REASON)
     }
+    private fun shownMs(item: ManifestItem): Long = shownMillis(item, playbackPositionMs, playbackStartedElapsed, SystemClock.elapsedRealtime())
     /** A video that never started has no session to close; skip it instead of holding the playlist. */
     fun videoFailed(item: ManifestItem, positionMs: Long, reason: String?) {
         if (session?.itemId == item.id) creativeFinished(item, positionMs, false, reason) else markAssetUnavailable(item.id)
