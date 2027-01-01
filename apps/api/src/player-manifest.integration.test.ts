@@ -31,6 +31,7 @@ test('the shared player playlist is what the API sends today', { skip: !enabled 
   assert.equal(response.statusCode, 200, response.body)
   const manifest = response.json().data
   assert.equal(manifest.items.length, 1)
+  assert.equal(manifest.items[0].offer.brandName, 'OORO Test Advertiser', 'the brand typed in the campaign editor reaches the screen')
   if (process.env.OORO_WRITE_PLAYER_MANIFEST === 'true') await writeFile(file, `${JSON.stringify(manifest, null, 2)}\n`)
   assert.deepEqual(shape(manifest), shape(JSON.parse(await readFile(file, 'utf8'))))
 })
