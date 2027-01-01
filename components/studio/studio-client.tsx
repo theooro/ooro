@@ -83,7 +83,7 @@ export function StudioClient({ assets = emptyVehicleAssets }: { assets?: Vehicle
     try {
       const result: CaptureResult = await capture.current({ transparent, resolution: exportResolution });
       const resolutionNotice = result.limited
-        ? ` Selected ${studioExportEdges[exportResolution]} px; exported at ${result.width} × ${result.height} px because of graphics or resource limits.`
+        ? ` Selected ${studioExportEdges[exportResolution]} px; exported at ${result.width} × ${result.height} px${result.fallbackUsed ? " after retrying at Standard because the selected resolution could not be completed" : " because device graphics or the pixel budget limit the output"}.`
         : ` Exported at ${result.width} × ${result.height} px.`;
       setNotice(`PNG export ready.${resolutionNotice} This is a configuration concept, not a confirmed vehicle assignment.`);
       // Yield so React can paint the completion state, but do not depend on

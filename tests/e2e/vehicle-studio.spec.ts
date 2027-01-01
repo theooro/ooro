@@ -179,6 +179,7 @@ test("PNG export recovers after an encoder failure without losing the vehicle se
   expect(Math.max(fallbackPng.readUInt32BE(16), fallbackPng.readUInt32BE(20))).toBe(1024);
   expect(fallbackPng.byteLength).toBeGreaterThan(10_000);
   await expect(page.locator(".studio-notice")).toContainText("Selected 4096 px; exported at 1024 ×");
+  await expect(page.locator(".studio-notice")).toContainText("after retrying at Standard because the selected resolution could not be completed");
   await expect(page.getByRole("button", { name: "Save PNG", exact: true })).toBeEnabled();
   await expect(page.getByRole("button", { name: "City cab", exact: true })).toHaveAttribute("aria-pressed", "true");
 });

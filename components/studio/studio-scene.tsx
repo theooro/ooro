@@ -16,7 +16,7 @@ import type { Finish, Lighting, Placement, Placements, VehicleKind, View } from 
 import { studioCaptureDimensions, studioExportEdges, type StudioExportResolution } from "./studio-export";
 
 export type CaptureRequest = { transparent: boolean; resolution: StudioExportResolution };
-export type CaptureResult = { blob: Blob; width: number; height: number; requestedEdge: number; limited: boolean };
+export type CaptureResult = { blob: Blob; width: number; height: number; requestedEdge: number; limited: boolean; fallbackUsed: boolean };
 export type Capture = (request: CaptureRequest) => Promise<CaptureResult>;
 function withCaptureDeadline<T>(promise: Promise<T>, message: string, deadlineMs = 15_000): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -246,6 +246,7 @@ function World(props: SceneProps) {
             height: captureHeight,
             requestedEdge,
             limited: dimensions.limited || captureEdge < edge,
+            fallbackUsed: false,
           };
         } finally {
           gl.setRenderTarget(previousTarget);
@@ -267,7 +268,7 @@ function World(props: SceneProps) {
         if (requestedEdge <= studioExportEdges.standard) throw primaryError;
         try {
           const fallback = await captureAt(studioExportEdges.standard);
-          return { ...fallback, limited: true };
+          return { ...fallback, limited: true, fallbackUsed: true };
         } catch {
           throw new Error("PNG export could not be completed at the selected or standard resolution. Your selections are preserved; try Standard or download the brief.");
         }
