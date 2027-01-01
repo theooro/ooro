@@ -6,7 +6,7 @@ import { authenticateDisplay, requireAuth, requirePermission, response } from '.
 import { forbidden } from './errors.js'
 import { assertLinkEnabled } from './domain/link-policy.js'
 import { LINK_LIMITS } from './domain/link-protocol.js'
-import { deliverLinkMessage, enrollLinkKey, issueLinkGrant, linkKeyConfiguration, rateLimitLink, revokeLinkKey, validateActor, type LinkActor } from './link-runtime.js'
+import { deliverLinkMessage, enrollLinkKey, issueCurrentDriverLinkGrant, issueCurrentScreenLinkGrants, issueLinkGrant, latestLinkLocation, linkKeyConfiguration, purgeExpiredLinkLocations, rateLimitLink, revokeLinkKey, validateActor, type LinkActor } from './link-runtime.js'
 
 async function actor(request: FastifyRequest, type: 'DRIVER_PHONE' | 'SCREEN'): Promise<LinkActor> {
   assertLinkEnabled()
@@ -55,6 +55,19 @@ export function registerLink(app: FastifyInstance) {
       return response(request, await revokeLinkKey(await actor(request, type), keyId))
     })
     app.post(`${prefix}/grants`, async request => response(request, await issueLinkGrant(await actor(request, type), request.body)))
+    if (type === 'DRIVER_PHONE') {
+      app.post('/api/driver/link/grants/current', async request => {
+        const who = await actor(request, type)
+        const input = z.object({ keyId: z.uuid() }).strict().parse(request.body)
+        return response(request, await issueCurrentDriverLinkGrant(who, input.keyId))
+      })
+    } else {
+      app.post('/api/device/link/grants/current', async request => {
+        const who = await actor(request, type)
+        const input = z.object({ keyId: z.uuid() }).strict().parse(request.body)
+        return response(request, await issueCurrentScreenLinkGrants(who, input.keyId))
+      })
+    }
     app.post(`${prefix}/messages`, { bodyLimit: LINK_LIMITS.maxEventBytes * LINK_LIMITS.maxBatch + 4096 }, async request => {
       const who = await actor(request, type)
       const input = z.object({ messages: z.array(z.string().min(1).max(LINK_LIMITS.maxEventBytes)).min(1).max(LINK_LIMITS.maxBatch) }).strict().parse(request.body)
@@ -74,6 +87,10 @@ export function registerLink(app: FastifyInstance) {
     const who = await actor(request, 'DRIVER_PHONE')
     return response(request, await diagnostics(page.parse(request.query), who.ownerId))
   })
+  app.get('/api/device/link/location', async request => {
+    const who = await actor(request, 'SCREEN')
+    return response(request, await latestLinkLocation(who))
+  })
   app.get('/api/admin/link', async request => {
     assertLinkEnabled()
     const auth = await requirePermission(request, 'link:read')
@@ -81,4 +98,15 @@ export function registerLink(app: FastifyInstance) {
     await prisma.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'LINK_DIAGNOSTICS_VIEWED', entityType: 'LinkDiagnostics', entityId: 'link', after: { returned: result.deliveries.length }, requestId: request.id } })
     return response(request, result)
   })
+}
+
+export function startLinkWorkers(background: () => boolean, failed: (error: unknown) => void) {
+  let busy = false
+  const timer = setInterval(() => {
+    if (!background() || busy) return
+    busy = true
+    void purgeExpiredLinkLocations().catch(failed).finally(() => { busy = false })
+  }, 15_000)
+  timer.unref()
+  return () => clearInterval(timer)
 }

@@ -22,6 +22,10 @@ data class ShiftOption(val accessId: String, val registration: String, val activ
 /** Starting duty takes the screen shift only when there is exactly one, so a rental driver never takes over the wrong vehicle. */
 fun autoShiftChoice(options: List<ShiftOption>): ShiftOption? = options.singleOrNull()?.takeUnless { it.mine }
 interface DriverApi {
+    suspend fun linkConfiguration(installationId: String): JSONObject = throw UnsupportedOperationException("Link unavailable")
+    suspend fun enrollLinkIdentity(installationId: String, keyId: String, publicSpki: String, proof: String) { throw UnsupportedOperationException("Link unavailable") }
+    suspend fun currentLinkGrant(installationId: String, keyId: String): JSONObject = throw UnsupportedOperationException("Link unavailable")
+    suspend fun deliverLinkMessages(installationId: String, messages: List<String>): List<String?> = throw UnsupportedOperationException("Link unavailable")
     suspend fun pulseConsent(): com.ooro.driver.pulse.PulseConsent = throw UnsupportedOperationException("Pulse unavailable")
     suspend fun grantPulseConsent(consent: com.ooro.driver.pulse.PulseConsent) { throw UnsupportedOperationException("Pulse unavailable") }
     suspend fun withdrawPulseConsent() { throw UnsupportedOperationException("Pulse unavailable") }
@@ -196,6 +200,31 @@ class HttpDriverApi(private val baseUrl: String, private val renew: suspend (Str
             throw ApiException(connection.responseCode, message.ifBlank { "Request failed (HTTP ${connection.responseCode})" }, runCatching { JSONObject(body).optJSONObject("error")?.optString("code") }.getOrNull())
         }
         connection.inputStream.bufferedReader().use { it.readText() }
+    }
+    override suspend fun linkConfiguration(installationId: String): JSONObject {
+        require(installationId.length in 8..160)
+        return data(request("/api/driver/link/config", "GET", headers = mapOf("x-ooro-installation-id" to installationId)))
+    }
+    override suspend fun enrollLinkIdentity(installationId: String, keyId: String, publicSpki: String, proof: String) {
+        require(installationId.length in 8..160 && publicSpki.length in 32..1024 && proof.length in 1..4096)
+        java.util.UUID.fromString(keyId)
+        request("/api/driver/link/keys", "POST", JSONObject().put("keyId", keyId).put("publicSpki", publicSpki).put("proof", proof).toString(),
+            mapOf("x-ooro-installation-id" to installationId))
+    }
+    override suspend fun currentLinkGrant(installationId: String, keyId: String): JSONObject {
+        require(installationId.length in 8..160)
+        return data(request("/api/driver/link/grants/current", "POST", JSONObject().put("keyId", keyId).toString(),
+            mapOf("x-ooro-installation-id" to installationId)))
+    }
+    override suspend fun deliverLinkMessages(installationId: String, messages: List<String>): List<String?> {
+        require(installationId.length in 8..160 && messages.size in 1..20)
+        val root = data(request("/api/driver/link/messages", "POST",
+            JSONObject().put("messages", org.json.JSONArray(messages)).toString(),
+            mapOf("x-ooro-installation-id" to installationId)))
+        val results = root.optJSONArray("results") ?: return emptyList()
+        return (0 until results.length()).map { index ->
+            results.optJSONObject(index)?.optString("receipt")?.takeIf { it.isNotBlank() && it != "null" }
+        }
     }
     override suspend fun pulseConsent(): com.ooro.driver.pulse.PulseConsent {
         val row = data(request("/api/driver/pulse/consent", "GET"))

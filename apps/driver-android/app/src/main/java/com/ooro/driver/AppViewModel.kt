@@ -61,7 +61,7 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
             if (session != null) {
                 // Only the server saying the session is over signs the driver out. No network is not that.
                 if (com.ooro.driver.network.SessionRenewal.renew(session.accessToken, api::refreshSession) != com.ooro.driver.network.SessionRenewal.Outcome.OVER) {
-                    runCatching { api.currentDuty() }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = it) }
+                    runCatching { api.currentDuty() }.onSuccess { duty -> _dashboard.value = _dashboard.value.copy(dutySession = duty?.takeIf { it.id !in endedDuties() }) }
                     refreshDashboard()
                 } else {
                     sessionStore.clear()
@@ -142,7 +142,27 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
                 .onFailure { if (sessionStore.get()?.driverId == owner) _pulse.value = _pulse.value.copy(busy = false, message = "Pulse collection is stopped. Withdrawal will retry when connected.") }
         }
     }
-    fun refreshDashboard() { viewModelScope.launch { _dashboard.value = _dashboard.value.copy(loading = true, error = null); runCatching { api.dashboard() }.onSuccess { snapshot -> _dashboard.value = _dashboard.value.copy(snapshot = snapshot, dutySession = snapshot.duty, loading = false, error = null); if (snapshot.duty == null) context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java)) }.onFailure { _dashboard.value = _dashboard.value.copy(loading = false, error = it.message ?: "Dashboard is temporarily unavailable") } } }
+    private fun endedDuties() = com.ooro.driver.duty.DutyStops.pending(context, sessionStore.get()?.driverId)
+    fun refreshDashboard() {
+        viewModelScope.launch {
+            _dashboard.value = _dashboard.value.copy(loading = true, error = null)
+            runCatching { api.dashboard() }.onSuccess { snapshot ->
+                _dashboard.value = _dashboard.value.copy(snapshot = snapshot, dutySession = snapshot.duty?.takeIf { it.id !in endedDuties() }, loading = false, error = null)
+                val duty = _dashboard.value.dutySession
+                if (snapshot.duty != null && duty == null) com.ooro.driver.duty.DutyStops.flush(context, sessionStore.get()?.driverId, api)
+                if (duty == null) {
+                    context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java))
+                } else if (com.ooro.driver.duty.DutyServiceRecoveryPolicy.shouldStart(
+                        duty.id, com.ooro.driver.duty.DriverDutyLocationService.trackingSessionId, endedDuties(),
+                    )
+                ) {
+                    androidx.core.content.ContextCompat.startForegroundService(
+                        context, com.ooro.driver.duty.DriverDutyLocationService.intent(context, duty.id),
+                    )
+                }
+            }.onFailure { _dashboard.value = _dashboard.value.copy(loading = false, error = it.message ?: "Dashboard is temporarily unavailable") }
+        }
+    }
     fun refreshOnboardingStatus() { viewModelScope.launch { runCatching { api.onboardingStatus() }.onSuccess { _dashboard.value = _dashboard.value.copy(onboarding = it) }.onFailure { _message.value = it.message ?: "Application status is temporarily unavailable" } } }
     fun reconcileApproval() { viewModelScope.launch { runCatching { api.onboardingStatus() }.onSuccess { status -> _dashboard.value = _dashboard.value.copy(onboarding = status); if (isServerApprovedDriver(status.onboardingStatus, status.accountStatus)) { _mode.value = AppMode.DASHBOARD; refreshDashboard() } else { _message.value = "Approval is not active yet. Please refresh again later." } }.onFailure { _message.value = it.message ?: "Unable to confirm approval status" } } }
     fun setPermission(permission: String, granted: Boolean) { viewModelScope.launch { runCatching { api.setPermission(permission, granted) }.onFailure { _message.value = it.message ?: "Permission status could not be saved" } } }
@@ -184,6 +204,7 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
     fun grantConsent(item: com.ooro.driver.network.ConsentItem) { viewModelScope.launch { runCatching { check(PendingWithdrawals.flush(context, sessionStore.get()?.driverId, api)) { "Your earlier withdrawal has not reached OORO yet. Try again." }; api.grantConsent(item, _consent.value?.locale ?: consentLocale()) }.onFailure { _message.value = it.message }; loadConsent(); refreshActivation() } }
     fun withdrawConsent(purpose: String) { viewModelScope.launch {
         // Stop collecting before asking the server, so a failed request cannot leave tracking running.
+        _dashboard.value.dutySession?.let { DutySessionManager.forContext(context).stopLocally(it.id) }
         context.stopService(android.content.Intent(context, com.ooro.driver.duty.DriverDutyLocationService::class.java))
         withContext(Dispatchers.IO) { database.dutyLocations().discardUnsent(); database.locations().discardUnsent(); }
         PendingWithdrawals.add(context, sessionStore.get()?.driverId, purpose)
@@ -197,7 +218,7 @@ class DriverAppViewModel(private val database: DriverDatabase, private val sessi
     /** Asks for consent before Android asks for location. Offline, the server still refuses duty without it. */
     fun withConsent(then: () -> Unit) { viewModelScope.launch { val view = runCatching { api.consent(consentLocale()) }.getOrNull(); if (view != null && !view.mayProceed) { _consent.value = view; openConsent() } else then() } }
     fun startDuty() { viewModelScope.launch { if (!PendingWithdrawals.flush(context, sessionStore.get()?.driverId, api)) { _message.value = "Your consent withdrawal has not reached OORO yet. Connect to the internet and try again."; return@launch }; runCatching { DutySessionManager(context, com.ooro.driver.network.ApiProvider(object : SecureTokenProvider { override fun token() = sessionStore.get()?.accessToken })).start() }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = it); _message.value = null; runCatching { autoShiftChoice(api.shiftOptions())?.let { option -> api.startShift(option) } }.onFailure { failure -> _message.value = failure.message ?: "Duty started, but the screen shift did not" }; refreshShifts() }.onFailure { _message.value = it.message ?: "Unable to start duty" } } }
-    fun endDuty() { val current = _dashboard.value.dutySession ?: return; viewModelScope.launch { val shiftEnd = runCatching { endOwnShifts() }; runCatching { DutySessionManager(context, com.ooro.driver.network.ApiProvider(object : SecureTokenProvider { override fun token() = sessionStore.get()?.accessToken })).stop(current) }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = null); _message.value = shiftEnd.exceptionOrNull()?.let { "Duty ended, but the screen shift is still open. End it below." } }.onFailure { _message.value = it.message ?: "Unable to end duty" }; refreshShifts() } }
+    fun endDuty() { val current = _dashboard.value.dutySession ?: return; viewModelScope.launch { DutySessionManager.forContext(context).stopLocally(current.id); _dashboard.value = _dashboard.value.copy(dutySession = null); val shiftEnd = runCatching { endOwnShifts() }; runCatching { DutySessionManager(context, com.ooro.driver.network.ApiProvider(object : SecureTokenProvider { override fun token() = sessionStore.get()?.accessToken })).stop(current) }.onSuccess { _dashboard.value = _dashboard.value.copy(dutySession = null); _message.value = shiftEnd.exceptionOrNull()?.let { "Duty ended, but the screen shift is still open. End it below." } }.onFailure { _message.value = "Location sharing is off on this phone. OORO will be told your duty ended when you are connected." }; refreshShifts() } }
     fun showOnboarding() { if (_step.value == OnboardingStep.APPLICATION_STATUS) _step.value = OnboardingStep.KYC; _mode.value = AppMode.ONBOARDING }
     fun resetSyntheticState() {
         if (!BuildConfig.USE_MOCK_BACKEND) return

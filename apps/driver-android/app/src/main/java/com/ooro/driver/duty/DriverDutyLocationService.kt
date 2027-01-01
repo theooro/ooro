@@ -36,6 +36,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.Instant
 import java.util.UUID
 
@@ -66,6 +69,10 @@ class DriverDutyLocationService : Service() {
     @Volatile private var sessionId: String? = null
     @Volatile private var sessionOwner: String? = null
     @Volatile private var assignmentEpoch: String? = null
+    @Volatile private var linkPublisher: DriverLinkLocationPublisher? = null
+    private var linkCentral: com.ooro.link.LinkGattCentral? = null
+    private var linkCentralGrantId: String? = null
+    private val linkMutex = Mutex()
     private val pulseSettings by lazy { com.ooro.driver.pulse.PulseSettings(this) }
     override fun onCreate() {
         super.onCreate()
@@ -92,10 +99,21 @@ class DriverDutyLocationService : Service() {
         }
         if (intent?.action == ACTION_END) {
             val id = sessionId
-            if (id == null) { stopTracking(); stopSelf() }
-            else scope.launch {
-                runCatching { val store = SecureSessionStore(this@DriverDutyLocationService); ApiProvider(object : SecureTokenProvider { override fun token() = store.get()?.accessToken }).api.stopDuty(id, "NOTIFICATION_ENDED", "android-notification-stop-${System.currentTimeMillis()}") }
-                stopTracking(); stopSelf()
+            // Capture and Link transport stop here, before any network call, and stay stopped if it fails.
+            val owner = sessionOwner
+            stopTracking()
+            sessionId = null
+            if (id == null) stopSelf()
+            else {
+                DutyStops.request(this, owner, id)
+                scope.launch {
+                runCatching {
+                    val store = SecureSessionStore(this@DriverDutyLocationService)
+                    ApiProvider(object : SecureTokenProvider { override fun token() = store.get()?.accessToken }).api
+                        .stopDuty(id, "NOTIFICATION_ENDED", "android-notification-stop-${System.currentTimeMillis()}")
+                }.onSuccess { DutyStops.confirm(this@DriverDutyLocationService, owner, id) }
+                stopSelf()
+                }
             }
             return START_NOT_STICKY
         }
@@ -112,9 +130,12 @@ class DriverDutyLocationService : Service() {
         val owner = sessionOwner ?: return
         val captureAssignmentEpoch = assignmentEpoch
         val generation = synchronized(this) { ++trackingGeneration }
+        val locationEngineActive = com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED || com.ooro.driver.BuildConfig.LINK_ENABLED
         val interval = when {
-            !com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED && fine -> 30_000L
-            !com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED -> 60_000L
+            !locationEngineActive && fine -> 30_000L
+            !locationEngineActive -> 60_000L
+            com.ooro.driver.BuildConfig.LINK_ENABLED && fine -> LocationSamplingPolicy.MOVING_INTERVAL_MILLIS
+            com.ooro.driver.BuildConfig.LINK_ENABLED -> LocationSamplingPolicy.COARSE_INTERVAL_MILLIS
             fine -> LocationSamplingPolicy.MOVING_INTERVAL_MILLIS
             else -> LocationSamplingPolicy.COARSE_INTERVAL_MILLIS
         }
@@ -131,11 +152,34 @@ class DriverDutyLocationService : Service() {
                 handleLocations(result.locations, fine, generation, dutyId, owner, captureAssignmentEpoch, "FUSED")
             }
         }
-        providerLifecycle.begin(generation, com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED, fine)
+        providerLifecycle.begin(generation, locationEngineActive, fine)
         trackingSessionId = dutyId
-        updateLocationRequest(interval, fine, com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED)
+        updateLocationRequest(interval, fine, locationEngineActive)
+        if (com.ooro.driver.BuildConfig.LINK_ENABLED) startLinkPublisher(generation, dutyId, owner, captureAssignmentEpoch)
         mainHandler.removeCallbacks(permissionMonitor)
         mainHandler.postDelayed(permissionMonitor, PERMISSION_CHECK_INTERVAL_MILLIS)
+    }
+    /** Bound to one tracking generation: a publisher still starting when duty stops must never attach. */
+    private fun startLinkPublisher(generation: Long, dutyId: String, owner: String, captureAssignmentEpoch: String?) {
+        scope.launch {
+            val store = SecureSessionStore(this@DriverDutyLocationService)
+            fun current() = captureStillAuthorized(generation, dutyId, owner, store.get()?.driverId, captureAssignmentEpoch)
+            val api = ApiProvider(object : SecureTokenProvider {
+                override fun token() = store.get()?.takeIf { it.driverId == owner }?.accessToken
+            }).api
+            val publisher = DriverLinkLocationPublisher(this@DriverDutyLocationService, api,
+                com.ooro.driver.pulse.DriverInstallation.id(this@DriverDutyLocationService), owner)
+            while (current()) {
+                if (runCatching { publisher.start() }.isSuccess) {
+                    val attached = synchronized(this@DriverDutyLocationService) {
+                        current().also { if (it) linkPublisher = publisher }
+                    }
+                    if (attached) ensureLinkCentral(publisher)
+                    return@launch
+                }
+                delay(15_000L)
+            }
+        }
     }
     private fun handleLocations(locations: List<Location>, fine: Boolean, generation: Long, dutyId: String, owner: String, captureAssignmentEpoch: String?, source: String) {
         val activeOwner = SecureSessionStore(this).get()?.driverId
@@ -153,11 +197,22 @@ class DriverDutyLocationService : Service() {
         }
         scope.launch {
             for (fix in usableLocations) {
+                // A batch left over from an earlier generation is dropped; it must not end the one that replaced it.
+                if (generation != trackingGeneration) return@launch
                 if (!captureStillAuthorized(generation, dutyId, owner, store.get()?.driverId, captureAssignmentEpoch) || !hasLocationPermission()) {
                     stopTracking(); stopSelf(); return@launch
                 }
                     val observedAt = capturedOnPhoneClock(fix)
                     db.dutyLocations().add(com.ooro.driver.data.DutyLocationEntity(UUID.randomUUID().toString(), dutyId, observedAt.toString(), fix.latitude, fix.longitude, fix.accuracy, if (fix.hasSpeed()) fix.speed else null, if (fix.hasBearing()) fix.bearing else null, assignmentEpoch = captureAssignmentEpoch, source = source))
+                    if (com.ooro.driver.BuildConfig.LINK_ENABLED) linkMutex.withLock {
+                        val publisher = linkPublisher
+                        if (publisher != null && captureStillAuthorized(generation, dutyId, owner, store.get()?.driverId, captureAssignmentEpoch)) runCatching {
+                            publisher.publish(fix, observedAt, source)
+                            ensureLinkCentral(publisher)
+                            publisher.flush().forEach { linkCentral?.sendMessage(it) }
+                            linkCentral?.enqueueMessages(publisher.pendingMessages())
+                        }
+                    }
                     if (com.ooro.driver.BuildConfig.PULSE_ENABLED) {
                         if (pulseSettings.needsRefresh(owner)) runCatching {
                             val api = ApiProvider(object : SecureTokenProvider { override fun token() = store.get()?.takeIf { it.driverId == owner }?.accessToken }).api
@@ -166,7 +221,7 @@ class DriverDutyLocationService : Service() {
                         }.onFailure { pulseSettings.stop(owner) }
                         com.ooro.driver.pulse.PulseNative(db, pulseSettings).capture(owner, { store.get()?.driverId }, dutyId, producer, fix, observedAt)
                     }
-                    if (com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED) updateSampling(fix, fine)
+                    if (com.ooro.driver.BuildConfig.LOCATION_ENGINE_ENABLED || com.ooro.driver.BuildConfig.LINK_ENABLED) updateSampling(fix, fine)
             }
         }
     }
@@ -265,10 +320,63 @@ class DriverDutyLocationService : Service() {
             fallbackAfterRegistrationFailure()
         }
     }
+    @Synchronized
+    private fun ensureLinkCentral(publisher: DriverLinkLocationPublisher) {
+        if (!com.ooro.driver.BuildConfig.LINK_ENABLED) return
+        // stopTracking detaches the publisher; a late callback must not reopen the radio.
+        if (linkPublisher !== publisher) return
+        val grantId = publisher.currentGrantId() ?: return
+        if (linkCentral != null && linkCentralGrantId != grantId) {
+            linkCentral?.close()
+            linkCentral = null
+            linkCentralGrantId = null
+        }
+        if (linkCentral != null) return
+        val gate = publisher.gattPeerGate() ?: return
+        lateinit var relay: com.ooro.link.LinkGattCentral
+        val receiptAssembler = com.ooro.link.LinkGattControlAssembler()
+        relay = com.ooro.link.LinkGattCentral(this, gate,
+            onFrame = { _, frame ->
+                val packet = receiptAssembler.accept(frame, android.os.SystemClock.elapsedRealtime())
+                if (packet != null) {
+                    val message = String(packet, Charsets.UTF_8)
+                    if (publisher.acceptPeerLocationLease(message)) {
+                        android.util.Log.i("OoroLink", "Backend-authorized location lease renewed through assigned screen")
+                        scope.launch {
+                            linkMutex.withLock {
+                                linkCentral?.close()
+                                linkCentral = null
+                                linkCentralGrantId = null
+                                ensureLinkCentral(publisher)
+                                linkCentral?.enqueueMessages(publisher.pendingMessages())
+                            }
+                        }
+                    } else if (publisher.acceptPeerMessage(message)) {
+                        scope.launch {
+                            linkMutex.withLock {
+                                runCatching { publisher.flush(force = true) }.getOrDefault(emptyList())
+                                    .forEach { relay.sendMessage(it) }
+                            }
+                        }
+                    } else runCatching { publisher.acknowledgeReceipt(message) }
+                }
+            },
+            onState = { status ->
+                if (status.contains("disconnected", ignoreCase = true) || status.contains("stopped", ignoreCase = true)) receiptAssembler.reset()
+                if (status == "grant-bound Link peer authenticated") {
+                    scope.launch { runCatching { relay.enqueueMessages(publisher.pendingMessages()) } }
+                }
+            })
+        if (relay.start()) { linkCentral = relay; linkCentralGrantId = grantId } else relay.close()
+    }
     /** The fix's own time may come from satellites. The server corrects for this phone's clock, so use that. */
     private fun capturedOnPhoneClock(fix: android.location.Location) = Instant.ofEpochMilli(System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos) / 1_000_000)
     private fun stopTracking() {
-        synchronized(this) { trackingGeneration++; fusedRequestGeneration++ }
+        synchronized(this) {
+            trackingGeneration++; fusedRequestGeneration++
+            linkPublisher = null
+            linkCentral?.close(); linkCentral = null; linkCentralGrantId = null
+        }
         providerLifecycle.stop()
         mainHandler.removeCallbacks(permissionMonitor)
         stopNativeGnssFallback()

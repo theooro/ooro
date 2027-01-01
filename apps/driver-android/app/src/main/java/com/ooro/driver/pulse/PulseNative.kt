@@ -37,7 +37,7 @@ class PulseSettings(context: Context, private val now: () -> Long = System::curr
     }
     fun collectable(driver: String): Boolean = !pendingWithdrawal(driver) && prefs.getString("$driver.state", null) == "GRANTED"
         && now() - prefs.getLong("$driver.checked", 0) in 0..CONSENT_FRESH_MS
-    fun needsRefresh(driver: String) = now() - prefs.getLong("$driver.checked", 0) !in 0..60_000L
+    fun needsRefresh(driver: String) = now() - prefs.getLong("$driver.checked", 0) !in 0..10_000L
     fun consentVersion(driver: String) = prefs.getInt("$driver.version", 0)
     fun stop(driver: String, withdraw: Boolean = false) { prefs.edit().putString("$driver.state", "STOPPED").putBoolean("$driver.withdraw", withdraw || pendingWithdrawal(driver)).commit() }
     fun pendingWithdrawal(driver: String) = prefs.getBoolean("$driver.withdraw", false)
@@ -51,7 +51,7 @@ class PulseSettings(context: Context, private val now: () -> Long = System::curr
         prefs.edit().putInt(key, next + 1).commit()
         next
     }
-    companion object { const val CONSENT_FRESH_MS = 5 * 60_000L }
+    companion object { const val CONSENT_FRESH_MS = 20_000L }
 }
 
 /** Native GPS only, using existing duty cadence; no fabricated speed accuracy or motion sensors. */

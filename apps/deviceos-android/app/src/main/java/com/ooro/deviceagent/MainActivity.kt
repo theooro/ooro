@@ -27,11 +27,15 @@ class MainActivity : Activity() {
         val title = TextView(this).apply { text = "OORO DeviceOS\nManaged policy controller"; textSize = 22f }
         val status = TextView(this).apply { textSize = 14f }
         val policyStatus = TextView(this).apply { textSize = 14f }
+        val linkStatus = TextView(this).apply {
+            textSize = 14f
+            text = "Link relay · ${com.ooro.link.LinkBleCapabilities.inspect(this@MainActivity, com.ooro.link.LinkBleCapabilities.Role.SCREEN_PERIPHERAL, BuildConfig.LINK_ENABLED).state.name.replace('_', ' ')}"
+        }
         val code = EditText(this).apply { hint = "Existing OORO pairing code"; inputType = 1 }
         val button = Button(this).apply { text = "Enroll agent" }
         val rotate = Button(this).apply { text = "Rotate stored credential"; isEnabled = false }
         val applyKiosk = Button(this).apply { text = "Apply managed kiosk policy" }
-        root.addView(title); root.addView(status, ViewGroup.LayoutParams(-1, -2)); root.addView(policyStatus, ViewGroup.LayoutParams(-1, -2)); root.addView(applyKiosk, ViewGroup.LayoutParams(-1, -2)); root.addView(code, ViewGroup.LayoutParams(-1, -2)); root.addView(button, ViewGroup.LayoutParams(-1, -2)); root.addView(rotate, ViewGroup.LayoutParams(-1, -2))
+        root.addView(title); root.addView(status, ViewGroup.LayoutParams(-1, -2)); root.addView(linkStatus, ViewGroup.LayoutParams(-1, -2)); root.addView(policyStatus, ViewGroup.LayoutParams(-1, -2)); root.addView(applyKiosk, ViewGroup.LayoutParams(-1, -2)); root.addView(code, ViewGroup.LayoutParams(-1, -2)); root.addView(button, ViewGroup.LayoutParams(-1, -2)); root.addView(rotate, ViewGroup.LayoutParams(-1, -2))
         setContentView(root)
 
         val store = SecureStore(this)

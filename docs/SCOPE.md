@@ -132,12 +132,15 @@ Pairing method, launch languages, field permissions, eligibility approval, billi
 
 ## Pulse and Link continuation (disabled pilots)
 
-Pulse now has additive PostgreSQL schema, quality aggregation, authenticated device/duty-bound
-batch ingestion, independent consent, durable deduplication and receipts, summary APIs, retention
-and a gated admin dashboard. Native sampling, approved privacy wording, PostGIS-enabled acceptance
-and road trials remain open. Link has protocol primitives and a shared native durable outbox with
-backend receipt verification; BLE transport, backend relay authorization/ingestion, failover and
-physical acceptance remain open. Neither feature is approved for activation.
+Pulse has additive PostgreSQL schema, quality aggregation, authenticated device/duty-bound batch
+ingestion, independent consent, durable deduplication and receipts, summary APIs, retention and a
+gated admin dashboard. Screen-native batches can retain screen provenance through authenticated BLE
+relay and are deduplicated at the same ingestion boundary as direct uploads. Native sampling,
+approved privacy wording, PostGIS-enabled acceptance and road trials remain open. Link has
+authenticated GATT sessions, signed encrypted location and Pulse messages, origin-scoped durable
+queues, backend receipt verification, direct HTTPS recovery and a screen-relayed 20-second location
+lease. Android automated tests cover envelope and lease validation; physical two-device failover,
+reboot/reconnect recovery and full field acceptance remain open. Both pilots remain disabled.
 
 Commercial policy: cancelled rides receive no completed-ride compensation. Separate cancellation
 compensation needs a separately approved policy. Valid advertisements before cancellation count
