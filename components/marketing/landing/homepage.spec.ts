@@ -214,6 +214,18 @@ test("mobile menu allows focus to leave, and selection does not pull the page ba
   expect(await page.evaluate(() => getComputedStyle(document.body).overflow)).not.toBe("hidden");
 });
 
+test("mobile section links land on their section at every phone width", async ({ page }) => {
+  for (const width of [320, 390, 600, 700]) for (const [name, id] of [["How it works", "campaign-process"], ["Field work", "reality"], ["Why OORO", "features"]] as const) {
+    await page.setViewportSize({ width, height: 844 }); await page.goto("/");
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    await page.getByRole("navigation", { name: "Mobile navigation" }).getByRole("link", { name, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`#${id}$`));
+    // Measured after the sections around the target have been laid out for real.
+    await page.waitForTimeout(300);
+    expect(await page.locator(`#${id}`).evaluate((node) => Math.abs(node.getBoundingClientRect().top - 100)), `${id} at ${width}px`).toBeLessThan(5);
+  }
+});
+
 test("touch swipes starting on the map and journey keep vertical browser scroll", async ({ browser, baseURL }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const page = await context.newPage(); await page.goto(baseURL!, { waitUntil: "networkidle" });
