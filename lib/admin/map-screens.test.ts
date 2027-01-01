@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clusterPoints, filterMapScreens, locationFreshness, mapFilterOptions, summarizeMapScreens, validCoordinates, type MapScreen } from "./map-screens";
+import { clusterPoints, filterMapScreens, LIVE_LOCATION_MAX_AGE_SECONDS, locationFreshness, mapFilterOptions, summarizeMapScreens, validCoordinates, type MapScreen } from "./map-screens";
 
 const now = Date.parse("2026-01-01T12:00:00Z");
 const ago = (seconds: number) => new Date(now - seconds * 1000).toISOString();
-const screen = (over: Partial<MapScreen> = {}): MapScreen => ({ id: "a", name: "Alpha", lastLatitude: 12.9, lastLongitude: 77.5, lastLocationAt: ago(30), lastHeartbeatAt: ago(30), ...over });
+const screen = (over: Partial<MapScreen> = {}): MapScreen => ({ id: "a", name: "Alpha", lastLatitude: 12.9, lastLongitude: 77.5, lastLocationAt: ago(10), lastHeartbeatAt: ago(30), ...over });
 
 test("coordinates must be real points on the globe", () => {
   assert.equal(validCoordinates(screen()), true);
@@ -14,6 +14,8 @@ test("coordinates must be real points on the globe", () => {
 
 test("a location is live only when both the GPS fix and the heartbeat are fresh", () => {
   assert.equal(locationFreshness(screen(), now), "LIVE");
+  assert.equal(locationFreshness(screen({ lastLocationAt: ago(LIVE_LOCATION_MAX_AGE_SECONDS) }), now), "LIVE");
+  assert.equal(locationFreshness(screen({ lastLocationAt: ago(LIVE_LOCATION_MAX_AGE_SECONDS + 1) }), now), "STALE");
   assert.equal(locationFreshness(screen({ lastLocationAt: ago(3600) }), now), "STALE");
   assert.equal(locationFreshness(screen({ lastHeartbeatAt: ago(3600) }), now), "STALE");
   assert.equal(locationFreshness(screen({ lastLocationAt: null }), now), "STALE");

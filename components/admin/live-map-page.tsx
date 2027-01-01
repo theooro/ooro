@@ -94,7 +94,7 @@ export function LiveMapPage() {
   const same = (values: string[]) => values.map(value => [value, value] as const);
 
   return <div className="space-y-7">
-    <PageHeader eyebrow="Admin / Network" title="Live map" description="Screen locations reported by authenticated devices. A location is live only while the screen is online and its GPS fix is under 5 minutes old." action={<SecondaryButton onClick={() => { void load(); void loadProvider(); }}>Refresh</SecondaryButton>} />
+    <PageHeader eyebrow="Admin / Network" title="Live map" description="Screen locations reported by authenticated devices. A location is live only while the screen is online and its GPS fix is no more than 15 seconds old." action={<SecondaryButton onClick={() => { void load(); void loadProvider(); }}>Refresh</SecondaryButton>} />
     <HealthBanner mock={isMockDeviceData} />
 
     {providerError ? <div role="alert" className="border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{providerError} Screen records remain available below. <button type="button" onClick={() => void loadProvider()} className="underline">Retry</button></div>

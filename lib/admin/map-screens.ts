@@ -1,4 +1,4 @@
-import { getDeviceConnectivity, HEALTH_CONFIG } from "./health";
+import { getDeviceConnectivity } from "./health";
 
 export type MapScreen = {
   id: string;
@@ -20,6 +20,7 @@ export type MapScreen = {
 };
 export type LocatedScreen = MapScreen & { lastLatitude: number; lastLongitude: number };
 export type LocationFreshness = "LIVE" | "STALE" | "NONE";
+export const LIVE_LOCATION_MAX_AGE_SECONDS = 15;
 
 export function validCoordinates(screen: MapScreen): screen is LocatedScreen {
   const { lastLatitude: lat, lastLongitude: lng } = screen;
@@ -33,7 +34,7 @@ export const screenConnectivity = (screen: MapScreen, now: number) => getDeviceC
 export function locationFreshness(screen: MapScreen, now: number): LocationFreshness {
   if (!validCoordinates(screen)) return "NONE";
   const age = (now - Date.parse(screen.lastLocationAt ?? "")) / 1000;
-  const recent = age >= -120 && age <= HEALTH_CONFIG.offlineThresholdSeconds;
+  const recent = age >= -5 && age <= LIVE_LOCATION_MAX_AGE_SECONDS;
   return recent && screenConnectivity(screen, now) === "ONLINE" ? "LIVE" : "STALE";
 }
 
