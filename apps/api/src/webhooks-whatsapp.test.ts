@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 test('WhatsApp webhook endpoints reject requests when webhook credentials are absent', () => {
@@ -11,7 +12,7 @@ test('WhatsApp webhook endpoints reject requests when webhook credentials are ab
     await app.close()
   `
   const result = spawnSync(process.execPath, ['--import', 'tsx', '--eval', script], {
-    cwd: new URL('..', import.meta.url).pathname,
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
     env: { ...process.env, NODE_ENV: 'development', OTP_PROVIDER: 'webhook', DEV_MOCK_OTP_ENABLED: 'true', WHATSAPP_APP_SECRET: '', WHATSAPP_WEBHOOK_VERIFY_TOKEN: '' },
     encoding: 'utf8',
   })

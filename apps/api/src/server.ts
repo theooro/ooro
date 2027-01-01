@@ -11,6 +11,8 @@ import {registerAssignments, revokeDriverAccess} from "./assignments.js"
 import { registerSupportCases } from './support-cases.js'
 import { registerPulse } from './pulse-routes.js'
 import { registerLink } from './link-routes.js'
+import { registerLiveTracking } from './live-tracking.js'
+import { nearestFix, proofLocation } from './domain/proof-location.js'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import Fastify, { type FastifyRequest } from 'fastify'
 import { deliverOtp } from './domain/otp-delivery.js'
@@ -2011,9 +2013,12 @@ app.post('/api/device/proof-of-play', async (request, reply) => {
   const from = new Date(Math.min(...starts) - 10 * 60_000), until = new Date(Math.max(...starts) + 2 * 60_000)
   const fixes = +until - +from <= 6 * 3_600_000 ? await prisma.displayLocationEvent.findMany({ where: { displayId: display.id, occurredAt: { gte: from, lte: until } }, orderBy: { occurredAt: 'desc' } }) : null
   const locationAt = async (at: Date) => {
-    const after = +at - 10 * 60_000, before = +at + 2 * 60_000
-    return fixes ? fixes.find(fix => +fix.occurredAt >= after && +fix.occurredAt <= before) ?? null
-      : prisma.displayLocationEvent.findFirst({ where: { displayId: display.id, occurredAt: { gte: new Date(after), lte: new Date(before) } }, orderBy: { occurredAt: 'desc' } })
+    if (fixes) return nearestFix(fixes, at)
+    const [before, after] = await Promise.all([
+      prisma.displayLocationEvent.findFirst({ where: { displayId: display.id, occurredAt: { gte: new Date(+at - 10 * 60_000), lte: at } }, orderBy: { occurredAt: 'desc' } }),
+      prisma.displayLocationEvent.findFirst({ where: { displayId: display.id, occurredAt: { gt: at, lte: new Date(+at + 2 * 60_000) } }, orderBy: { occurredAt: 'asc' } }),
+    ])
+    return nearestFix([before, after].filter(fix => fix !== null), at)
   }
   for (const e of input.events) {
     try {
@@ -2585,6 +2590,22 @@ app.get('/api/admin/proof-of-play', async (request, reply) => {
  const visible = canAdmin(auth.role,'device:read') ? items : items.map(({latitude,longitude,locationAccuracy,locationOccurredAt,rideId,campaignSessionId,...item})=>item)
  return ok(request,{items:visible,total,skip:q.skip,take:50},reply)
 })
+// Evidence of where one play happened, optionally judged against an area. Reading it changes no status or money.
+app.get('/api/admin/proof-of-play/:proofId/location', async (request, reply) => {
+  await requireRoles(request, adminRoles); await requirePermission(request, 'device:read')
+  const { proofId } = request.params as { proofId: string }
+  const area = z.object({ latitude: z.coerce.number().min(-90).max(90), longitude: z.coerce.number().min(-180).max(180), radiusMeters: z.coerce.number().positive().max(500_000) })
+  const query = request.query as Record<string, unknown>
+  const asked = ['latitude', 'longitude', 'radiusMeters'].some(key => query[key] !== undefined) ? area.safeParse(query) : null
+  if (asked && !asked.success) throw new ApiError('VALIDATION_ERROR', 'An area needs a latitude, longitude and radius in metres', 422)
+  const proof = await prisma.proofOfPlay.findUnique({ where: { proofId }, select: { proofId: true, playbackStartedAt: true, timingVerified: true, latitude: true, longitude: true, locationAccuracy: true, locationOccurredAt: true } })
+  if (!proof) throw notFound('Proof not found')
+  const { latitude, longitude, locationAccuracy, locationOccurredAt } = proof
+  // Without a trusted play time a position says nothing about where the play was.
+  const fix = proof.timingVerified && latitude !== null && longitude !== null && locationAccuracy !== null && locationOccurredAt
+    ? { latitude, longitude, accuracyMeters: locationAccuracy, occurredAt: locationOccurredAt } : null
+  return ok(request, { proofId, source: 'SCREEN_NATIVE', ...proofLocation(proof.playbackStartedAt, fix, asked?.data) }, reply)
+})
 app.get('/api/admin/earnings', async (request, reply) => { await requirePermission(request, 'finance:read'); return ok(request, asJson(await prisma.earningEntry.findMany({ orderBy: { createdAt: 'desc' }, take: 500 })), reply) })
 app.get('/api/admin/payouts', async (request, reply) => { await requirePermission(request, 'finance:read'); return ok(request, asJson(await prisma.payout.findMany({ orderBy: { createdAt: 'desc' }, take: 500 })), reply) })
 app.post('/api/admin/drivers/:driverId/restrict', async (request, reply) => { const auth = await requireRoles(request, ['ADMIN','SUPER_ADMIN']); const { driverId } = request.params as { driverId: string }; const driver = await prisma.driver.findUnique({ where: { id: driverId } }); if (!driver) throw notFound('Driver not found'); await prisma.$transaction(async (tx) => { await assertDriverAccountOpen(tx, driver.userId); await tx.user.update({ where: { id: driver.userId }, data: { accountStatus: 'SUSPENDED' } }); await tx.driver.update({ where: { id: driverId }, data: { onboardingStatus: 'SUSPENDED' } }); await tx.auditLog.create({ data: { actorId: auth.userId, actorRole: auth.role, action: 'DRIVER_SUSPENDED', entityType: 'Driver', entityId: driverId, requestId: request.id } }) }); return ok(request, { suspended: true }, reply) })
@@ -2712,6 +2733,7 @@ registerIdentityChanges(app)
 registerDriverConsent(app)
 registerPulse(app)
 registerLink(app)
+registerLiveTracking(app, { where: listedDisplays })
 
 app.setErrorHandler((error, request, reply) => {
   const prismaCode = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined

@@ -14,6 +14,7 @@ import {
 import { createRazorpayOrder } from './domain/guest-orders.js'
 import { buildDisplayManifest, type DisplayManifest } from './domain/campaign-eligibility.js'
 import { validShift } from './assignments.js'
+import { distance } from './domain/geo-distance.js'
 
 type Tx = Prisma.TransactionClient
 const uuid = z.string().uuid()
@@ -67,15 +68,6 @@ const reply = (r: FastifyRequest, value: unknown) =>
     ),
   )
 type Point = z.infer<typeof coords>
-export function distance(a: Point, b: Point) {
-  const rad = Math.PI / 180
-  const h =
-    Math.sin(((a.latitude - b.latitude) * rad) / 2) ** 2 +
-    Math.cos(a.latitude * rad) *
-      Math.cos(b.latitude * rad) *
-      Math.sin(((a.longitude - b.longitude) * rad) / 2) ** 2
-  return 12742000 * Math.asin(Math.sqrt(Math.min(1, h)))
-}
 function covered(p: Point & { radiusMeters: number }) {
   const region = policy()
   if (
