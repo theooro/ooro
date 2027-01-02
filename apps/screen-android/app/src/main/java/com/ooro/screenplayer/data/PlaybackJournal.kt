@@ -30,11 +30,6 @@ class PlaybackJournal(private val db: OoroDatabase) {
         db.playbackJournalDao().delete(proof.eventId)
     }
 
-    /** For a delivery recorded after it was shown: reservation and proof commit together. */
-    suspend fun recordShown(proof: ProofOfPlay, bootCount: Int?, reserve: Boolean): Boolean = db.withTransaction {
-        begin(proof, bootCount, reserve).also { if (it) finish(proof) }
-    }
-
     /** The play never reached the screen. */
     suspend fun abandon(eventId: String) = db.withTransaction {
         val row = db.playbackJournalDao().find(eventId) ?: return@withTransaction

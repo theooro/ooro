@@ -135,10 +135,14 @@ abstract class OoroDatabase : RoomDatabase() { abstract fun manifestDao(): Manif
                 db.execSQL("CREATE TABLE IF NOT EXISTS screen_pulse (batchId TEXT NOT NULL, eventId TEXT NOT NULL, screenId TEXT NOT NULL, shiftId TEXT NOT NULL, payload TEXT NOT NULL, createdAt INTEGER NOT NULL, quarantineReason TEXT, PRIMARY KEY(batchId))")
             }
         }
+        /** A committed play must survive a power cut. Boards may ship a weaker default, which can lose the last commits. */
+        internal val DURABLE = object : RoomDatabase.Callback() {
+            override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) = db.execSQL("PRAGMA synchronous = FULL")
+        }
         @Volatile private var instance: OoroDatabase? = null
         fun get(context: Context) = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context, OoroDatabase::class.java, "ooro.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).addCallback(DURABLE).build().also { instance = it }
         }
     }
 }

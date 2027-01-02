@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.Lifecycle
@@ -58,22 +59,46 @@ internal fun ImageProofEffect(
     }
 }
 
-/** Times a sponsor-slot image; [onShown] receives the time it was in front without a break. */
+/**
+ * Runs one showing of a sponsor-slot image and says whether the image may be visible. It may only after [onStart] has
+ * put the play on record and returned its id; until then, and when that is refused, the slot stays neutral and it is
+ * asked again every [retryMs]. [onEnd] receives the time in front, and whether that was the whole duration.
+ */
 @Composable
-internal fun SponsorProofEffect(key: Any, ready: Boolean, durationMs: Long, onShown: (Long) -> Unit) {
+internal fun sponsorShowing(
+    key: Any,
+    ready: Boolean,
+    durationMs: Long,
+    onStart: suspend () -> String?,
+    onEnd: (id: String, shownMs: Long, success: Boolean) -> Unit,
+    retryMs: Long = 10_000L,
+): Boolean {
     val owner = LocalLifecycleOwner.current
-    // Counted outside composition so a pause is seen even if nothing recomposes.
-    val interruptions = remember { intArrayOf(0) }
-    val pauses = onPause(owner) { interruptions[0]++ }
+    val visible = remember(key) { mutableStateOf(false) }
+    val open = remember(key) { arrayOfNulls<String>(1) }
+    val openedAt = remember(key) { longArrayOf(0L) }
+    fun end(success: Boolean) {
+        val id = open[0] ?: return
+        open[0] = null
+        onEnd(id, (SystemClock.elapsedRealtime() - openedAt[0]).coerceAtLeast(0L), success)
+    }
+    val pauses = onPause(owner) { end(false); visible.value = false }
     val state by owner.lifecycle.currentStateFlow.collectAsState()
     LaunchedEffect(key, ready, pauses, state) {
         if (!ready || !owner.isInFront()) return@LaunchedEffect
-        val before = interruptions[0]
-        val startedAt = SystemClock.elapsedRealtime()
+        var id = onStart()
+        while (id == null) { delay(retryMs); id = onStart() }
+        open[0] = id
+        openedAt[0] = SystemClock.elapsedRealtime()
+        // Paused while the start was being written: nothing was shown.
+        if (!owner.isInFront()) { end(false); return@LaunchedEffect }
+        visible.value = true
         delay(durationMs)
-        if (interruptions[0] != before || !owner.isInFront()) return@LaunchedEffect
-        onShown((SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L))
+        // Compose may not have run since the screen was covered; the observer has.
+        if (owner.isInFront()) end(true)
     }
+    DisposableEffect(key) { onDispose { end(false) } }
+    return visible.value
 }
 
 /**

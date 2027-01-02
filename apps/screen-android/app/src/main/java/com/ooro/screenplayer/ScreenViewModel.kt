@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
@@ -92,7 +93,10 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     }
     var online = false; private set
     private var active: DeviceManifest? = null
-    private val scheduler = ScheduleEngine(); private val journal = PlaybackJournal(db); private val recorder = com.ooro.screenplayer.data.PlayRecorder(viewModelScope); private val playback = PlaybackStateTracker(); private val session get() = playback.current
+    private class SponsorPlay(val started: ProofOfPlay, val sinceElapsed: Long)
+    /** Sponsored displays on screen now, by event id. */
+    private val sponsorPlays = mutableMapOf<String, SponsorPlay>()
+    private val scheduler = ScheduleEngine(); private val journal = PlaybackJournal(db); private val recorder = com.ooro.screenplayer.data.PlayRecorder(viewModelScope, com.ooro.screenplayer.data.ProofReserve(java.io.File(context.noBackupFilesDir, "proof-reserve"))); private val playback = PlaybackStateTracker(); private val session get() = playback.current
     private var playbackPositionMs: Long? = null
     private var playbackStartedElapsed = 0L
     private val location = LocationReporter(context)
@@ -179,12 +183,14 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
     // verified asset cache have been restored.
     private val cachedStartupReady = CompletableDeferred<Unit>()
     init {
+        recorder.prepare()
         runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
         location.start()
         viewModelScope.launch {
             while (true) {
                 delay(PLAYBACK_CHECKPOINT_MILLIS)
                 session?.let { current -> runCatching { journal.checkpoint(current.eventId, SystemClock.elapsedRealtime() - playbackStartedElapsed) } }
+                sponsorPlays.toMap().forEach { (id, play) -> runCatching { journal.checkpoint(id, SystemClock.elapsedRealtime() - play.sinceElapsed) } }
             }
         }
         viewModelScope.launch {
@@ -1032,24 +1038,36 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         }
     }
     fun creativeFinished(item: ManifestItem, actualMs: Long, success: Boolean, reason: String? = null) { val s = playback.finish(item.id) ?: return; PlaybackControl.showing.value = false; val accepted = success && (item.type != CreativeType.VIDEO || ProofPolicy().videoSuccess(s.expectedDurationMs, actualMs)); val authenticatedEnd = trustedScheduleTime(activeAuthorization, store.credentials()?.screenId, SystemClock.elapsedRealtime(), currentBootCount()); reportPlayback(item, if (reason == PLAYBACK_PAUSED_REASON) "PAUSED" else if (accepted) "IDLE" else "FAILED", actualMs); playbackPositionMs = null; if (_currentCreative.value?.id == item.id) _currentCreative.value = null; _playbackOffset.value = _playbackOffset.value + 1; finishPlayback(ProofOfPlay(eventId = s.eventId, manifestVersion = s.manifestVersion, screenId = store.credentials()?.screenId ?: "", deviceId = deviceId, campaignId = s.campaignId, creativeId = s.creativeId, scheduleItemId = s.itemId, startedAt = s.startedAt, endedAt = authenticatedEnd ?: Instant.now(), expectedDurationMs = s.expectedDurationMs, actualPlayedMs = actualMs, success = accepted, failureReason = reason ?: if (!accepted) "PLAYBACK_BELOW_COMPLETION_POLICY" else null, appVersion = BuildConfig.VERSION_NAME, assetId = s.assetId, deliveryGrantId = item.deliveryQuota?.id, deliveryQuotaRevision = item.deliveryQuota?.revision, timingVerified = s.timingVerified && authenticatedEnd != null)) }
-    fun sponsoredDisplayCompleted(item: ManifestItem, displayedMs: Long) {
-        val credentials = store.credentials() ?: return
-        if (displayedMs < 1_000L || item.type != CreativeType.IMAGE) return
-        val quota = item.deliveryQuota ?: return
-        val eventId = java.util.UUID.randomUUID().toString()
-        val sponsorManifest = active?.version
-        val requiresReservation = requiresLocalQuotaReservation(quota)
-        val authenticatedEnd = trustedScheduleTime(activeAuthorization, credentials.screenId, SystemClock.elapsedRealtime(), currentBootCount())
-        val endedAt = authenticatedEnd ?: Instant.now()
-        val proofShown = ProofOfPlay(eventId = eventId, manifestVersion = sponsorManifest, screenId = credentials.screenId, deviceId = deviceId, campaignId = item.campaignId, creativeId = item.creativeId, scheduleItemId = item.id, startedAt = endedAt.minusMillis(displayedMs), endedAt = endedAt, expectedDurationMs = item.durationSeconds * 1_000L, actualPlayedMs = displayedMs, success = true, appVersion = BuildConfig.VERSION_NAME, assetId = item.assetId, slot = "SPONSORED", deliveryGrantId = quota.id, deliveryQuotaRevision = quota.revision, timingVerified = authenticatedEnd != null)
-        recorder.record {
-            if (!journal.recordShown(proofShown, currentBootCount(), requiresReservation)) {
-                Log.w("OoroPlayback", "sponsored delivery withheld: authorized quota unavailable campaignId=${item.campaignId} creativeId=${item.creativeId}")
-                return@record
+    /** Puts a sponsored display on record before it is shown. Null means it may not be shown. */
+    suspend fun sponsoredDisplayStarting(item: ManifestItem): String? {
+        val credentials = store.credentials() ?: return null
+        val quota = item.deliveryQuota
+        if (item.type != CreativeType.IMAGE || quota == null || !recorder.available.value) return null
+        val authenticatedStart = trustedScheduleTime(activeAuthorization, credentials.screenId, SystemClock.elapsedRealtime(), currentBootCount())
+        val at = authenticatedStart ?: Instant.now()
+        val started = ProofOfPlay(eventId = java.util.UUID.randomUUID().toString(), manifestVersion = active?.version, screenId = credentials.screenId, deviceId = deviceId, campaignId = item.campaignId, creativeId = item.creativeId, scheduleItemId = item.id, startedAt = at, endedAt = at, expectedDurationMs = item.durationSeconds * 1_000L, actualPlayedMs = 0L, success = false, failureReason = "STARTED", appVersion = BuildConfig.VERSION_NAME, assetId = item.assetId, slot = "SPONSORED", deliveryGrantId = quota.id, deliveryQuotaRevision = quota.revision, timingVerified = authenticatedStart != null)
+        // Not cancellable: a start that was written but never answered would be reported as a play cut short.
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            try {
+                if (!journal.begin(started, currentBootCount(), requiresLocalQuotaReservation(quota))) {
+                    Log.w("OoroPlayback", "sponsored display withheld: authorized quota unavailable campaignId=${item.campaignId} creativeId=${item.creativeId}")
+                    return@withContext null
+                }
+                sponsorPlays[started.eventId] = SponsorPlay(started, SystemClock.elapsedRealtime())
+                started.eventId
+            } catch (error: Exception) {
+                Log.e("OoroPlayback", "sponsored display withheld; storage refused the start reason=${error.javaClass.simpleName}")
+                recorder.refused { journal.rehearse(started, currentBootCount()) }
+                null
             }
-            if (requiresReservation) runCatching { refreshPersistedQuotas() }
-            ProofSyncScheduler.enqueue(context, "playback-recorded")
-        }
+        }.also { id -> if (id != null && (!kotlinx.coroutines.currentCoroutineContext().isActive || !recorder.available.value || PlaybackControl.isPaused(context, credentials.screenId))) { sponsoredDisplayEnded(id, 0L, false); return null } }
+    }
+    /** Closes a sponsored display with what was really shown. One cut short is reported as such and gives its delivery back. */
+    fun sponsoredDisplayEnded(eventId: String, shownMs: Long, success: Boolean) {
+        val started = sponsorPlays.remove(eventId)?.started ?: return
+        if (shownMs < 1_000L) { recorder.record { journal.abandon(eventId) }; return }
+        val authenticatedEnd = trustedScheduleTime(activeAuthorization, started.screenId, SystemClock.elapsedRealtime(), currentBootCount())
+        finishPlayback(started.copy(endedAt = authenticatedEnd ?: Instant.now(), actualPlayedMs = shownMs, success = success, failureReason = if (success) null else "INTERRUPTED", timingVerified = started.timingVerified && authenticatedEnd != null))
     }
     fun setNavigationState(state: NavigationState) { _navigation.value = state.copy(currentLatitude = _location.value?.latitude, currentLongitude = _location.value?.longitude) }
     fun reportMapHealth(rendered: Boolean, error: String? = null) { _mapTilesRendered.value = rendered; _mapTileError.value = error }

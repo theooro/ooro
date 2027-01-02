@@ -5,7 +5,7 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import com.ooro.screenplayer.player.ImageProofEffect
-import com.ooro.screenplayer.player.SponsorProofEffect
+import com.ooro.screenplayer.player.sponsorShowing
 import java.time.Duration
 import org.junit.Assert.*
 import org.junit.Test
@@ -24,7 +24,7 @@ class IndependentScreenOffTest {
         var sponsorCount = 0
         controller.get().setContent {
             ImageProofEffect("independent-image", 7, "same", 2000, { true }, {}) { _, success, reason -> image += success to reason }
-            SponsorProofEffect("independent-sponsor", true, 2000) { sponsorCount++ }
+            sponsorShowing("independent-sponsor", true, 2000, { "play" }, { _, _, success -> if (success) sponsorCount++ })
         }
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
         Instrumentation().run { callActivityOnPause(controller.get()); callActivityOnStop(controller.get()) }

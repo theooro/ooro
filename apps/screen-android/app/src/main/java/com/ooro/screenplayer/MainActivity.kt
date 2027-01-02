@@ -97,7 +97,7 @@ import com.ooro.screenplayer.player.usesSponsoredLayout
 import com.ooro.screenplayer.player.shouldRenderNewsTicker
 import com.ooro.screenplayer.player.threeZoneQrSupported
 import com.ooro.screenplayer.player.ImageProofEffect
-import com.ooro.screenplayer.player.SponsorProofEffect
+import com.ooro.screenplayer.player.sponsorShowing
 import com.ooro.screenplayer.player.onPause
 import com.ooro.screenplayer.player.ThreeZoneResolutionNotice
 import com.ooro.screenplayer.player.PresentationPreference
@@ -602,10 +602,13 @@ internal fun playableAssetIds(stored: Set<String>, paused: Boolean, recordable: 
         // Compose can retain a recorded display list briefly after this node is disposed.
         // Do not recycle the backing bitmap here; let it be collected after Compose drops it.
         val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
-        SponsorProofEffect(item.id to bitmap, recordProof && vm != null && bitmap != null, item.durationSeconds.coerceAtLeast(1) * 1_000L) { shownMs ->
-            vm?.sponsoredDisplayCompleted(item, shownMs)
-        }
-        if (imageBitmap != null) Image(imageBitmap, if (previewAssetPath == null) "Sponsored advertisement" else "Sponsored test advertisement", Modifier.fillMaxSize().clipToBounds().then(
+        val recorded = recordProof && vm != null
+        val onRecord = sponsorShowing(
+            item.id to bitmap, recorded && bitmap != null, item.durationSeconds.coerceAtLeast(1) * 1_000L,
+            onStart = { vm?.sponsoredDisplayStarting(item) },
+            onEnd = { id, shownMs, success -> vm?.sponsoredDisplayEnded(id, shownMs, success) },
+        )
+        if (imageBitmap != null && (onRecord || !recorded)) Image(imageBitmap, if (previewAssetPath == null) "Sponsored advertisement" else "Sponsored test advertisement", Modifier.fillMaxSize().clipToBounds().then(
             if (previewAssetPath == null) Modifier else Modifier.onSizeChanged { bounds ->
                 val content = fittedContentBounds(bitmap!!.width, bitmap!!.height, bounds.width, bounds.height)
                 Log.i("OoroRenderTest", "sponsored sourcePx=${bitmap!!.width}x${bitmap!!.height} mediaPx=${content.width}x${content.height} viewportPx=${bounds.width}x${bounds.height} fit=FIT proofsDisabled=true")

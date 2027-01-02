@@ -9,7 +9,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ooro.screenplayer.player.ImageProofEffect
-import com.ooro.screenplayer.player.SponsorProofEffect
+import com.ooro.screenplayer.player.sponsorShowing
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -60,18 +60,36 @@ class ScreenOffProofTest {
         assertEquals(listOf(false), results)
     }
 
-    @Test fun aSponsorImageCoveredByScreenOffRecordsNothing() {
-        var completed = 0
-        show { SponsorProofEffect("s", true, 1_500) { completed++ } }
+    private val ended = mutableListOf<Pair<String, Boolean>>()
+    private var starts = 0
+    private var visible = false
+    private fun showSponsor(start: () -> String?) = show { visible = sponsorShowing("s", true, 1_500, { starts++; start() }, { id, _, success -> ended += id to success }, retryMs = 1_000) }
+
+    @Test fun aSponsorImageCoveredByScreenOffIsClosedAsIncomplete() {
+        showSponsor { "play" }
         screenOff()
         step(2_000)
-        assertEquals(0, completed)
+        assertEquals(listOf("play" to false), ended)
+    }
+
+    @Test fun aSponsorImageIsNotVisibleUntilItsPlayIsOnRecord() {
+        var allowed = false
+        showSponsor { if (allowed) "play" else null }
+        step(2_500)
+        assertEquals("refused, so never shown or ended", false to emptyList<Any>(), visible to ended)
+        allowed = true
+        step(1_100)
+        assertEquals(true, visible)
+        step(1_600)
+        assertEquals(listOf("play" to true), ended)
+        val asked = starts
+        step(5_000)
+        assertEquals("one showing, one play", asked, starts)
     }
 
     @Test fun aSponsorImageLeftInFrontIsRecordedOnce() {
-        var completed = 0
-        show { SponsorProofEffect("s", true, 1_500) { completed++ } }
+        showSponsor { "play" }
         step(2_000)
-        assertEquals(1, completed)
+        assertEquals(listOf("play" to true), ended)
     }
 }

@@ -69,6 +69,32 @@ class PlayRecorderTest {
         assertEquals(1_000L, waits.last())
     }
 
+    @Test fun aPlayOnScreenWhenTheDiskFillsIsRecordedInTheReservedSpace() = runBlocking {
+        val file = java.io.File.createTempFile("reserve", null).apply { delete() }
+        val reserve = com.ooro.screenplayer.data.ProofReserve(file, 200_000)
+        val room = CompletableDeferred<Unit>()
+        val blocked = java.io.File(file.path + "-dir")
+        coroutineScope {
+            val recorder = PlayRecorder(this, reserve, wait = { waits += it; room.await() })
+            recorder.prepare()
+            assertFalse("nothing starts before the space is held", recorder.available.value)
+            while (!recorder.available.value) yield()
+            assertEquals(200_000, file.length())
+            // Full: a write works only in the space the reserve gives back, and the reserve cannot be taken again.
+            recorder.record {
+                if (file.exists()) throw SQLiteFullException("disk is full")
+                kept += "finish"
+                file.mkdirs(); java.io.File(file, "used").createNewFile()
+            }
+            while (waits.isEmpty()) yield()
+            assertEquals("kept without waiting", listOf("finish"), kept)
+            assertFalse("no new play without a reserve", recorder.available.value)
+            file.deleteRecursively(); blocked.delete(); room.complete(Unit)
+        }
+        assertEquals(200_000, file.length())
+        file.delete(); Unit
+    }
+
     @Test fun aRecordThatCanNeverBeWrittenDoesNotHoldBackTheRest() = runBlocking {
         full = false
         coroutineScope {

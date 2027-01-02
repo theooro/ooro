@@ -58,6 +58,29 @@ class PlaybackJournalTest {
         assertEquals(3, remaining())
     }
 
+    @Test fun aSponsoredDisplayCutByPowerLossIsReportedUnknownInItsOwnSlot() = runBlocking {
+        grant(3)
+        assertTrue(PlaybackJournal(db).begin(play().copy(slot = "SPONSORED"), bootCount = 7, reserve = true))
+        PlaybackJournal(db).checkpoint("play-1", 5_000)
+        restart()
+        PlaybackJournal(db).recover(currentBootCount = 8)
+        val proof = proofs().single()
+        assertEquals("SPONSORED", proof.getString("slot"))
+        assertFalse(proof.getBoolean("success"))
+        assertEquals("UNKNOWN_POWER_LOSS", proof.getString("failureReason"))
+        assertEquals(5_000, proof.getLong("actualPlayedMs"))
+        assertEquals("a play that was not completed is given back", 3, remaining())
+    }
+
+    @Test fun everyCommitIsForcedToDisk() {
+        val writable = Room.databaseBuilder(context, OoroDatabase::class.java, "durable-test.db").addCallback(OoroDatabase.DURABLE).allowMainThreadQueries().build()
+        try {
+            val sqlite = writable.openHelper.writableDatabase
+            sqlite.beginTransaction()
+            try { sqlite.query("PRAGMA synchronous").use { it.moveToFirst(); assertEquals("FULL", 2, it.getInt(0)) } } finally { sqlite.endTransaction() }
+        } finally { writable.close(); context.deleteDatabase("durable-test.db") }
+    }
+
     @Test fun aProcessThatDiesWithoutARebootIsNamedAsSuch() = runBlocking {
         grant(1)
         PlaybackJournal(db).begin(play(), bootCount = 7, reserve = true)
