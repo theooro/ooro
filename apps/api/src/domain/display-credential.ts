@@ -17,7 +17,9 @@ export async function displayForTokenHash(prisma: PrismaClient, hash: string, no
   const current = () => prisma.display.findFirst({ where: { deviceTokenHash: hash } })
   const display = await current()
   if (display) {
-    if (display.deviceTokenExpiresAt && display.deviceTokenExpiresAt <= now) throw expired()
+    // The end date belongs to a renewed credential. An API from before renewals pairs again without clearing it.
+    if (display.deviceTokenExpiresAt && display.deviceTokenExpiresAt <= now
+      && await prisma.displayTokenRenewal.findFirst({ where: { displayId: display.id, OR: [{ tokenHash: hash }, { replacesHash: hash }] }, select: { displayId: true } })) throw expired()
     return display
   }
   const renewal = await prisma.displayTokenRenewal.findFirst({ where: { OR: [{ tokenHash: hash }, { replacesHash: hash }] }, include: { display: true } })
@@ -50,6 +52,9 @@ export async function issueDisplayRenewal(tx: Prisma.TransactionClient, display:
   // A credential in its grace period may finish requests, not obtain a new one.
   if (!row || row.deviceTokenHash !== presentedHash || row.pairingStatus !== 'PAIRED' || ['DISABLED', 'BLOCKED', 'DELETED', 'UNPAIRED'].includes(row.state)) throw refused()
   if (await tx.displayCommand.findFirst({ where: { displayId: display.id, commandType: 'UNPAIR', status: { in: ['QUEUED', 'DELIVERED', 'RECEIVED', 'PROCESSING'] } }, select: { id: true } })) throw refused()
+  const last = await tx.displayTokenRenewal.findUnique({ where: { displayId: display.id }, select: { tokenHash: true, replacesHash: true } })
+  // Presented by a credential from pairing, which has no end date: one still on the row is not its own.
+  if (display.deviceTokenExpiresAt && last?.tokenHash !== presentedHash && last?.replacesHash !== presentedHash) await tx.display.update({ where: { id: display.id }, data: { deviceTokenExpiresAt: null } })
   const renewal = { tokenHash, replacesHash: presentedHash, expiresAt: new Date(now.getTime() + DISPLAY_TOKEN_TTL_MS), createdAt: now, promotedAt: null }
   await tx.displayTokenRenewal.upsert({ where: { displayId: display.id }, create: { displayId: display.id, ...renewal }, update: renewal })
   return renewal.expiresAt

@@ -60,6 +60,21 @@ test('an expired credential is refused as expired and cannot renew itself', { sk
   assert.equal(await f.check(waiting), 'DEVICE_AUTH_EXPIRED')
 })
 
+test('a pairing made while the previous API was back does not inherit the end date of an earlier credential', { skip: !enabled }, async () => {
+  const f = await screen()
+  const renewed = (await f.renew(f.token)).token
+  assert.equal(await f.check(renewed), 'OK')
+  // The previous API knows nothing of end dates, so its new pairing leaves the old one on the row.
+  const paired = randomUUID()
+  await prisma.display.update({ where: { id: f.display.id }, data: { deviceTokenHash: hashSecret(paired), deviceTokenExpiresAt: new Date(Date.now() - 1) } })
+  assert.equal(await f.check(paired), 'OK')
+  assert.equal(await f.check(renewed), unknown)
+  const next = (await f.renew(paired)).token
+  assert.equal(await f.check(paired), 'OK', 'the answer may have been lost')
+  assert.equal(await f.check(next), 'OK')
+  assert.ok((await f.row()).deviceTokenExpiresAt! > new Date())
+})
+
 test('unpairing revokes the current, the waiting and the replaced credential', { skip: !enabled }, async () => {
   const f = await screen()
   const next = (await f.renew(f.token)).token

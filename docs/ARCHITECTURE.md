@@ -330,7 +330,7 @@ The seven migrations after `main` at `7d172e13`, applied in name order by one `p
 | Migration | Change | While it runs |
 |---|---|---|
 | `20261231113300_link_location_lease` | New table | Nothing existing is touched |
-| `20261231194100_duty_location_assignment_epoch` | Two nullable columns, an index and a foreign key on `DutyLocationEvent` | Blocks duty location writes while the index builds; check the table's size first and use a quiet hour if it is large |
+| `20261231194100_duty_location_assignment_epoch` | Two nullable columns, an index and a foreign key on `DutyLocationEvent` | Blocks duty location writes while the index builds; measured at about a second per million rows on a desktop, so check the table's size first and use a quiet hour if it is large |
 | `20261231210000_link_location_purpose_lease` | Nullable column on `LinkGrant` | Instant |
 | `20270101190000_pulse_location_engine` | Marks retained Pulse sessions for recalculation | Rewrites those rows; Pulse is off, so normally none |
 | `20270102090000_display_command_evidence` | Nullable or defaulted columns on `DisplayCommand` and `Display` | Instant, but waits for a short lock on both |
@@ -357,7 +357,7 @@ Going back:
 1. Pause the OTA campaign. Players already updated keep working with either API. Android refuses a lower version code, so a faulty player is replaced by a fixed build with a higher one and the same signer; never uninstall or clear data.
 2. Redeploy the previous API, DeviceOS API and web images. Leave all seven migrations in place, above all the replaced function: nothing in the previous release depends on the old one.
 3. A screen whose renewal was issued but not yet used when the API went back is refused once, then returns to the token it replaced, which the previous API still knows. It stays paired.
-4. While the previous API runs, tokens that were renewed still work and their end date is not enforced.
+4. While the previous API runs, tokens that were renewed still work and their end date is not enforced. A screen paired again in that time gets a token without one; the end date left on its row is ignored when the new API returns.
 5. To stop renewals without a rollback there is no switch; a screen that cannot renew simply keeps its present token.
 
 ### First admin and password setup
