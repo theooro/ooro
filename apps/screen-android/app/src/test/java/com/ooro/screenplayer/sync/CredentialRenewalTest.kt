@@ -58,6 +58,32 @@ class CredentialRenewalTest {
         assertTrue(store.tokenRenewalDue(System.currentTimeMillis() + DeviceStore.TOKEN_RENEW_RETRY_MILLIS))
     }
 
+    @Test fun aNewTokenThatNeverWorkedGivesWayToTheOneItReplacedOnce() {
+        val renewed = paired.copy(token = "second")
+        assertTrue(store.renewToken(paired, "second"))
+        assertFalse("a refusal of the old token says nothing", store.restoreReplacedToken(paired))
+        assertTrue(store.restoreReplacedToken(renewed))
+        assertEquals(paired, store.credentials())
+        assertFalse("a second refusal ends the pairing", store.restoreReplacedToken(paired))
+    }
+
+    @Test fun aNewTokenThatHasWorkedIsNotReplacedByTheOld() {
+        val renewed = paired.copy(token = "second")
+        assertTrue(store.renewToken(paired, "second"))
+        poll(Api { error("not asked") })
+        assertFalse(store.restoreReplacedToken(renewed))
+        assertEquals(renewed, store.credentials())
+    }
+
+    @Test fun anotherPairingForgetsTheReplacedToken() {
+        store.renewToken(paired, "second")
+        val next = paired.copy(screenId = "screen-2", token = "third")
+        store.save(next)
+        assertFalse(store.restoreReplacedToken(next))
+        store.renewToken(next, "fourth"); store.clear()
+        assertFalse(prefs.contains("token_replaced"))
+    }
+
     @Test fun aScreenBeingUnpairedDoesNotRenew() {
         age(31)
         store.beginAuthorizationRevocation(forUnpair = true)

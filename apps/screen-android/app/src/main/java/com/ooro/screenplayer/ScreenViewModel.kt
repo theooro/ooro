@@ -921,7 +921,7 @@ class ScreenViewModel(private val context: Context, private val store: DeviceSto
         }
     }
     /** A refusal of a token that has been renewed meanwhile says nothing about this screen. */
-    private fun needsRepair(error: DeviceApiException, used: DeviceCredentials) = error.kind.requiresRepair() && store.credentials()?.token == used.token
+    private fun needsRepair(error: DeviceApiException, used: DeviceCredentials) = error.kind.requiresRepair() && store.credentials()?.token == used.token && !store.restoreReplacedToken(used)
     private fun showRecovery(error: DeviceApiException) { _cachedPlaybackAllowed.value = false; _diagnostic.value = recoveryMessage(error.kind); _state.value = ScreenState.AuthRecovery(error.kind, recoveryMessage(error.kind), cachedManifest = active) }
     private fun trustedTimeFailure(error: Throwable?): String {
         if (error == null && !hasValidatedInternet()) return "Trusted time unavailable: Android has not validated this network; checking the authenticated OORO connection."

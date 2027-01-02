@@ -107,6 +107,7 @@ internal class CommandProcessor(
                 return
             }
             val commands = api.pendingCommands(credentials)
+            store.confirmToken(credentials)
             Log.i("OoroScreen", "command poll accepted displayId=${credentials.screenId} count=${commands.size}")
             // The whole batch is on disk before anything runs, so the ones that must wait are truly received.
             processingMutex.withLock { commands.forEach { journal(it, credentials) } }
