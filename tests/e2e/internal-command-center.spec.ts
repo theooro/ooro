@@ -79,8 +79,8 @@ test("live API failures preserve fleet, retry recovers, and failed refresh retai
   await expect(page.getByText("API screen", { exact: true })).toBeVisible();
 });
 
-test("desktop and mobile accessibility and responsive navigation", async ({ page }) => {
-  for (const width of [360, 390, 412, 430, 768, 1024, 1280, 1440]) {
+for (const width of [360, 390, 412, 430, 768, 1024, 1280, 1440]) {
+  test(`accessibility and responsive navigation at ${width} pixels`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto(preview);
     await expect(page.getByText("1–6 of 14 screens")).toBeVisible();
@@ -99,5 +99,5 @@ test("desktop and mobile accessibility and responsive navigation", async ({ page
     const detailScan = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
     expect(detailScan.violations).toEqual([]);
     await page.keyboard.press("Escape");
-  }
-});
+  });
+}
